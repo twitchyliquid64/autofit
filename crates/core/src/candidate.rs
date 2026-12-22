@@ -4,9 +4,12 @@ use std::fmt;
 use std::str::FromStr;
 use std::sync::Arc;
 
-use minicas::core::ast::Node;
+use minicas::core::ast::{Node, NodeIndex};
 
 use crate::error::ModelError;
+use crate::evaluate::Loss;
+use crate::identity::CandidateSignature;
+use crate::objective::Objective;
 use crate::table::{Table, Values, is_trunk_name};
 
 /// Returns the name of the trunk expression at `index`.
@@ -299,6 +302,16 @@ impl Candidate {
         &self.names
     }
 
+    /// Returns the number of nodes of the trunk expressions and the
+    /// outputs. Each trunk expression counts one time.
+    pub fn node_count(&self) -> usize {
+        self.trunk
+            .iter()
+            .chain(&self.outputs)
+            .map(|node| NodeIndex::new(node).node_count())
+            .sum()
+    }
+
     /// Returns the model of the candidate.
     pub fn to_model(&self) -> Model {
         Model {
@@ -310,6 +323,49 @@ impl Candidate {
                 .zip(self.outputs.clone())
                 .collect(),
         }
+    }
+}
+
+/// A candidate with its loss, its score and its signature. The
+/// population holds scored candidates.
+#[derive(Debug, Clone)]
+pub struct Scored {
+    pub(crate) candidate: Candidate,
+    pub(crate) loss: Loss,
+    pub(crate) score: f64,
+    pub(crate) signature: CandidateSignature,
+}
+
+impl Scored {
+    /// Returns the scored candidate. The objective gives the score from
+    /// the total loss.
+    pub fn new(candidate: Candidate, loss: Loss, objective: &dyn Objective) -> Self {
+        Self {
+            score: objective.score(loss.total(), &candidate),
+            signature: CandidateSignature::of(&candidate),
+            candidate,
+            loss,
+        }
+    }
+
+    /// Returns the candidate.
+    pub fn candidate(&self) -> &Candidate {
+        &self.candidate
+    }
+
+    /// Returns the loss of the candidate.
+    pub fn loss(&self) -> &Loss {
+        &self.loss
+    }
+
+    /// Returns the score of the candidate. A lower score is better.
+    pub fn score(&self) -> f64 {
+        self.score
+    }
+
+    /// Returns the signature of the structure of the candidate.
+    pub fn signature(&self) -> &CandidateSignature {
+        &self.signature
     }
 }
 

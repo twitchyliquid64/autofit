@@ -41,8 +41,8 @@ pub enum Invalid {
 /// the mean of the targets has a loss of 1.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Loss {
-    outputs: Vec<f64>,
-    total: f64,
+    pub(crate) outputs: Vec<f64>,
+    pub(crate) total: f64,
 }
 
 impl Loss {

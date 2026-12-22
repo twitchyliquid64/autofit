@@ -277,10 +277,11 @@ Guards:
 - **Inside a niche, only the score decides.** Similarity only selects which
   niche loses a slot.
 
-Cache each member's maximum similarity to the others and update it on
-replacement; a full recomputation is `O(n²)` similarities and is acceptable
-for a first version if it is done once per insertion at most. Measure it in
-milestone 4 and add the cache if insertion shows in a profile.
+*(Done in milestone 2: the population keeps the similarity of each pair of
+members in an `n × n` matrix. An insertion computes the `n` similarities of
+the newcomer one time and updates one row and one column on replacement.
+The maximum similarity of each member is a scan of the matrix, with no new
+similarity computations.)*
 
 Tests, one per rule: same key keeps the better; fills to capacity; a close
 neighbour is replaced only by a better newcomer; a new niche evicts the
@@ -526,7 +527,7 @@ one passes its tests.
    trunk lines), `evaluate.rs`, `autofit eval`.
    Tests: CSV errors name the row and column; category detection; the model
    text round trip; the loss of a known model on a small table.
-2. **Objective, identity, population.** `objective.rs`, `identity.rs`,
+2. **Objective, identity, population.** (done) `objective.rs`, `identity.rs`,
    `population.rs`, with the tests listed in section 5.
 3. **Single-thread search.** `rng.rs`, `mutate.rs`, `strategy/` with `Fit`,
    `Prune`, `Dependence` and `Mutation`, `finish`, `search.rs` without

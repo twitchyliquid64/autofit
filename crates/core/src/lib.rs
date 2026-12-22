@@ -16,10 +16,16 @@ mod candidate;
 mod csv;
 mod error;
 mod evaluate;
+mod identity;
+mod objective;
+mod population;
 mod table;
 
-pub use candidate::{Candidate, Model};
+pub use candidate::{Candidate, Model, Scored};
 pub use csv::{CsvOptions, MissingOutput, read_csv};
 pub use error::{CsvError, ModelError, TableError};
 pub use evaluate::{Evaluation, Invalid, Loss, Prediction, predict};
+pub use identity::{CandidateKey, CandidateSignature};
+pub use objective::{NodeCountPenalty, Objective};
+pub use population::{Inserted, Population, PopulationOptions};
 pub use table::{Input, Output, Table, Values};
