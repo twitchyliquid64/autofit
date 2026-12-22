@@ -11,6 +11,7 @@ mod redundancy;
 mod snap;
 mod split;
 mod thresholds;
+mod trunk;
 
 use std::fmt;
 use std::str::FromStr;
@@ -50,11 +51,13 @@ pub enum StrategyKind {
     Mutation,
     /// Take a subexpression from another member.
     Crossover,
+    /// Add, remove or change a trunk expression that the outputs share.
+    Trunk,
 }
 
 impl StrategyKind {
     /// Every kind, in a fixed order.
-    pub const ALL: [StrategyKind; 10] = [
+    pub const ALL: [StrategyKind; 11] = [
         Self::Fit,
         Self::Thresholds,
         Self::Prune,
@@ -65,6 +68,7 @@ impl StrategyKind {
         Self::Snap,
         Self::Mutation,
         Self::Crossover,
+        Self::Trunk,
     ];
 
     /// Returns the name of the kind, as the command line writes it.
@@ -80,6 +84,7 @@ impl StrategyKind {
             Self::Snap => "snap",
             Self::Mutation => "mutation",
             Self::Crossover => "crossover",
+            Self::Trunk => "trunk",
         }
     }
 
@@ -96,7 +101,8 @@ impl StrategyKind {
             | Self::Affine
             | Self::Split
             | Self::Snap
-            | Self::Crossover => 1.0,
+            | Self::Crossover
+            | Self::Trunk => 1.0,
         }
     }
 
@@ -235,6 +241,8 @@ pub struct StrategyOptions {
     pub proposals_per_strategy: usize,
     /// The largest number of nodes of one expression.
     pub max_nodes: usize,
+    /// The largest number of trunk expressions of a candidate.
+    pub max_trunk: usize,
 }
 
 impl Default for StrategyOptions {
@@ -244,6 +252,7 @@ impl Default for StrategyOptions {
             weight_mode: WeightMode::default(),
             proposals_per_strategy: 3,
             max_nodes: 60,
+            max_trunk: 4,
         }
     }
 }
@@ -284,8 +293,8 @@ impl Offspring {
 }
 
 /// Returns the new candidates of the strategy for the member, or none if
-/// the strategy does not apply to the member. A strategy changes one
-/// output, which it selects at random.
+/// the strategy does not apply to the member. A strategy other than
+/// `Trunk` changes one output, which it selects at random.
 pub(crate) fn propose(
     kind: StrategyKind,
     member: &Scored,
@@ -305,6 +314,7 @@ pub(crate) fn propose(
         StrategyKind::Snap => snap::propose(candidate, output, ctx),
         StrategyKind::Mutation => mutation::propose(candidate, output, ctx, rng),
         StrategyKind::Crossover => crossover::propose(candidate, output, ctx, rng),
+        StrategyKind::Trunk => trunk::propose(candidate, ctx, rng),
     }
 }
 
@@ -386,7 +396,7 @@ mod tests {
                     o.effort,
                     &evaluation,
                     &objective,
-                    60,
+                    &options,
                     &mut events,
                 )
             })

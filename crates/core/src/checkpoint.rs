@@ -133,6 +133,7 @@ pub fn write_checkpoint(
         ("niche", options.population.niche_similarity.to_string()),
         ("crowding", options.population.crowding.to_string()),
         ("max-nodes", options.strategy.max_nodes.to_string()),
+        ("max-trunk", options.strategy.max_trunk.to_string()),
         ("weights", weights.join(" ")),
     ];
     writeln!(out, "{TITLE}")?;

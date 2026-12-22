@@ -258,7 +258,7 @@ impl Search {
             FitEffort::Normal,
             &self.evaluation,
             self.objective.as_ref(),
-            self.options.strategy.max_nodes,
+            &self.options.strategy,
             events,
         )
         .map_or(Inserted::Rejected, |scored| self.population.insert(scored))
@@ -519,7 +519,7 @@ fn run_job(member: &Scored, ctx: &Context<'_>, rng: &mut SearchRng) -> Job {
                 o.effort,
                 ctx.evaluation,
                 ctx.objective,
-                ctx.options.max_nodes,
+                ctx.options,
                 &mut events,
             )
         })

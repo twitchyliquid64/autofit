@@ -19,6 +19,7 @@ mod error;
 mod evaluate;
 mod finish;
 mod identity;
+mod joint_fit;
 mod mutate;
 mod objective;
 mod population;

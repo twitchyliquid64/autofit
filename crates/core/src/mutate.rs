@@ -1,10 +1,13 @@
 //! Random expressions and random edits of an expression.
 
+use std::borrow::Cow;
+
 use minicas::core::ast::{Binary, BinaryOp, Embed, Node, NodeIndex, Unary, typecheck};
 use minicas::core::{EnumTy, Path, Ty, TyValue};
 use rand::RngExt;
 use rand::seq::IndexedRandom;
 
+use crate::candidate::trunk_name;
 use crate::rng::SearchRng;
 use crate::table::{Table, Values};
 
@@ -36,6 +39,19 @@ impl Variables {
                 })
                 .collect(),
         }
+    }
+}
+
+impl Variables {
+    /// Returns the variables with the names of `count` trunk expressions
+    /// added to the real variables. An output can use these names.
+    pub(crate) fn with_trunk(&self, count: usize) -> Cow<'_, Self> {
+        if count == 0 {
+            return Cow::Borrowed(self);
+        }
+        let mut variables = self.clone();
+        variables.reals.extend((0..count).map(trunk_name));
+        Cow::Owned(variables)
     }
 }
 

@@ -3,16 +3,18 @@
 
 use std::ops::AddAssign;
 
-use minicas::core::ast::{Node, NodeIndex, fold};
+use minicas::core::ast::{Node, NodeIndex, Order, fold};
 use minicas::rules::simplify;
 use minicas::stats::{
     Batch, BatchTrace, ExprStats, FitOptions, Loss, Parameters, fit_constants, fittable_constants,
     log_space_candidates,
 };
 
-use crate::candidate::{Candidate, Scored};
+use crate::candidate::{Candidate, Scored, trunk_name};
 use crate::evaluate::Evaluation;
+use crate::joint_fit::{JointFitError, joint_fit};
 use crate::objective::Objective;
+use crate::strategy::StrategyOptions;
 
 /// The number of iterations of the fit of the constants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,62 +109,131 @@ fn fit_output(
     }
 }
 
+/// Returns the candidate with the trunk expressions that no output uses
+/// removed. The other trunk expressions get new numbers in their order,
+/// and the outputs use the new names.
+pub(crate) fn drop_unused_trunk(candidate: &Candidate) -> Candidate {
+    let names: Vec<String> = (0..candidate.trunk().len()).map(trunk_name).collect();
+    let used: Vec<bool> = names
+        .iter()
+        .map(|name| {
+            candidate
+                .outputs()
+                .iter()
+                .any(|output| output.variables().any(|var| var.ident() == name))
+        })
+        .collect();
+    if used.iter().all(|u| *u) {
+        return candidate.clone();
+    }
+    // The new name of each used trunk expression.
+    let renamed: Vec<Option<String>> = used
+        .iter()
+        .scan(0, |next, used| {
+            Some(used.then(|| {
+                *next += 1;
+                trunk_name(*next - 1)
+            }))
+        })
+        .collect();
+    let trunk = candidate
+        .trunk()
+        .iter()
+        .zip(&used)
+        .filter(|(_, used)| **used)
+        .map(|(node, _)| node.clone())
+        .collect();
+    let outputs = candidate
+        .outputs()
+        .iter()
+        .map(|output| {
+            let mut output = output.clone();
+            output.walk_mut(Order::Pre, &mut |n| {
+                let new_name = n
+                    .as_var()
+                    .and_then(|var| names.iter().position(|name| name == var.ident()))
+                    .and_then(|i| renamed[i].clone());
+                if let Some(name) = new_name {
+                    *n = Node::var(name);
+                }
+            });
+            output
+        })
+        .collect();
+    Candidate::from_parts(trunk, outputs, candidate.shared_names().clone())
+}
+
+/// Returns the candidate with its constants fitted, or `None` if the
+/// candidate is not valid. A candidate with no trunk gets a fit of each
+/// output. A candidate with a trunk gets the joint fit of all constants.
+fn fit(
+    candidate: &Candidate,
+    effort: FitEffort,
+    evaluation: &Evaluation,
+    events: &mut Events,
+) -> Option<Candidate> {
+    if !candidate.trunk().is_empty() {
+        return match joint_fit(candidate, evaluation, effort.iterations()) {
+            Ok(fitted) => Some(fitted),
+            Err(JointFitError::NoParameters) => Some(candidate.clone()),
+            Err(JointFitError::NoValue) => None,
+        };
+    }
+    let batches = evaluation.batches(candidate).ok()?;
+    let outputs = candidate
+        .outputs()
+        .iter()
+        .zip(batches.iter().zip(evaluation.sample_batches()))
+        .map(|(node, (batch, sample))| fit_output(node, batch, sample, effort, events))
+        .collect();
+    Some(Candidate::from_parts(
+        Vec::new(),
+        outputs,
+        candidate.shared_names().clone(),
+    ))
+}
+
 /// Returns the candidate after the post-processing, or `None` if the
 /// candidate is discarded. Each discard and each failed fit is counted in
 /// `events`.
 ///
 /// 1. Fold and simplify each expression. Discard on failure.
-/// 2. Discard if an expression has more than `max_nodes` nodes.
-/// 3. Fit the constants of each output.
-/// 4. Simplify each expression again. Discard on failure.
-/// 5. Evaluate. Discard if the candidate is not valid.
-/// 6. Score the candidate.
+/// 2. Remove the trunk expressions that no output uses.
+/// 3. Discard if an expression has more than `max_nodes` nodes, or if
+///    there are more than `max_trunk` trunk expressions.
+/// 4. Fit the constants: each output alone, or all together if there is
+///    a trunk.
+/// 5. Simplify each expression again, and remove the trunk expressions
+///    that no output uses. Discard on failure.
+/// 6. Evaluate. Discard if the candidate is not valid.
+/// 7. Score the candidate.
 pub(crate) fn finish(
     candidate: &Candidate,
     effort: FitEffort,
     evaluation: &Evaluation,
     objective: &dyn Objective,
-    max_nodes: usize,
+    options: &StrategyOptions,
     events: &mut Events,
 ) -> Option<Scored> {
     let Some(prepared) = candidate.try_map(prepare) else {
         events.simplify_failed += 1;
         return None;
     };
-    let too_large = prepared
-        .trunk()
-        .iter()
-        .chain(prepared.outputs())
-        .any(|node| NodeIndex::new(node).node_count() > max_nodes);
+    let prepared = drop_unused_trunk(&prepared);
+    let too_large = prepared.trunk().len() > options.max_trunk
+        || prepared
+            .trunk()
+            .iter()
+            .chain(prepared.outputs())
+            .any(|node| NodeIndex::new(node).node_count() > options.max_nodes);
     if too_large {
         events.too_large += 1;
         return None;
     }
-    let batches = match evaluation.batches(&prepared) {
-        Ok(batches) => batches,
-        Err(_) => {
-            events.invalid += 1;
-            return None;
-        }
+    let Some(fitted) = fit(&prepared, effort, evaluation, events) else {
+        events.invalid += 1;
+        return None;
     };
-    // A candidate with a trunk needs the trunk values, so its statistics
-    // use the full batches.
-    let samples = if prepared.trunk().is_empty() {
-        evaluation.sample_batches()
-    } else {
-        &batches
-    };
-    let fitted_outputs = prepared
-        .outputs()
-        .iter()
-        .zip(batches.iter().zip(samples))
-        .map(|(node, (batch, sample))| fit_output(node, batch, sample, effort, events))
-        .collect();
-    let fitted = Candidate::from_parts(
-        prepared.trunk().to_vec(),
-        fitted_outputs,
-        prepared.shared_names().clone(),
-    );
     let Some(simplified) = fitted.try_map(|node| {
         let mut node = node.clone();
         simplify(&mut node).ok().map(|()| node)
@@ -170,6 +241,7 @@ pub(crate) fn finish(
         events.simplify_failed += 1;
         return None;
     };
+    let simplified = drop_unused_trunk(&simplified);
     match evaluation.loss(&simplified) {
         Ok(loss) => Some(Scored::new(simplified, loss, objective)),
         Err(_) => {
@@ -203,7 +275,7 @@ mod tests {
             FitEffort::Normal,
             &Evaluation::new(&table),
             &NodeCountPenalty::default(),
-            60,
+            &StrategyOptions::default(),
             &mut events,
         );
         (result, events)
@@ -235,6 +307,20 @@ mod tests {
         let (scored, events) = run(&format!("y = {nested}"));
         assert!(scored.is_none());
         assert_eq!(events.too_large, 1);
+    }
+
+    #[test]
+    fn removes_and_renumbers_unused_trunk_expressions() {
+        let options = CsvOptions {
+            outputs: vec!["y".to_string()],
+            ..CsvOptions::default()
+        };
+        let table = read_csv("x,z,y\n1,2,3\n2,3,4\n".as_bytes(), &options).unwrap();
+        let candidate = Candidate::parse("t0 = x * z\nt1 = |x|\ny = t1 + z", &table).unwrap();
+        assert_eq!(
+            drop_unused_trunk(&candidate).to_string(),
+            "t0 = |x|\ny = t0 + z\n"
+        );
     }
 
     #[test]

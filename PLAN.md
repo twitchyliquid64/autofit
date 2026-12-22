@@ -575,6 +575,30 @@ autofit completions <shell>
 - Identity already inlines the trunk (section 4), so nothing changes in the
   population.
 
+*(Notes from milestone 6.)*
+
+- The joint fit is in `joint_fit.rs`. It has no log-scale parameters. It
+  accumulates `J^T J` and `J^T r` row by row and does not store `J`. A
+  parameter with no effect gets a small term on the diagonal, so the
+  damped matrix stays positive definite. If the joint fit finds no real
+  value for a row at the start, `finish` discards the candidate.
+- Hoist wraps each occurrence as `scale * t + offset` with the least
+  squares fit of the values of the occurrence to the values of the trunk
+  expression, not with `c1 = 1, c0 = 0`, which the simplification removes.
+  An occurrence with the fit `(1, 0)` becomes `t`.
+- New adds `t / 1024` (`c = 2^-10`) to the output, not `0 * t`.
+- Drop unused is not a move: `finish` removes the unused trunk
+  expressions of every candidate, before and after the fit, so a member
+  never has one.
+- `--max-trunk` (default 4) is `StrategyOptions.max_trunk`; `finish`
+  discards a candidate with more trunk expressions.
+- Hoist needs two subexpressions with the same structure key. On
+  `y1 = (ab + 0.7c)^2`, `y2 = 3(ab + 0.7c) - 1`, the search fits both
+  outputs exactly, but the two copies of `ab + 0.7c` get different forms
+  (`ab + 7/10 c` and `3ba + k (c - m)`), so the full shared part does not
+  become a trunk expression in 60 rounds. Members with a smaller trunk
+  (`t0 = 0.7c`) do occur.
+
 ## 10. Milestones
 
 Each is one or more commits. Do not start a milestone before the previous
@@ -602,7 +626,7 @@ one passes its tests.
    `Snap`, `Crossover`, adaptive weights. One test per strategy on a table
    where that strategy is the obvious fix (for example `Split` on a step
    function, `Snap` on `2.9999 * x`).
-6. **Trunk.** Section 9.
+6. **Trunk.** Section 9. (done)
 7. **Recovery suite.** `crates/core/tests/recovery.rs`: about ten synthetic
    problems with a known formula (polynomial, rational, piecewise, with a
    category, two outputs that share a subexpression, one with 1% noise).

@@ -44,6 +44,9 @@ pub struct FitArgs {
     /// The largest number of nodes of one expression
     #[arg(long, default_value_t = 60)]
     max_nodes: usize,
+    /// The largest number of trunk expressions that the outputs share
+    #[arg(long, default_value_t = 4)]
+    max_trunk: usize,
     /// The weight of a strategy, for example `fit=2` (repeat for several)
     #[arg(long = "weight", value_name = "KIND=WEIGHT", value_parser = parse_weight)]
     weights: Vec<(StrategyKind, f64)>,
@@ -146,6 +149,7 @@ impl FitArgs {
                     WeightMode::Adaptive
                 },
                 max_nodes: self.max_nodes,
+                max_trunk: self.max_trunk,
                 ..StrategyOptions::default()
             },
             seed: self.seed,

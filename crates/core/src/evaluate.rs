@@ -75,7 +75,7 @@ fn relative_loss(
 
 /// Returns the value of the expression for each row of the batch, or
 /// `None` for a row where the expression has no real value.
-fn values(node: &Node, batch: &Batch) -> Vec<Option<f64>> {
+pub(crate) fn values(node: &Node, batch: &Batch) -> Vec<Option<f64>> {
     let program = Program::new(node);
     let constants: Vec<f64> = program
         .constants(node)
@@ -136,6 +136,11 @@ impl Evaluation {
     /// Returns the table.
     pub fn table(&self) -> &Table {
         &self.table
+    }
+
+    /// Returns a batch of the input columns, with no targets.
+    pub(crate) fn inputs(&self) -> &Batch {
+        &self.inputs
     }
 
     /// Returns one batch for each output with at most 128 rows of the
