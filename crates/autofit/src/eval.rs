@@ -1,0 +1,87 @@
+//! The `eval` command: evaluates a model over a table.
+
+use std::fs;
+use std::io::{self, Write};
+use std::path::PathBuf;
+
+use autofit_core::{CsvOptions, MissingOutput, Model, Prediction, predict, read_csv};
+use clap::Args;
+
+use crate::error::CliError;
+
+/// The arguments of the `eval` command.
+#[derive(Args)]
+pub struct EvalArgs {
+    /// The model file
+    model: PathBuf,
+    /// The table file (CSV with a header row)
+    table: PathBuf,
+    /// An output column of the table (repeat for several). The default is
+    /// each output of the model that the table has
+    #[arg(short, long = "output", value_name = "COLUMN")]
+    outputs: Vec<String>,
+    /// A column to leave out (repeat for several)
+    #[arg(long, value_name = "COLUMN")]
+    ignore: Vec<String>,
+}
+
+/// Returns the text of a file.
+fn read_file(path: &PathBuf) -> Result<String, CliError> {
+    fs::read_to_string(path).map_err(|source| CliError::ReadFile {
+        path: path.clone(),
+        source,
+    })
+}
+
+/// Writes the value of each output for each row as CSV. A row with no real
+/// value has an empty cell.
+fn write_predictions(out: &mut impl Write, predictions: &[Prediction]) -> io::Result<()> {
+    let header: Vec<&str> = predictions.iter().map(|p| p.name.as_str()).collect();
+    writeln!(out, "{}", header.join(","))?;
+    let rows = predictions.first().map_or(0, |p| p.values.len());
+    (0..rows).try_for_each(|row| {
+        let cells: Vec<String> = predictions
+            .iter()
+            .map(|p| p.values[row].map_or_else(String::new, |v| v.to_string()))
+            .collect();
+        writeln!(out, "{}", cells.join(","))
+    })
+}
+
+/// Runs the `eval` command. It writes the values to the standard output
+/// and the loss of each output to the standard error.
+pub fn run(args: EvalArgs) -> Result<(), CliError> {
+    let model: Model = read_file(&args.model)?
+        .parse()
+        .map_err(|source| CliError::Model {
+            path: args.model.clone(),
+            source,
+        })?;
+    let (outputs, missing_output) = if args.outputs.is_empty() {
+        let names = model.outputs().iter().map(|(name, _)| name.clone());
+        (names.collect(), MissingOutput::Skip)
+    } else {
+        (args.outputs, MissingOutput::Error)
+    };
+    let options = CsvOptions {
+        outputs,
+        ignore: args.ignore,
+        missing_output,
+    };
+    let table = read_csv(read_file(&args.table)?.as_bytes(), &options).map_err(|source| {
+        CliError::Table {
+            path: args.table.clone(),
+            source,
+        }
+    })?;
+    let predictions = predict(&model, &table).map_err(|source| CliError::Model {
+        path: args.model.clone(),
+        source,
+    })?;
+    write_predictions(&mut io::stdout().lock(), &predictions).map_err(CliError::Write)?;
+    predictions
+        .iter()
+        .filter_map(|p| p.loss.map(|loss| (&p.name, loss)))
+        .for_each(|(name, loss)| eprintln!("loss of {name}: {loss:.6e}"));
+    Ok(())
+}

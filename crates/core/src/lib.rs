@@ -11,3 +11,15 @@
 #![warn(missing_docs)]
 
 pub use minicas;
+
+mod candidate;
+mod csv;
+mod error;
+mod evaluate;
+mod table;
+
+pub use candidate::{Candidate, Model};
+pub use csv::{CsvOptions, MissingOutput, read_csv};
+pub use error::{CsvError, ModelError, TableError};
+pub use evaluate::{Evaluation, Invalid, Loss, Prediction, predict};
+pub use table::{Input, Output, Table, Values};

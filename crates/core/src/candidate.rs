@@ -1,0 +1,425 @@
+//! The candidate model and its text format.
+
+use std::fmt;
+use std::str::FromStr;
+use std::sync::Arc;
+
+use minicas::core::ast::Node;
+
+use crate::error::ModelError;
+use crate::table::{Table, Values, is_trunk_name};
+
+/// Returns the name of the trunk expression at `index`.
+pub(crate) fn trunk_name(index: usize) -> String {
+    format!("t{index}")
+}
+
+/// A model as text gives it: the trunk expressions and one named
+/// expression for each output. A model is not checked against a table.
+/// [`Candidate::new`] checks it.
+///
+/// The text format has one line `t{i} = expression` for each trunk
+/// expression, in order, then one line `name = expression` for each
+/// output. A line that starts with `#` is a comment. Empty lines are
+/// ignored.
+///
+/// ```
+/// # use autofit_core::Model;
+/// let model: Model = "t0 = x * y\ny1 = 2t0 + 1\n".parse().unwrap();
+/// assert_eq!(model.trunk().len(), 1);
+/// assert_eq!(model.outputs()[0].0, "y1");
+/// assert_eq!(model.to_string(), "t0 = x * y\ny1 = 2t0 + 1\n");
+/// ```
+#[derive(Debug, Clone, PartialEq)]
+pub struct Model {
+    trunk: Vec<Node>,
+    outputs: Vec<(String, Node)>,
+}
+
+impl Model {
+    /// Returns the trunk expressions. The expression at index `i` has the
+    /// name `t{i}`.
+    pub fn trunk(&self) -> &[Node] {
+        &self.trunk
+    }
+
+    /// Returns the name and the expression of each output.
+    pub fn outputs(&self) -> &[(String, Node)] {
+        &self.outputs
+    }
+
+    /// Returns an error if an expression of the model uses a variable that
+    /// is not an input of the table, or uses an input with the wrong type.
+    /// A trunk expression can use the inputs. An output can use the inputs
+    /// and the trunk expressions.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ModelError::UnknownVariable`], [`ModelError::WrongType`]
+    /// or [`ModelError::WrongVariants`].
+    pub fn check_variables(&self, table: &Table) -> Result<(), ModelError> {
+        self.trunk
+            .iter()
+            .enumerate()
+            .map(|(i, node)| (trunk_name(i), node, 0))
+            .chain(
+                self.outputs
+                    .iter()
+                    .map(|(name, node)| (name.clone(), node, self.trunk.len())),
+            )
+            .try_for_each(|(name, node, trunk_count)| {
+                check_expression(&name, node, table, trunk_count)
+            })
+    }
+}
+
+/// Returns an error if the expression uses a variable that is not a real
+/// input, a trunk expression with an index below `trunk_count`, or a
+/// category input as the selector of an embedding over its categories.
+fn check_expression(
+    expression: &str,
+    node: &Node,
+    table: &Table,
+    trunk_count: usize,
+) -> Result<(), ModelError> {
+    let unknown = |variable: &str| ModelError::UnknownVariable {
+        expression: expression.to_string(),
+        variable: variable.to_string(),
+    };
+    let wrong_type = |variable: &str| ModelError::WrongType {
+        expression: expression.to_string(),
+        variable: variable.to_string(),
+    };
+    node.iter().try_for_each(|n| {
+        if let Some(var) = n.as_var() {
+            let name = var.ident();
+            let is_trunk = (0..trunk_count).any(|i| trunk_name(i) == name);
+            match table.input(name).map(|input| input.values()) {
+                _ if is_trunk => Ok(()),
+                Some(Values::Real(_)) => Ok(()),
+                Some(Values::Category { .. }) => Err(wrong_type(name)),
+                None => Err(unknown(name)),
+            }
+        } else if let Some(embed) = n.as_embed() {
+            let name = embed.selector().ident();
+            match table.input(name).map(|input| input.values()) {
+                Some(Values::Category { ty, .. }) if ty == embed.ty() => Ok(()),
+                Some(Values::Category { .. }) => Err(ModelError::WrongVariants {
+                    expression: expression.to_string(),
+                    variable: name.to_string(),
+                }),
+                Some(Values::Real(_)) => Err(wrong_type(name)),
+                None => Err(unknown(name)),
+            }
+        } else {
+            Ok(())
+        }
+    })
+}
+
+/// Returns true if the name is letters followed by optional digits.
+fn is_model_name(name: &str) -> bool {
+    let letters = name.trim_end_matches(|c: char| c.is_ascii_digit());
+    !letters.is_empty() && letters.chars().all(|c| c.is_ascii_alphabetic())
+}
+
+impl FromStr for Model {
+    type Err = ModelError;
+
+    /// Reads a model from its text format.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ModelError::MissingEquals`], [`ModelError::InvalidName`],
+    /// [`ModelError::Parse`], [`ModelError::TrunkOrder`],
+    /// [`ModelError::DuplicateOutput`] or [`ModelError::NoOutputs`].
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let model =
+            text.lines()
+                .enumerate()
+                .map(|(i, line)| (i + 1, line.trim()))
+                .filter(|(_, line)| !line.is_empty() && !line.starts_with('#'))
+                .try_fold(
+                    Model {
+                        trunk: Vec::new(),
+                        outputs: Vec::new(),
+                    },
+                    |mut model, (line, text)| {
+                        let (name, expression) = text
+                            .split_once('=')
+                            .ok_or(ModelError::MissingEquals { line })?;
+                        let name = name.trim();
+                        if !is_model_name(name) {
+                            return Err(ModelError::InvalidName {
+                                line,
+                                name: name.to_string(),
+                            });
+                        }
+                        let node = expression.trim().parse::<Node>().map_err(|source| {
+                            ModelError::Parse {
+                                line,
+                                name: name.to_string(),
+                                source,
+                            }
+                        })?;
+                        if is_trunk_name(name) {
+                            if !model.outputs.is_empty() || name != trunk_name(model.trunk.len()) {
+                                return Err(ModelError::TrunkOrder {
+                                    line,
+                                    expected: model.trunk.len(),
+                                    found: name.to_string(),
+                                });
+                            }
+                            model.trunk.push(node);
+                        } else if model.outputs.iter().any(|(known, _)| known == name) {
+                            return Err(ModelError::DuplicateOutput {
+                                line,
+                                name: name.to_string(),
+                            });
+                        } else {
+                            model.outputs.push((name.to_string(), node));
+                        }
+                        Ok(model)
+                    },
+                )?;
+        if model.outputs.is_empty() {
+            Err(ModelError::NoOutputs)
+        } else {
+            Ok(model)
+        }
+    }
+}
+
+/// Writes the lines of a model in the text format.
+fn write_model<'a>(
+    f: &mut fmt::Formatter<'_>,
+    trunk: &[Node],
+    outputs: impl IntoIterator<Item = (&'a str, &'a Node)>,
+) -> fmt::Result {
+    trunk
+        .iter()
+        .enumerate()
+        .try_for_each(|(i, node)| writeln!(f, "{} = {node}", trunk_name(i)))?;
+    outputs
+        .into_iter()
+        .try_for_each(|(name, node)| writeln!(f, "{name} = {node}"))
+}
+
+impl fmt::Display for Model {
+    /// Writes the model in the text format.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write_model(
+            f,
+            &self.trunk,
+            self.outputs
+                .iter()
+                .map(|(name, node)| (name.as_str(), node)),
+        )
+    }
+}
+
+/// A candidate of the search: the trunk expressions and one expression
+/// for each output column of a table, in the order of the table.
+///
+/// The constructor checks the candidate against the table. A trunk
+/// expression uses only input columns. An output uses only input columns
+/// and the names of the trunk expressions.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Candidate {
+    trunk: Vec<Node>,
+    outputs: Vec<Node>,
+    names: Arc<[String]>,
+}
+
+impl Candidate {
+    /// Returns the candidate of a model for the table. The order of the
+    /// outputs in the model can differ from the order in the table.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ModelError::MissingOutput`] if the model has no
+    /// expression for an output of the table,
+    /// [`ModelError::UnknownOutput`] if the model has an expression for a
+    /// column that is not an output of the table, and the errors of
+    /// [`Model::check_variables`].
+    pub fn new(model: Model, table: &Table) -> Result<Self, ModelError> {
+        model.check_variables(table)?;
+        if let Some((name, _)) = model
+            .outputs
+            .iter()
+            .find(|(name, _)| !table.outputs().iter().any(|o| o.name() == name))
+        {
+            return Err(ModelError::UnknownOutput(name.clone()));
+        }
+        let Model { trunk, mut outputs } = model;
+        let ordered = table
+            .outputs()
+            .iter()
+            .map(|output| {
+                outputs
+                    .iter()
+                    .position(|(name, _)| name == output.name())
+                    .map(|i| outputs.swap_remove(i).1)
+                    .ok_or_else(|| ModelError::MissingOutput(output.name().to_string()))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self {
+            trunk,
+            outputs: ordered,
+            names: table
+                .outputs()
+                .iter()
+                .map(|output| output.name().to_string())
+                .collect(),
+        })
+    }
+
+    /// Returns the candidate of the model text for the table.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Model::from_str`] and [`Candidate::new`].
+    pub fn parse(text: &str, table: &Table) -> Result<Self, ModelError> {
+        Self::new(text.parse()?, table)
+    }
+
+    /// Returns the trunk expressions. The expression at index `i` has the
+    /// name `t{i}`.
+    pub fn trunk(&self) -> &[Node] {
+        &self.trunk
+    }
+
+    /// Returns the expression of each output, in the order of the table.
+    pub fn outputs(&self) -> &[Node] {
+        &self.outputs
+    }
+
+    /// Returns the name of each output, in the order of the table.
+    pub fn output_names(&self) -> &[String] {
+        &self.names
+    }
+
+    /// Returns the model of the candidate.
+    pub fn to_model(&self) -> Model {
+        Model {
+            trunk: self.trunk.clone(),
+            outputs: self
+                .names
+                .iter()
+                .cloned()
+                .zip(self.outputs.clone())
+                .collect(),
+        }
+    }
+}
+
+impl fmt::Display for Candidate {
+    /// Writes the candidate in the text format of a model.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write_model(
+            f,
+            &self.trunk,
+            self.names.iter().map(String::as_str).zip(&self.outputs),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::csv::{CsvOptions, read_csv};
+
+    fn table() -> Table {
+        let options = CsvOptions {
+            outputs: vec!["y1".to_string(), "y2".to_string()],
+            ..CsvOptions::default()
+        };
+        read_csv(
+            "x,y,z,c,y1,y2\n1,2,3,Yes,4,5\n2,3,4,No,5,6\n".as_bytes(),
+            &options,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn model_text_round_trip_is_exact() {
+        let text = "t0 = x * y\ny1 = 2t0 + 1\ny2 = t0 / (z + 3)\n";
+        let model: Model = text.parse().unwrap();
+        assert_eq!(model.to_string(), text);
+        let candidate = Candidate::new(model, &table()).unwrap();
+        assert_eq!(candidate.to_string(), text);
+        assert_eq!(Candidate::parse(text, &table()).unwrap(), candidate);
+    }
+
+    #[test]
+    fn round_trip_of_an_embedding_and_a_piecewise_function() {
+        let text = "y1 = c[Yes: 2 * x, No: 1]\ny2 = {x if z < 1; otherwise y}\n";
+        let candidate = Candidate::parse(text, &table()).unwrap();
+        let again = Candidate::parse(&candidate.to_string(), &table()).unwrap();
+        assert_eq!(again, candidate);
+    }
+
+    #[test]
+    fn comments_and_empty_lines_are_ignored() {
+        let model: Model = "# loss 0.1\n\ny1 = x\n".parse().unwrap();
+        assert_eq!(model.to_string(), "y1 = x\n");
+    }
+
+    #[test]
+    fn outputs_take_the_order_of_the_table() {
+        let candidate = Candidate::parse("y2 = y\ny1 = x\n", &table()).unwrap();
+        assert_eq!(candidate.to_string(), "y1 = x\ny2 = y\n");
+    }
+
+    #[test]
+    fn trunk_expressions_must_be_in_order() {
+        assert_eq!(
+            "t1 = x\ny1 = t1\n".parse::<Model>(),
+            Err(ModelError::TrunkOrder {
+                line: 1,
+                expected: 0,
+                found: "t1".to_string()
+            })
+        );
+    }
+
+    #[test]
+    fn missing_output_is_an_error() {
+        assert_eq!(
+            Candidate::parse("y1 = x\n", &table()),
+            Err(ModelError::MissingOutput("y2".to_string()))
+        );
+    }
+
+    #[test]
+    fn trunk_expression_cannot_use_the_trunk() {
+        assert!(matches!(
+            Candidate::parse("t0 = x\nt1 = t0\ny1 = t1\ny2 = x\n", &table()),
+            Err(ModelError::UnknownVariable { variable, .. }) if variable == "t0"
+        ));
+    }
+
+    #[test]
+    fn unknown_variable_is_an_error() {
+        assert!(matches!(
+            Candidate::parse("y1 = w\ny2 = x\n", &table()),
+            Err(ModelError::UnknownVariable { variable, .. }) if variable == "w"
+        ));
+    }
+
+    #[test]
+    fn category_column_used_as_a_number_is_an_error() {
+        assert!(matches!(
+            Candidate::parse("y1 = c\ny2 = x\n", &table()),
+            Err(ModelError::WrongType { variable, .. }) if variable == "c"
+        ));
+    }
+
+    #[test]
+    fn embedding_with_other_variants_is_an_error() {
+        assert!(matches!(
+            Candidate::parse("y1 = c[No: 1, Yes: 2]\ny2 = x\n", &table()),
+            Err(ModelError::WrongVariants { variable, .. }) if variable == "c"
+        ));
+    }
+}

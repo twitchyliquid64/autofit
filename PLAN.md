@@ -136,10 +136,17 @@ New workspace dependencies (pin in the root `Cargo.toml`): `thiserror` 2,
 
 ```rust
 pub enum Values { Real(Vec<f64>), Category { ty: EnumTy, variants: Vec<Variant> } }
-pub enum Role { Input, Output }
-pub struct Column { name: String, role: Role, values: Values }
-pub struct Table { columns: Vec<Column>, rows: usize }
+pub struct Input { name: String, values: Values }
+pub struct Output { name: String, values: Vec<f64> }
+pub struct Table { inputs: Vec<Input>, outputs: Vec<Output>, rows: usize }
 ```
+
+*(Changed in milestone 1: separate `Input` and `Output` types replace
+`Role`, so an output column cannot be a category column. A `Table` can have
+no outputs, because `autofit eval` reads tables without the output columns.
+`Search::new` must return an error for a table with no outputs.
+`CsvOptions.missing_output` selects whether an output name that is not in
+the header is an error or is left out.)*
 
 - CSV with a header row. The caller names the output columns; every other
   column is an input (`--ignore` removes a column).
@@ -153,9 +160,9 @@ pub struct Table { columns: Vec<Column>, rows: usize }
   trunk).
 - `Table::split(holdout_fraction, seed) -> (Table, Table)`: a deterministic
   shuffle, for the holdout set.
-- `Table::batch_for(output_index, extra: &[(String, Vec<f64>)]) -> Batch`:
-  the input columns, plus `extra` (trunk values), with that output as the
-  targets.
+- `Table::batch_for(output_index: Option<usize>, extra: &[(String, Vec<f64>)])
+  -> Result<Batch, BatchError>`: the input columns, plus `extra` (trunk
+  values), with that output (if any) as the targets.
 - `Table::output_variance(output_index)`: used to normalise the loss. If the
   variance is zero, use 1.
 
@@ -184,10 +191,18 @@ y2 = t0 / (z + 3)
 One line per trunk expression, then one line per output, in order. Lines
 that start with `#` are comments. The round trip must be exact (test it).
 
+*(Changed in milestone 1: the text without a table parses to a `Model`
+(`FromStr` and `Display`). `Candidate::new(model, &table)` checks the
+invariants and puts the outputs in table order; `Candidate::parse(text,
+&table)` does both. A `Candidate` keeps the output names (an `Arc<[String]>`
+shared with its copies) so that it implements `Display`. The text uses the
+minicas `Display` form, so `2 * t0` is written `2t0`.)*
+
 ### Loss and validity (`evaluate.rs`)
 
 - Loss of one output = mean squared error / variance of that output's
-  targets. Loss of a candidate = the sum over the outputs. A candidate that
+  targets. *(minicas `Loss::SquaredError` is half the squared residual, so
+  the loss is computed from `trace.residuals()` and not from `mean_loss`.)* Loss of a candidate = the sum over the outputs. A candidate that
   always predicts the mean has a loss of 1 per output.
 - A candidate is **invalid** if any output has no real value for some row
   (`trace.residual_count() < rows`), or the loss is not finite. Invalid
@@ -506,7 +521,7 @@ autofit completions <shell>
 Each is one or more commits. Do not start a milestone before the previous
 one passes its tests.
 
-1. **Table and model files.** `error.rs`, `table.rs`, `csv.rs`,
+1. **Table and model files.** (done) `error.rs`, `table.rs`, `csv.rs`,
    `candidate.rs` (with an empty trunk, but the text format reads and writes
    trunk lines), `evaluate.rs`, `autofit eval`.
    Tests: CSV errors name the row and column; category detection; the model

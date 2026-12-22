@@ -9,3 +9,5 @@ publish.workspace = true
 
 [dependencies]
 minicas.workspace = true
+thiserror.workspace = true
+csv.workspace = true

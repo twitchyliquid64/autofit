@@ -1,0 +1,427 @@
+//! The evaluation of a candidate over a table: the batches of each
+//! output, the loss, and the validity checks.
+
+use std::borrow::Cow;
+
+use minicas::core::ast::Node;
+use minicas::stats::{Batch, BatchTrace, Program};
+
+use crate::candidate::{Candidate, Model, trunk_name};
+use crate::error::ModelError;
+use crate::table::Table;
+
+/// The reason that a candidate is not valid for a table.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum Invalid {
+    /// A trunk expression has no real value for a row.
+    #[error("the trunk expression `t{trunk}` has no real value for row {row}")]
+    TrunkNoValue {
+        /// The index of the trunk expression.
+        trunk: usize,
+        /// The row, counted from 1.
+        row: usize,
+    },
+    /// An output expression has no real value for a row.
+    #[error("the expression of output `{output}` has no real value for row {row}")]
+    NoValue {
+        /// The name of the output.
+        output: String,
+        /// The row, counted from 1.
+        row: usize,
+    },
+    /// The loss of an output is not finite.
+    #[error("the loss of output `{0}` is not finite")]
+    NonFiniteLoss(String),
+}
+
+/// The loss of a candidate: the loss of each output and their sum.
+///
+/// The loss of one output is the mean squared error divided by the
+/// variance of the targets of that output. An expression that always gives
+/// the mean of the targets has a loss of 1.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Loss {
+    outputs: Vec<f64>,
+    total: f64,
+}
+
+impl Loss {
+    /// Returns the loss of each output, in the order of the table.
+    pub fn outputs(&self) -> &[f64] {
+        &self.outputs
+    }
+
+    /// Returns the sum of the losses of the outputs.
+    pub fn total(&self) -> f64 {
+        self.total
+    }
+}
+
+/// Returns the mean squared residual divided by the variance, or `None` if
+/// a residual is missing. The position of the first missing residual is
+/// the error value.
+fn relative_loss(
+    residuals: impl ExactSizeIterator<Item = Option<f64>>,
+    variance: f64,
+) -> Result<f64, usize> {
+    let count = residuals.len() as f64;
+    residuals
+        .enumerate()
+        .try_fold(0.0, |sum, (row, residual)| {
+            residual.map(|r| sum + r * r).ok_or(row)
+        })
+        .map(|sum| sum / count / variance)
+}
+
+/// Returns the value of the expression for each row of the batch, or
+/// `None` for a row where the expression has no real value.
+fn values(node: &Node, batch: &Batch) -> Vec<Option<f64>> {
+    let program = Program::new(node);
+    let constants: Vec<f64> = program
+        .constants(node)
+        .expect("the program is the program of the expression");
+    let mut evaluator = program.evaluator::<f64>(batch);
+    (0..batch.sample_count())
+        .map(|row| {
+            evaluator
+                .forward(row, &constants)
+                .and_then(|forward| forward.root().real())
+        })
+        .collect()
+}
+
+/// The data that the evaluation of every candidate uses: the table, a
+/// batch of the inputs, and one batch for each output. A search builds it
+/// one time and all threads read it.
+#[derive(Debug, Clone)]
+pub struct Evaluation {
+    table: Table,
+    inputs: Batch,
+    batches: Vec<Batch>,
+    variances: Vec<f64>,
+}
+
+impl Evaluation {
+    /// Returns the evaluation for the table.
+    pub fn new(table: &Table) -> Self {
+        let batch = |output| {
+            table
+                .batch_for(output, &[])
+                .expect("the table checked its columns")
+        };
+        Self {
+            table: table.clone(),
+            inputs: batch(None),
+            batches: (0..table.outputs().len()).map(|i| batch(Some(i))).collect(),
+            variances: (0..table.outputs().len())
+                .map(|i| table.output_variance(i))
+                .collect(),
+        }
+    }
+
+    /// Returns the table.
+    pub fn table(&self) -> &Table {
+        &self.table
+    }
+
+    /// Returns the variance of the targets of each output. A variance of
+    /// zero is 1.
+    pub fn variances(&self) -> &[f64] {
+        &self.variances
+    }
+
+    /// Returns the value of each trunk expression for each row, as the
+    /// extra columns of a batch.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Invalid::TrunkNoValue`] if a trunk expression has no real
+    /// value for a row.
+    fn trunk_columns(&self, trunk: &[Node]) -> Result<Vec<(String, Vec<f64>)>, Invalid> {
+        trunk
+            .iter()
+            .enumerate()
+            .map(|(i, node)| {
+                values(node, &self.inputs)
+                    .into_iter()
+                    .enumerate()
+                    .map(|(row, value)| {
+                        value
+                            .filter(|v| v.is_finite())
+                            .ok_or(Invalid::TrunkNoValue {
+                                trunk: i,
+                                row: row + 1,
+                            })
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+                    .map(|column| (trunk_name(i), column))
+            })
+            .collect()
+    }
+
+    /// Returns one batch for each output of the candidate. Each batch has
+    /// the inputs, the value of each trunk expression, and the targets of
+    /// the output. A candidate with no trunk uses the batches of the
+    /// evaluation with no copy.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Invalid::TrunkNoValue`] if a trunk expression has no real
+    /// value for a row.
+    pub fn batches(&self, candidate: &Candidate) -> Result<Cow<'_, [Batch]>, Invalid> {
+        if candidate.trunk().is_empty() {
+            return Ok(Cow::Borrowed(&self.batches));
+        }
+        let extra = self.trunk_columns(candidate.trunk())?;
+        Ok(Cow::Owned(
+            (0..self.batches.len())
+                .map(|i| {
+                    self.table
+                        .batch_for(Some(i), &extra)
+                        .expect("the trunk values are finite and the trunk names are reserved")
+                })
+                .collect(),
+        ))
+    }
+
+    /// Returns the loss of one output expression over its batch.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Invalid::NoValue`] if the expression has no real value for
+    /// a row, and [`Invalid::NonFiniteLoss`] if the loss is not finite.
+    pub fn output_loss(
+        &self,
+        output_index: usize,
+        node: &Node,
+        batch: &Batch,
+    ) -> Result<f64, Invalid> {
+        let name = || self.table.outputs()[output_index].name().to_string();
+        let trace = BatchTrace::collect(node, batch);
+        relative_loss(trace.residuals(), self.variances[output_index])
+            .map_err(|row| Invalid::NoValue {
+                output: name(),
+                row: row + 1,
+            })
+            .and_then(|loss| {
+                if loss.is_finite() {
+                    Ok(loss)
+                } else {
+                    Err(Invalid::NonFiniteLoss(name()))
+                }
+            })
+    }
+
+    /// Returns the loss of the candidate.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`Invalid`] reason if a trunk expression or an output
+    /// has no real value for a row, or if a loss is not finite.
+    pub fn loss(&self, candidate: &Candidate) -> Result<Loss, Invalid> {
+        let batches = self.batches(candidate)?;
+        let outputs = candidate
+            .outputs()
+            .iter()
+            .zip(batches.iter())
+            .enumerate()
+            .map(|(i, (node, batch))| self.output_loss(i, node, batch))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Loss {
+            total: outputs.iter().sum(),
+            outputs,
+        })
+    }
+}
+
+/// The values of the outputs of a model for each row of a table.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Prediction {
+    /// The name of the output.
+    pub name: String,
+    /// The value for each row, or `None` for a row where the model has no
+    /// real value.
+    pub values: Vec<Option<f64>>,
+    /// The loss of the output (see [`Loss`]), if the table has the output
+    /// column and the model has a real value for each row.
+    pub loss: Option<f64>,
+}
+
+/// Returns the value of each output of the model for each row of the
+/// table. The table does not need the output columns. If the table has an
+/// output column with the name of an output of the model, the prediction
+/// has the loss of that output.
+///
+/// If a trunk expression has no real value for a row, no output has a
+/// value for that row.
+///
+/// # Errors
+///
+/// Returns the errors of [`Model::check_variables`].
+pub fn predict(model: &Model, table: &Table) -> Result<Vec<Prediction>, ModelError> {
+    model.check_variables(table)?;
+    let inputs = table
+        .batch_for(None, &[])
+        .expect("the table checked its columns");
+    let trunk: Vec<Vec<Option<f64>>> = model
+        .trunk()
+        .iter()
+        .map(|node| values(node, &inputs))
+        .collect();
+    // A row with no trunk value gets the value 0 in the batch, and no
+    // output value.
+    let extra: Vec<(String, Vec<f64>)> = trunk
+        .iter()
+        .enumerate()
+        .map(|(i, column)| {
+            let values = column
+                .iter()
+                .map(|value| value.filter(|v| v.is_finite()).unwrap_or(0.0))
+                .collect();
+            (trunk_name(i), values)
+        })
+        .collect();
+    let complete: Vec<bool> = (0..table.rows())
+        .map(|row| {
+            trunk
+                .iter()
+                .all(|column| column[row].is_some_and(f64::is_finite))
+        })
+        .collect();
+    let batch = table
+        .batch_for(None, &extra)
+        .expect("the trunk values are finite and the trunk names are reserved");
+    Ok(model
+        .outputs()
+        .iter()
+        .map(|(name, node)| {
+            let values: Vec<Option<f64>> = values(node, &batch)
+                .into_iter()
+                .zip(&complete)
+                .map(|(value, complete)| value.filter(|_| *complete))
+                .collect();
+            let loss = table
+                .outputs()
+                .iter()
+                .position(|output| output.name() == name)
+                .and_then(|i| {
+                    let residuals = values
+                        .iter()
+                        .zip(table.outputs()[i].values())
+                        .map(|(value, target)| value.map(|v| target - v));
+                    relative_loss(residuals, table.output_variance(i)).ok()
+                });
+            Prediction {
+                name: name.clone(),
+                values,
+                loss,
+            }
+        })
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::csv::{CsvOptions, read_csv};
+
+    fn table(text: &str, outputs: &[&str]) -> Table {
+        let options = CsvOptions {
+            outputs: outputs.iter().map(|name| name.to_string()).collect(),
+            ..CsvOptions::default()
+        };
+        read_csv(text.as_bytes(), &options).unwrap()
+    }
+
+    #[test]
+    fn loss_of_an_exact_model_is_zero() {
+        let table = table("x,y\n0,1\n1,3\n2,5\n", &["y"]);
+        let candidate = Candidate::parse("y = 2 * x + 1", &table).unwrap();
+        let loss = Evaluation::new(&table).loss(&candidate).unwrap();
+        assert!(loss.total().abs() < 1e-12);
+    }
+
+    #[test]
+    fn loss_of_the_mean_is_one() {
+        let table = table("x,y\n0,1\n1,3\n2,5\n", &["y"]);
+        let candidate = Candidate::parse("y = 3", &table).unwrap();
+        let loss = Evaluation::new(&table).loss(&candidate).unwrap();
+        assert!((loss.total() - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn loss_of_a_known_model() {
+        // The targets have the mean 3 and the variance 8 / 3. The model
+        // gives 2x, so each residual is 1 and the mean squared error is 1.
+        let table = table("x,y\n0,1\n1,3\n2,5\n", &["y"]);
+        let candidate = Candidate::parse("y = 2 * x", &table).unwrap();
+        let loss = Evaluation::new(&table).loss(&candidate).unwrap();
+        assert!((loss.total() - 3.0 / 8.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn loss_of_two_outputs_is_the_sum() {
+        let table = table("x,a,b\n0,1,0\n1,3,1\n2,5,2\n", &["a", "b"]);
+        let candidate = Candidate::parse("a = 3\nb = 1", &table).unwrap();
+        let loss = Evaluation::new(&table).loss(&candidate).unwrap();
+        assert!((loss.total() - 2.0).abs() < 1e-12);
+        assert_eq!(loss.outputs().len(), 2);
+    }
+
+    #[test]
+    fn loss_with_a_trunk() {
+        let table = table("x,a,b\n0,0,1\n1,2,3\n2,8,5\n", &["a", "b"]);
+        let candidate =
+            Candidate::parse("t0 = 2 * x\na = t0 * t0 / 2\nb = t0 + 1", &table).unwrap();
+        let loss = Evaluation::new(&table).loss(&candidate).unwrap();
+        assert!(loss.total().abs() < 1e-12);
+    }
+
+    #[test]
+    fn division_by_zero_is_invalid() {
+        let table = table("x,y\n0,1\n1,3\n", &["y"]);
+        let candidate = Candidate::parse("y = 1 / x", &table).unwrap();
+        assert_eq!(
+            Evaluation::new(&table).loss(&candidate),
+            Err(Invalid::NoValue {
+                output: "y".to_string(),
+                row: 1
+            })
+        );
+    }
+
+    #[test]
+    fn invalid_trunk_is_invalid() {
+        let table = table("x,y\n0,1\n1,3\n", &["y"]);
+        let candidate = Candidate::parse("t0 = 1 / x\ny = t0", &table).unwrap();
+        assert_eq!(
+            Evaluation::new(&table).loss(&candidate),
+            Err(Invalid::TrunkNoValue { trunk: 0, row: 1 })
+        );
+    }
+
+    #[test]
+    fn prediction_without_the_output_column() {
+        let table = table("x\n1\n2\n", &[]);
+        let model: Model = "y = 2 * x".parse().unwrap();
+        let predictions = predict(&model, &table).unwrap();
+        assert_eq!(predictions[0].values, vec![Some(2.0), Some(4.0)]);
+        assert_eq!(predictions[0].loss, None);
+    }
+
+    #[test]
+    fn prediction_with_the_output_column_has_a_loss() {
+        let table = table("x,y\n0,1\n1,3\n2,5\n", &["y"]);
+        let model: Model = "y = 2 * x".parse().unwrap();
+        let predictions = predict(&model, &table).unwrap();
+        assert!((predictions[0].loss.unwrap() - 3.0 / 8.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn prediction_has_no_value_where_the_trunk_has_none() {
+        let table = table("x\n0\n2\n", &[]);
+        let model: Model = "t0 = 1 / x\ny = t0 + 1".parse().unwrap();
+        let predictions = predict(&model, &table).unwrap();
+        assert_eq!(predictions[0].values, vec![None, Some(1.5)]);
+    }
+}

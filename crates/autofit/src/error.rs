@@ -1,0 +1,42 @@
+//! The errors of the command line.
+
+use std::io;
+use std::path::PathBuf;
+
+use autofit_core::{CsvError, ModelError};
+
+/// An error of a command. A file error names the file.
+#[derive(Debug, thiserror::Error)]
+pub enum CliError {
+    /// A file cannot be read.
+    #[error("cannot read `{path}`")]
+    ReadFile {
+        /// The path of the file.
+        path: PathBuf,
+        /// The error of the read.
+        #[source]
+        source: io::Error,
+    },
+    /// A table file is not a valid table.
+    #[error("the table `{path}` is not valid")]
+    Table {
+        /// The path of the file.
+        path: PathBuf,
+        /// The error of the CSV reader.
+        #[source]
+        source: CsvError,
+    },
+    /// A model file is not a valid model, or the model does not agree with
+    /// the table.
+    #[error("the model `{path}` is not valid")]
+    Model {
+        /// The path of the file.
+        path: PathBuf,
+        /// The error of the model.
+        #[source]
+        source: ModelError,
+    },
+    /// The result cannot be written to the standard output.
+    #[error("cannot write the result")]
+    Write(#[source] io::Error),
+}

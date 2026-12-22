@@ -29,6 +29,11 @@ codegen-units = 1
 clap = { version = "4.6", features = ["derive", "env", "string"] }
 clap_complete = { version = "4.6" }
 
+# Error enums with `Display` and `source()`.
+thiserror = { version = "2.0" }
+# Reads the table of data.
+csv = { version = "1.4" }
+
 # The expression AST, the rewrite rules and the statistics for each node.
 minicas = { version = "0.5" }
 
