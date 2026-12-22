@@ -23,6 +23,10 @@ fn split_mix(x: u64) -> u64 {
     z ^ (z >> 31)
 }
 
+/// The round number of the generator that splits the table into a
+/// training table and a holdout table.
+const HOLDOUT_ROUND: u64 = u64::MAX - 1;
+
 /// Returns the seed of the generator for one member in one round.
 pub fn derive(seed: u64, round: u64, member: u64) -> u64 {
     split_mix(split_mix(split_mix(seed) ^ round) ^ member)
@@ -36,6 +40,11 @@ pub(crate) fn member_rng(seed: u64, round: u64, member: usize) -> SearchRng {
 /// Returns the generator that builds the initial population.
 pub(crate) fn initial_rng(seed: u64) -> SearchRng {
     SearchRng::seed_from_u64(derive(seed, INITIAL_ROUND, 0))
+}
+
+/// Returns the generator that splits the rows of a table.
+pub(crate) fn holdout_rng(seed: u64) -> SearchRng {
+    SearchRng::seed_from_u64(derive(seed, HOLDOUT_ROUND, 0))
 }
 
 #[cfg(test)]

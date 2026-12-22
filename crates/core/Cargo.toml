@@ -12,3 +12,4 @@ minicas.workspace = true
 thiserror.workspace = true
 csv.workspace = true
 rand.workspace = true
+rayon.workspace = true

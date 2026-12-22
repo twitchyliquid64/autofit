@@ -501,6 +501,28 @@ autofit completions <shell>
   rename it, so that an interrupted write does not destroy the checkpoint.
 - Errors print the `source()` chain to stderr and give a failure exit code.
 
+*(Notes from milestone 4.)*
+
+- The holdout is implemented as written: the answer is the elite member
+  with the lowest score on the holdout rows. The open question above is
+  still open.
+- `--rounds n` with `--resume` runs `n` more rounds.
+- The progress line has `kind jobs+inserted` for each strategy.
+- minicas 0.5 writes a rational constant with integers of any size, but
+  its parser reads only integers that fit in an `i64`. A fitted constant
+  such as `2^-104` gives text that does not parse. Until minicas reads big
+  integers, the model writer (`candidate.rs`, `parseable`) writes such a
+  constant as `m * pow(2, e)`, which has the exact value of the float; the
+  fold in `finish` makes it one constant again. Remove the workaround when
+  minicas is fixed.
+- Profile of a long run (1000 rows, one thread): 30% of the time was
+  `ExprStats::collect` in `finish`, which only selects the log-scale
+  constants. `Evaluation` now keeps a batch of at most 128 rows at equal
+  distances for each output, and `finish` collects these statistics on it
+  (except for a candidate with a trunk). 10 rounds went from 12.1 s to
+  8.1 s. The next costs are the fit itself (about 35%) and the big-integer
+  arithmetic of `fold` and `simplify` on fitted constants.
+
 ## 9. The trunk (milestone 6)
 
 - `Candidate.trunk` becomes non-empty. Trunk expressions use only inputs
@@ -561,7 +583,7 @@ one passes its tests.
    candidates; a search on `y = 3 * x + 2` reaches a loss below `1e-9`; a
    search on `y = x1 * x2 + x3` reaches a loss below `1e-6` within a fixed
    number of rounds.
-4. **Threads and long runs.** rayon, the determinism test of section 7,
+4. **Threads and long runs.** (done) rayon, the determinism test of section 7,
    `--time`, `--target-loss`, `--weight`, progress lines, `checkpoint.rs`, `--resume`,
    `--holdout`, `--top`. Profile one long run and fix the largest cost.
 5. **Remaining strategies.** `Thresholds`, `Redundancy`, `Affine`, `Split`,

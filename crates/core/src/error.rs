@@ -43,6 +43,17 @@ pub enum TableError {
         /// The name of the column.
         column: String,
     },
+    /// A holdout fraction gives a training table or a holdout table with
+    /// no rows.
+    #[error(
+        "a holdout fraction of {fraction} of {rows} rows leaves no rows for the search or for the holdout"
+    )]
+    InvalidHoldout {
+        /// The holdout fraction.
+        fraction: f64,
+        /// The number of rows of the table.
+        rows: usize,
+    },
     /// A category column has a variant of a different enumeration type.
     #[error("column `{0}` has a variant that is not of the type of the column")]
     WrongEnum(String),

@@ -5,9 +5,12 @@ use std::sync::Arc;
 use minicas::core::ast::{Binary, Embed, Node};
 use rand::RngExt;
 use rand::seq::IndexedRandom;
+use rayon::prelude::*;
+use rayon::{ThreadPool, ThreadPoolBuildError, ThreadPoolBuilder};
 
 use crate::candidate::{Candidate, Scored};
-use crate::evaluate::Evaluation;
+use crate::checkpoint::Checkpoint;
+use crate::evaluate::{Evaluation, Loss};
 use crate::finish::{Events, FitEffort, finish};
 use crate::mutate::{Variables, constant, mutate};
 use crate::objective::Objective;
@@ -24,12 +27,14 @@ pub struct SearchOptions {
     /// The options of the strategies.
     pub strategy: StrategyOptions,
     /// The seed of the random number generators. The same seed and the
-    /// same table give the same result.
+    /// same table give the same result, for any number of threads.
     pub seed: u64,
+    /// The number of threads. 0 means one thread for each core.
+    pub threads: usize,
 }
 
 /// An error from the construction of a [`Search`].
-#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+#[derive(Debug, thiserror::Error)]
 pub enum SearchError {
     /// The table has no output column.
     #[error("the table has no output column")]
@@ -46,6 +51,9 @@ pub enum SearchError {
     /// No initial candidate is valid for the table.
     #[error("no initial candidate is valid for the table")]
     EmptyPopulation,
+    /// The thread pool cannot start.
+    #[error("cannot start the thread pool")]
+    ThreadPool(#[source] ThreadPoolBuildError),
 }
 
 /// The counts of one strategy in one round.
@@ -143,6 +151,7 @@ pub struct Search {
     options: SearchOptions,
     variables: Variables,
     round: u64,
+    pool: ThreadPool,
 }
 
 impl Search {
@@ -164,6 +173,42 @@ impl Search {
         objective: Box<dyn Objective>,
         options: SearchOptions,
     ) -> Result<Self, SearchError> {
+        let mut search = Self::empty(table, objective, options)?;
+        search.initialize();
+        search.check_not_empty()
+    }
+
+    /// Returns a search that continues from a checkpoint. Each candidate
+    /// of the checkpoint goes through the post-processing again and is
+    /// inserted. The next round has the number after the round of the
+    /// checkpoint.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`SearchError`] if the table has no outputs, if the
+    /// options are not valid, or if no candidate of the checkpoint is
+    /// valid.
+    pub fn resume(
+        table: &Table,
+        objective: Box<dyn Objective>,
+        options: SearchOptions,
+        checkpoint: &Checkpoint,
+    ) -> Result<Self, SearchError> {
+        let mut search = Self::empty(table, objective, options)?;
+        let mut events = Events::default();
+        checkpoint.candidates().iter().for_each(|candidate| {
+            search.finish_and_insert(candidate, &mut events);
+        });
+        search.round = checkpoint.round();
+        search.check_not_empty()
+    }
+
+    /// Returns a search with an empty population.
+    fn empty(
+        table: &Table,
+        objective: Box<dyn Objective>,
+        options: SearchOptions,
+    ) -> Result<Self, SearchError> {
         if table.outputs().is_empty() {
             return Err(SearchError::NoOutputs);
         }
@@ -173,19 +218,28 @@ impl Search {
         if !options.strategy.weights.is_valid() {
             return Err(SearchError::InvalidWeights);
         }
-        let mut search = Self {
+        let pool = ThreadPoolBuilder::new()
+            .num_threads(options.threads)
+            .build()
+            .map_err(SearchError::ThreadPool)?;
+        Ok(Self {
             evaluation: Evaluation::new(table),
             population: Population::new(options.population.clone()),
             variables: Variables::of(table),
             objective,
             options,
             round: 0,
-        };
-        search.initialize();
-        if search.population.is_empty() {
-            return Err(SearchError::EmptyPopulation);
+            pool,
+        })
+    }
+
+    /// Returns the search, or an error if the population is empty.
+    fn check_not_empty(self) -> Result<Self, SearchError> {
+        if self.population.is_empty() {
+            Err(SearchError::EmptyPopulation)
+        } else {
+            Ok(self)
         }
-        Ok(search)
     }
 
     /// Runs the post-processing on a candidate and inserts the result.
@@ -255,10 +309,11 @@ impl Search {
     /// Runs one round and returns its report.
     ///
     /// Each member of the population at the start of the round is one
-    /// job. A job selects a strategy with its own random number generator,
-    /// makes new candidates and runs the post-processing on them. The
-    /// results are inserted in the order of the members, so the result
-    /// does not depend on the order in which the jobs run.
+    /// job. The jobs run in parallel. A job selects a strategy with its own
+    /// random number generator, makes new candidates and runs the
+    /// post-processing on them. The results are inserted in the order of
+    /// the members, so the result does not depend on the number of threads
+    /// or on the order in which the jobs run.
     pub fn round(&mut self) -> RoundReport {
         self.round += 1;
         let snapshot: Vec<Scored> = self.population.members().to_vec();
@@ -269,11 +324,15 @@ impl Search {
             variables: &self.variables,
         };
         let (seed, round) = (self.options.seed, self.round);
-        let jobs: Vec<Job> = snapshot
-            .iter()
-            .enumerate()
-            .map(|(i, member)| run_job(member, &ctx, &mut member_rng(seed, round, i)))
-            .collect();
+        // Each job reads only the snapshot and its own generator, and
+        // `collect` keeps the order of the members.
+        let jobs: Vec<Job> = self.pool.install(|| {
+            snapshot
+                .par_iter()
+                .enumerate()
+                .map(|(i, member)| run_job(member, &ctx, &mut member_rng(seed, round, i)))
+                .collect()
+        });
         let mut counts = [StrategyCount::default(); StrategyKind::ALL.len()];
         let mut events = Events::default();
         for job in jobs {
@@ -319,6 +378,59 @@ impl Search {
     pub fn evaluation(&self) -> &Evaluation {
         &self.evaluation
     }
+
+    /// Returns the options of the search.
+    pub fn options(&self) -> &SearchOptions {
+        &self.options
+    }
+
+    /// Returns the members, in the order of their score, best first.
+    pub fn ranked(&self) -> Vec<&Scored> {
+        let mut members: Vec<&Scored> = self.population.members().iter().collect();
+        members.sort_by(|a, b| a.score().total_cmp(&b.score()));
+        members
+    }
+
+    /// Returns the elite members, in the order of their score, best first.
+    pub fn elites(&self) -> Vec<&Scored> {
+        let mut ranked = self.ranked();
+        ranked.truncate(self.population.elite_count());
+        ranked
+    }
+
+    /// Returns the elite members that are valid for the holdout table,
+    /// with their loss and score on that table, in the order of the
+    /// holdout score, best first. The holdout table must have the columns
+    /// of the table of the search.
+    pub fn holdout_ranking(&self, holdout: &Table) -> Vec<HoldoutResult<'_>> {
+        let evaluation = Evaluation::new(holdout);
+        let mut results: Vec<HoldoutResult<'_>> = self
+            .elites()
+            .into_iter()
+            .filter_map(|member| {
+                let loss = evaluation.loss(member.candidate()).ok()?;
+                let score = self.objective.score(loss.total(), member.candidate());
+                Some(HoldoutResult {
+                    member,
+                    loss,
+                    score,
+                })
+            })
+            .collect();
+        results.sort_by(|a, b| a.score.total_cmp(&b.score));
+        results
+    }
+}
+
+/// An elite member with its loss and score on the holdout table.
+#[derive(Debug, Clone)]
+pub struct HoldoutResult<'a> {
+    /// The member, with its loss and score on the training table.
+    pub member: &'a Scored,
+    /// The loss on the holdout table.
+    pub loss: Loss,
+    /// The score on the holdout table.
+    pub score: f64,
 }
 
 /// Returns the position of the kind in [`StrategyKind::ALL`].
@@ -456,6 +568,37 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(texts(), texts());
+    }
+
+    #[test]
+    fn number_of_threads_does_not_change_the_result() {
+        let rows = (0..30).map(|i| {
+            let x = f64::from(i) / 4.0;
+            vec![x, x * x - 2.0 * x + 1.0]
+        });
+        let table = table("x,y", rows);
+        let texts = |threads| {
+            let options = SearchOptions {
+                population: PopulationOptions {
+                    capacity: 30,
+                    ..PopulationOptions::default()
+                },
+                seed: 5,
+                threads,
+                ..SearchOptions::default()
+            };
+            let mut search =
+                Search::new(&table, Box::new(NodeCountPenalty::default()), options).unwrap();
+            (0..5).for_each(|_| {
+                search.round();
+            });
+            search
+                .population()
+                .iter()
+                .map(|m| m.candidate().to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(texts(1), texts(4));
     }
 
     #[test]

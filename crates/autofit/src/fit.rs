@@ -2,18 +2,21 @@
 
 use std::fs;
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use autofit_core::{
-    CsvOptions, NodeCountPenalty, PopulationOptions, RoundReport, Scored, Search, SearchOptions,
-    StrategyKind, StrategyOptions, Weights, read_csv,
+    Checkpoint, CsvOptions, HoldoutResult, NodeCountPenalty, PopulationOptions, RoundReport,
+    Scored, Search, SearchOptions, StrategyKind, StrategyOptions, Table, Weights, read_csv,
+    write_checkpoint,
 };
-use clap::Args;
+use clap::{ArgGroup, Args};
 
 use crate::error::CliError;
 
 /// The arguments of the `fit` command.
 #[derive(Args)]
+#[command(group(ArgGroup::new("limit").required(true).multiple(true).args(["rounds", "time", "target_loss"])))]
 pub struct FitArgs {
     /// The table file (CSV with a header row)
     table: PathBuf,
@@ -47,12 +50,55 @@ pub struct FitArgs {
     /// The seed of the random number generators
     #[arg(long, default_value_t = 0)]
     seed: u64,
+    /// The number of threads (default: one for each core)
+    #[arg(short = 'j', long)]
+    threads: Option<usize>,
     /// Stop after this number of rounds
-    #[arg(long, required = true)]
-    rounds: u64,
+    #[arg(long)]
+    rounds: Option<u64>,
+    /// Stop after this time, for example `30s`, `10m` or `2h`
+    #[arg(long, value_parser = parse_duration)]
+    time: Option<Duration>,
+    /// Stop when the loss of the best model is below this value
+    #[arg(long)]
+    target_loss: Option<f64>,
+    /// The fraction of the rows to keep out of the search. The answer is
+    /// the elite model with the best score on these rows
+    #[arg(long, value_name = "FRACTION")]
+    holdout: Option<f64>,
+    /// Write the population to this file every 10 rounds and at the end
+    #[arg(long, value_name = "FILE")]
+    checkpoint: Option<PathBuf>,
+    /// Start from the population in this checkpoint file
+    #[arg(long, value_name = "FILE")]
+    resume: Option<PathBuf>,
     /// The number of models to print, best first
     #[arg(long, default_value_t = 1)]
     top: usize,
+}
+
+/// The number of rounds between two checkpoints.
+const CHECKPOINT_INTERVAL: u64 = 10;
+
+/// The shortest time between two progress lines.
+const PROGRESS_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Parses a duration: a number with the unit `s`, `m` or `h`. A number with
+/// no unit is a number of seconds.
+fn parse_duration(text: &str) -> Result<Duration, String> {
+    let text = text.trim();
+    let (number, unit) = match text.char_indices().last() {
+        Some((i, 's')) => (&text[..i], 1.0),
+        Some((i, 'm')) => (&text[..i], 60.0),
+        Some((i, 'h')) => (&text[..i], 3600.0),
+        _ => (text, 1.0),
+    };
+    number
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .and_then(|n| Duration::try_from_secs_f64(n * unit).ok())
+        .ok_or_else(|| format!("`{text}` is not a duration such as 30s, 10m or 2h"))
 }
 
 /// Parses `kind=weight`.
@@ -94,7 +140,15 @@ impl FitArgs {
                 ..StrategyOptions::default()
             },
             seed: self.seed,
+            threads: self.threads.unwrap_or(0),
         }
+    }
+
+    /// Returns true if a limit of the search is reached.
+    fn is_done(&self, rounds: u64, start: Instant, best_loss: f64) -> bool {
+        self.rounds.is_some_and(|limit| rounds >= limit)
+            || self.time.is_some_and(|limit| start.elapsed() >= limit)
+            || self.target_loss.is_some_and(|target| best_loss < target)
     }
 }
 
@@ -104,10 +158,10 @@ fn print_progress(report: &RoundReport) {
         .strategies
         .iter()
         .filter(|(_, count)| count.jobs > 0)
-        .map(|(kind, count)| format!("{kind} {}/{}", count.inserted, count.jobs))
+        .map(|(kind, count)| format!("{kind} {}+{}", count.jobs, count.inserted))
         .collect();
     eprintln!(
-        "round {}: best loss {:.6e}, score {:.6e}, population {}, inserted/jobs: {}",
+        "round {}: best loss {:.6e}, score {:.6e}, population {}, jobs+inserted: {}",
         report.round,
         report.best_loss,
         report.best_score,
@@ -117,51 +171,153 @@ fn print_progress(report: &RoundReport) {
 }
 
 /// Writes one model with a comment line that has its loss, score and node
-/// count.
-fn write_model(out: &mut impl Write, scored: &Scored) -> io::Result<()> {
-    writeln!(
+/// count, and the loss and score on the holdout rows if there are any.
+fn write_model(
+    out: &mut impl Write,
+    scored: &Scored,
+    holdout: Option<&HoldoutResult<'_>>,
+) -> io::Result<()> {
+    write!(
         out,
         "# loss {:.6e}, score {:.6e}, nodes {}",
         scored.loss().total(),
         scored.score(),
         scored.candidate().node_count()
     )?;
+    if let Some(result) = holdout {
+        write!(
+            out,
+            ", holdout loss {:.6e}, holdout score {:.6e}",
+            result.loss.total(),
+            result.score
+        )?;
+    }
+    writeln!(out)?;
     write!(out, "{}", scored.candidate())
+}
+
+/// Returns the text of a file.
+fn read_file(path: &Path) -> Result<String, CliError> {
+    fs::read_to_string(path).map_err(|source| CliError::ReadFile {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+/// Writes a checkpoint to a temporary file, then renames it to `path`,
+/// so an interrupted write does not destroy the last checkpoint.
+fn save_checkpoint(path: &Path, search: &Search, complexity: f64) -> Result<(), CliError> {
+    let error = |source| CliError::WriteFile {
+        path: path.to_path_buf(),
+        source,
+    };
+    let mut temporary = path.as_os_str().to_owned();
+    temporary.push(".tmp");
+    let temporary = PathBuf::from(temporary);
+    let mut text = Vec::new();
+    write_checkpoint(&mut text, search, &[("complexity", complexity.to_string())])
+        .map_err(error)?;
+    fs::write(&temporary, text).map_err(error)?;
+    fs::rename(&temporary, path).map_err(error)
+}
+
+/// Writes the best models to stdout. With holdout rows, the models are
+/// the elite members in the order of their holdout score. Otherwise they
+/// are the members in the order of their score.
+fn print_models(search: &Search, holdout: Option<&Table>, top: usize) -> Result<(), CliError> {
+    let ranking = holdout.map_or_else(Vec::new, |table| search.holdout_ranking(table));
+    if holdout.is_some() && ranking.is_empty() {
+        eprintln!("no elite model is valid for the holdout rows; printing the best models");
+    }
+    let models: Vec<(&Scored, Option<&HoldoutResult<'_>>)> = if ranking.is_empty() {
+        search.ranked().into_iter().map(|m| (m, None)).collect()
+    } else {
+        ranking.iter().map(|r| (r.member, Some(r))).collect()
+    };
+    let mut out = io::stdout().lock();
+    models
+        .iter()
+        .take(top)
+        .enumerate()
+        .try_for_each(|(i, (scored, holdout))| {
+            if i > 0 {
+                writeln!(out)?;
+            }
+            write_model(&mut out, scored, *holdout)
+        })
+        .map_err(CliError::Write)
 }
 
 /// Runs the `fit` command.
 pub fn run(args: FitArgs) -> Result<(), CliError> {
-    let text = fs::read_to_string(&args.table).map_err(|source| CliError::ReadFile {
-        path: args.table.clone(),
-        source,
-    })?;
     let options = CsvOptions {
         outputs: args.outputs.clone(),
         ignore: args.ignore.clone(),
         ..CsvOptions::default()
     };
-    let table = read_csv(text.as_bytes(), &options).map_err(|source| CliError::Table {
+    let table_error = |source| CliError::Table {
         path: args.table.clone(),
         source,
-    })?;
-    let objective = NodeCountPenalty {
-        per_node: args.complexity,
     };
-    let mut search = Search::new(&table, Box::new(objective), args.search_options())
-        .map_err(CliError::Search)?;
-    (0..args.rounds).for_each(|_| print_progress(&search.round()));
-    let mut members: Vec<&Scored> = search.population().iter().collect();
-    members.sort_by(|a, b| a.score().total_cmp(&b.score()));
-    let mut out = io::stdout().lock();
-    members
-        .iter()
-        .take(args.top)
-        .enumerate()
-        .try_for_each(|(i, scored)| {
-            if i > 0 {
-                writeln!(out)?;
-            }
-            write_model(&mut out, scored)
+    let table = read_csv(read_file(&args.table)?.as_bytes(), &options).map_err(table_error)?;
+    let (train, holdout) = match args.holdout {
+        Some(fraction) => {
+            let (train, holdout) = table
+                .split(fraction, args.seed)
+                .map_err(|e| table_error(e.into()))?;
+            (train, Some(holdout))
+        }
+        None => (table, None),
+    };
+    let objective = || {
+        Box::new(NodeCountPenalty {
+            per_node: args.complexity,
         })
-        .map_err(CliError::Write)
+    };
+    let mut search = match &args.resume {
+        Some(path) => {
+            let checkpoint = Checkpoint::read(&read_file(path)?, &train).map_err(|source| {
+                CliError::Checkpoint {
+                    path: path.clone(),
+                    source,
+                }
+            })?;
+            Search::resume(&train, objective(), args.search_options(), &checkpoint)
+        }
+        None => Search::new(&train, objective(), args.search_options()),
+    }
+    .map_err(CliError::Search)?;
+    let start = Instant::now();
+    let first_round = search.rounds();
+    let mut last_progress: Option<(Instant, RoundReport)> = None;
+    let mut unprinted: Option<RoundReport> = None;
+    while !args.is_done(
+        search.rounds() - first_round,
+        start,
+        search.best().loss().total(),
+    ) {
+        let report = search.round();
+        if last_progress
+            .as_ref()
+            .is_none_or(|(time, _)| time.elapsed() >= PROGRESS_INTERVAL)
+        {
+            print_progress(&report);
+            last_progress = Some((Instant::now(), report));
+            unprinted = None;
+        } else {
+            unprinted = Some(report);
+        }
+        if let Some(path) = &args.checkpoint
+            && search.rounds() % CHECKPOINT_INTERVAL == 0
+        {
+            save_checkpoint(path, &search, args.complexity)?;
+        }
+    }
+    if let Some(report) = &unprinted {
+        print_progress(report);
+    }
+    if let Some(path) = &args.checkpoint {
+        save_checkpoint(path, &search, args.complexity)?;
+    }
+    print_models(&search, holdout.as_ref(), args.top)
 }

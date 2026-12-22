@@ -13,6 +13,7 @@
 pub use minicas;
 
 mod candidate;
+mod checkpoint;
 mod csv;
 mod error;
 mod evaluate;
@@ -27,6 +28,7 @@ mod strategy;
 mod table;
 
 pub use candidate::{Candidate, Model, Scored};
+pub use checkpoint::{Checkpoint, CheckpointError, write_checkpoint};
 pub use csv::{CsvOptions, MissingOutput, read_csv};
 pub use error::{CsvError, ModelError, TableError};
 pub use evaluate::{Evaluation, Invalid, Loss, Prediction, predict};
@@ -35,6 +37,6 @@ pub use identity::{CandidateKey, CandidateSignature};
 pub use objective::{NodeCountPenalty, Objective};
 pub use population::{Inserted, Population, PopulationOptions};
 pub use rng::{SearchRng, derive};
-pub use search::{RoundReport, Search, SearchError, SearchOptions, StrategyCount};
+pub use search::{HoldoutResult, RoundReport, Search, SearchError, SearchOptions, StrategyCount};
 pub use strategy::{StrategyKind, StrategyOptions, UnknownStrategy, Weights};
 pub use table::{Input, Output, Table, Values};

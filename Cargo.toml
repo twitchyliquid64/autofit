@@ -38,6 +38,9 @@ csv = { version = "1.4" }
 # generator whose output is the same on every platform.
 rand = { version = "0.10", default-features = false, features = ["std", "chacha"] }
 
+# Runs the jobs of a round on several threads.
+rayon = { version = "1.12" }
+
 # The expression AST, the rewrite rules and the statistics for each node.
 minicas = { version = "0.5" }
 

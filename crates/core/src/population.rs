@@ -110,7 +110,7 @@ impl Population {
 
     /// Returns the number of elite members:
     /// `ceil(elite_fraction * capacity)`, at most the number of members.
-    fn elite_count(&self) -> usize {
+    pub fn elite_count(&self) -> usize {
         let count = (self.options.elite_fraction * self.options.capacity as f64).ceil();
         // The value is not negative and not larger than the capacity, so
         // the conversion does not lose information.

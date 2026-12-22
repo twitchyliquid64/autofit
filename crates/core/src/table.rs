@@ -3,8 +3,10 @@
 use minicas::core::ast::Node;
 use minicas::core::{EnumTy, Variant};
 use minicas::stats::{Batch, BatchError};
+use rand::seq::SliceRandom;
 
 use crate::error::TableError;
+use crate::rng::holdout_rng;
 
 /// The values of an input column.
 #[derive(Debug, Clone, PartialEq)]
@@ -27,6 +29,19 @@ impl Values {
         match self {
             Self::Real(values) => values.len(),
             Self::Category { variants, .. } => variants.len(),
+        }
+    }
+
+    /// Returns the values at the rows, in that order. A category column
+    /// keeps its type, with every category, also if some categories have
+    /// no row.
+    fn select(&self, rows: &[usize]) -> Self {
+        match self {
+            Self::Real(values) => Self::Real(rows.iter().map(|row| values[*row]).collect()),
+            Self::Category { ty, variants } => Self::Category {
+                ty: ty.clone(),
+                variants: rows.iter().map(|row| variants[*row].clone()).collect(),
+            },
         }
     }
 }
@@ -227,6 +242,66 @@ impl Table {
         self.inputs.iter().find(|input| input.name == name)
     }
 
+    /// Returns a table with at most `max_rows` rows, at equal distances in
+    /// the table. A table with `max_rows` rows or fewer is returned whole.
+    pub(crate) fn subsample(&self, max_rows: usize) -> Self {
+        if self.rows <= max_rows {
+            return self.clone();
+        }
+        let rows: Vec<usize> = (0..max_rows).map(|i| i * self.rows / max_rows).collect();
+        self.select(&rows)
+    }
+
+    /// Returns the table with the rows at the indices, in that order.
+    fn select(&self, rows: &[usize]) -> Self {
+        Self {
+            inputs: self
+                .inputs
+                .iter()
+                .map(|input| Input::new(input.name.as_str(), input.values.select(rows)))
+                .collect(),
+            outputs: self
+                .outputs
+                .iter()
+                .map(|output| {
+                    let values = rows.iter().map(|row| output.values[*row]).collect();
+                    Output::new(output.name.as_str(), values)
+                })
+                .collect(),
+            rows: rows.len(),
+        }
+    }
+
+    /// Splits the rows at random into a training table and a holdout
+    /// table. The holdout table has `round(holdout_fraction * rows)` rows.
+    /// The same seed gives the same split.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TableError::InvalidHoldout`] if either table would have no
+    /// rows.
+    pub fn split(&self, holdout_fraction: f64, seed: u64) -> Result<(Table, Table), TableError> {
+        let holdout = (holdout_fraction * self.rows as f64).round();
+        if !(holdout >= 1.0 && holdout < self.rows as f64) {
+            return Err(TableError::InvalidHoldout {
+                fraction: holdout_fraction,
+                rows: self.rows,
+            });
+        }
+        // The value is between 1 and the number of rows, so the conversion
+        // is exact.
+        let holdout = holdout as usize;
+        let mut order: Vec<usize> = (0..self.rows).collect();
+        order.shuffle(&mut holdout_rng(seed));
+        let (test, train) = order.split_at(holdout);
+        let sorted = |rows: &[usize]| {
+            let mut rows = rows.to_vec();
+            rows.sort_unstable();
+            rows
+        };
+        Ok((self.select(&sorted(train)), self.select(&sorted(test))))
+    }
+
     /// Returns the variance of the values of an output column. Returns 1 if
     /// the variance is zero, because the loss divides by the variance.
     ///
@@ -315,6 +390,37 @@ mod tests {
             Table::new(vec![real("x", &[1.0])], vec![Output::new("x", vec![1.0])]),
             Err(TableError::DuplicateName("x".to_string()))
         );
+    }
+
+    #[test]
+    fn split_is_deterministic_and_keeps_every_row() {
+        let values: Vec<f64> = (0..10).map(f64::from).collect();
+        let table = Table::new(
+            vec![real("x", &values)],
+            vec![Output::new("y", values.clone())],
+        )
+        .unwrap();
+        let (train, holdout) = table.split(0.3, 7).unwrap();
+        assert_eq!((train.rows(), holdout.rows()), (7, 3));
+        assert_eq!(
+            table.split(0.3, 7).unwrap(),
+            (train.clone(), holdout.clone())
+        );
+        let mut all: Vec<f64> = train.outputs()[0]
+            .values()
+            .iter()
+            .chain(holdout.outputs()[0].values())
+            .copied()
+            .collect();
+        all.sort_by(f64::total_cmp);
+        assert_eq!(all, values);
+    }
+
+    #[test]
+    fn split_with_an_empty_part_is_an_error() {
+        let table = Table::new(vec![real("x", &[1.0, 2.0])], Vec::new()).unwrap();
+        assert!(table.split(0.1, 0).is_err());
+        assert!(table.split(0.9, 0).is_err());
     }
 
     #[test]

@@ -76,11 +76,21 @@ fn prepare(node: &Node) -> Option<Node> {
 /// Returns the expression with its constants fitted to the targets of
 /// the batch. If the fit fails, returns the expression unchanged and
 /// counts the failure.
-fn fit_output(node: &Node, batch: &Batch, effort: FitEffort, events: &mut Events) -> Node {
+///
+/// The constants to fit on a log scale come from the statistics of the
+/// expression over `sample`, a batch with fewer rows, because the
+/// statistics of each node are costly.
+fn fit_output(
+    node: &Node,
+    batch: &Batch,
+    sample: &Batch,
+    effort: FitEffort,
+    events: &mut Events,
+) -> Node {
     if fittable_constants(node).is_empty() {
         return node.clone();
     }
-    let stats = ExprStats::collect(node, batch, Loss::SquaredError);
+    let stats = ExprStats::collect(node, sample, Loss::SquaredError);
     let log = log_space_candidates(node, &stats)
         .expect("the statistics are of the expression, so they are not stale");
     let options = FitOptions {
@@ -135,11 +145,18 @@ pub(crate) fn finish(
             return None;
         }
     };
+    // A candidate with a trunk needs the trunk values, so its statistics
+    // use the full batches.
+    let samples = if prepared.trunk().is_empty() {
+        evaluation.sample_batches()
+    } else {
+        &batches
+    };
     let fitted_outputs = prepared
         .outputs()
         .iter()
-        .zip(batches.iter())
-        .map(|(node, batch)| fit_output(node, batch, effort, events))
+        .zip(batches.iter().zip(samples))
+        .map(|(node, (batch, sample))| fit_output(node, batch, sample, effort, events))
         .collect();
     let fitted = Candidate::from_parts(
         prepared.trunk().to_vec(),

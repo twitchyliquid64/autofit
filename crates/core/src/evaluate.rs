@@ -98,8 +98,14 @@ pub struct Evaluation {
     table: Table,
     inputs: Batch,
     batches: Vec<Batch>,
+    /// The batches of a subsample of the rows. See
+    /// [`Evaluation::sample_batches`].
+    sample_batches: Vec<Batch>,
     variances: Vec<f64>,
 }
+
+/// The largest number of rows of a sample batch.
+const SAMPLE_ROWS: usize = 128;
 
 impl Evaluation {
     /// Returns the evaluation for the table.
@@ -109,10 +115,18 @@ impl Evaluation {
                 .batch_for(output, &[])
                 .expect("the table checked its columns")
         };
+        let sample = table.subsample(SAMPLE_ROWS);
         Self {
             table: table.clone(),
             inputs: batch(None),
             batches: (0..table.outputs().len()).map(|i| batch(Some(i))).collect(),
+            sample_batches: (0..table.outputs().len())
+                .map(|i| {
+                    sample
+                        .batch_for(Some(i), &[])
+                        .expect("the table checked its columns")
+                })
+                .collect(),
             variances: (0..table.outputs().len())
                 .map(|i| table.output_variance(i))
                 .collect(),
@@ -122,6 +136,14 @@ impl Evaluation {
     /// Returns the table.
     pub fn table(&self) -> &Table {
         &self.table
+    }
+
+    /// Returns one batch for each output with at most 128 rows of the
+    /// table, at equal distances, and no trunk values. The statistics that
+    /// only select a method, such as the constants to fit on a log scale,
+    /// use these batches, because the statistics of each node are costly.
+    pub(crate) fn sample_batches(&self) -> &[Batch] {
+        &self.sample_batches
     }
 
     /// Returns the variance of the targets of each output. A variance of

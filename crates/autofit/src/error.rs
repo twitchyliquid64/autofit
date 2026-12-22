@@ -3,7 +3,7 @@
 use std::io;
 use std::path::PathBuf;
 
-use autofit_core::{CsvError, ModelError, SearchError};
+use autofit_core::{CheckpointError, CsvError, ModelError, SearchError};
 
 /// An error of a command. A file error names the file.
 #[derive(Debug, thiserror::Error)]
@@ -35,6 +35,24 @@ pub enum CliError {
         /// The error of the model.
         #[source]
         source: ModelError,
+    },
+    /// A checkpoint file is not valid for the table.
+    #[error("the checkpoint `{path}` is not valid")]
+    Checkpoint {
+        /// The path of the file.
+        path: PathBuf,
+        /// The error of the checkpoint.
+        #[source]
+        source: CheckpointError,
+    },
+    /// A file cannot be written.
+    #[error("cannot write `{path}`")]
+    WriteFile {
+        /// The path of the file.
+        path: PathBuf,
+        /// The error of the write.
+        #[source]
+        source: io::Error,
     },
     /// The search cannot start.
     #[error("cannot start the search")]
