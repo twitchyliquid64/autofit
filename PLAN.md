@@ -1,0 +1,553 @@
+# autofit plan
+
+autofit reads a table of empirical data and searches for
+[minicas](https://docs.rs/minicas/0.5.0/minicas/) expressions that calculate
+the output columns from the input columns. The search is a long-running,
+multi-threaded evolutionary search that keeps a population of candidates:
+the best by score (the elite set) and others that are structurally different
+from each other.
+
+This document is the specification. Work through the milestones in order.
+Each milestone ends with a build that passes `cargo fmt`, `cargo clippy` and
+`cargo test`, and gets its own commit. Read `CLAUDE.md` first: it has the
+rules for comments, errors and tests.
+
+## 1. Decisions already made
+
+- The trunk (shared intermediate expressions) is the last milestone. Until
+  then a candidate is one expression per output, with no shared parts.
+- The population ranks on a **score**, which is the loss plus a complexity
+  penalty. The penalty is behind a trait (`Objective`) so that it can be
+  swapped.
+- When trunk values are added to a `Batch`, copy the table into a new
+  `Batch`. No subsampling, and no change to minicas.
+- Use minicas from crates.io. If an algorithm seems to be missing, look in
+  `~/projects/minicas/crates/minicas-stats/src` before you write it. If
+  minicas needs a change, stop and tell the user.
+- Results must be reproducible: the same seed and data give the same result
+  for any number of threads (section 7).
+
+## 2. What minicas gives us
+
+Paths below are under `minicas::` (`core` = minicas-core, `rules` =
+minicas-crs, `stats` = minicas-stats). `autofit-core` re-exports `minicas`.
+
+### The expression
+
+- `core::ast::Node`: `Const`, `Var`, `Unary`, `Binary`, `Piecewise`, `Embed`.
+  It parses from text (`"2 * x + 1".parse::<Node>()`) and prints with
+  `Display`. Constants are exact rationals.
+- Operators: `UnaryOp::{Negate, Abs}`; `BinaryOp::{Add, Sub, Mul, Div, Pow,
+  Root, Min, Max, Cmp(..), PlusOrMinus}`. There is **no** `exp`, `log` or
+  `sin`. Never generate `PlusOrMinus` (it has two values).
+- `Piecewise::new(vec![(body, condition)], otherwise)`, text form
+  `{a if x < 1; otherwise b}`.
+- `Embed`: a table with one expression per variant of an enumeration, text
+  form `a[Yes: 2x, No: 1]`. This is how a category column is used.
+- Constructors: `Node::constant(v)`, `Node::var("x")`, `Binary::add(a, b)`
+  and the other `Binary::*` and `Unary::*` functions, all `Into<Node>`.
+- Navigation: `Node::iter()`, `children()`, `get(path)`, `get_mut(path)`,
+  `variables()`. `core::ast::NodeIndex::new(&node)` gives a `NodeId` to each
+  node (pre-order) with `path(id)`, `id_at(path)`, `parent(id)`,
+  `children(id)`, `node(&root, id)` and `node_count()`.
+- `rules::simplify(&mut node) -> Result<(), SimplifyError>` folds constants
+  and applies the rewrite rules. Call it before you take a structure key.
+
+### Data and evaluation
+
+- `stats::Batch::new([(name, Vec<f64>)])`, `.with_categories(name, EnumTy,
+  variants)`, `.with_targets(Vec<f64>)`. It rejects NaN, infinity, unequal
+  lengths and duplicate names. One batch has **one** target vector.
+- `stats::BatchTrace::collect(&node, &batch)`: one float evaluation of the
+  whole batch. `mean_loss(Loss::SquaredError)`, `residuals()`,
+  `residual_count()` (the number of samples with a real value).
+- `stats::ExprStats::collect(&node, &batch, Loss::SquaredError)`: the
+  statistics for each node. Most proposal functions need it. It is stale
+  after any change to the expression.
+- `stats::Program::new(&node)` and `program.evaluator::<f64>(&batch)`:
+  `forward(row, &constants)` gives `root()`, `value(id)`, `residual()`;
+  `.backward()` gives `sensitivity(id)`, the derivative of the root with
+  respect to any node (including a `Var` node). `program.constant_ids()`,
+  `program.constants(&node)`, `program.with_constants(&node, &constants)`.
+
+### Algorithms we call
+
+| Function | Use |
+|---|---|
+| `stats::fit_constants(&trace, &FitOptions)` | Fits the constants. Default is Levenberg-Marquardt, 50 iterations. Returns `FitReport { expr, final_loss, .. }`. |
+| `stats::log_space_candidates(&node, &stats)` | The constants to fit with `Scale::Log`; pass them through `Parameters::with_log_scale`. |
+| `stats::tune_thresholds(&trace, Loss::SquaredError)` | Moves the constants of comparisons (they have no gradient). Returns `Proposal`s. |
+| `stats::snap_constants(&node, &batch, &SnapOptions)` | Replaces constants with simple fractions if the loss stays almost the same. |
+| `stats::prune(&node, &stats, &PruneOptions)` | Removes parts that the batch does not use. The proposals of one call can all be applied. |
+| `stats::redundant_directions(&trace, &RedundancyOptions)` | Groups of constants that can change together with no effect on the values. |
+| `stats::affine_corrections(&node, &stats, min_gain)` | Proposes `offset + (1 + scale) * v` for a node `v`. |
+| `stats::residual_splits(&stats)` | Nodes and values where the mean residual changes sign: where a piecewise split helps. |
+| `stats::dependences(&node, &batch, &DependenceOptions)` | Proposes that a subexpression depend on a batch column (`Add`, `Replace`) or a category (`Entries`, an embedding). Results are sorted; use `advantage()`. |
+| `stats::health(&stats, &HealthLimits)` | Numerical problems, and the errors (for example division by zero) that start at each node. |
+| `stats::StructureKey::of(&node)` | A hash of the structure, without the fitted constants. |
+| `stats::StructureSignature::of(&node)` and `.similarity(&other)` | A similarity from 0 to 1 that ignores the fitted constants. |
+
+A `stats::Proposal { path, replacement, kind }` is applied with
+`proposal.apply(&node) -> Option<Node>`. `proposal.gain()` is the predicted
+or measured decrease of the loss.
+
+### What minicas does not give us
+
+- More than one output, and expressions that share a trunk.
+- The joint fit of trunk constants (section 9).
+- Random mutation and crossover of a `Node`.
+- The population, the round loop, threads, files and the command line.
+
+## 3. Crate layout
+
+All logic is in `crates/core` (`autofit-core`). `crates/autofit` only parses
+arguments, reads and writes files, and prints.
+
+```
+crates/core/src/
+  lib.rs          re-exports, crate docs
+  error.rs        the error enums (thiserror)
+  table.rs        Table, Column, Role; conversion to Batch
+  csv.rs          reads a Table from CSV text
+  candidate.rs    Candidate, Scored, the text format of a model
+  evaluate.rs     per-output batches, loss of a candidate, validity checks
+  objective.rs    Objective trait, NodeCountPenalty
+  identity.rs     CandidateKey, CandidateSignature
+  population.rs   Population and the insertion rules
+  rng.rs          seed derivation for (seed, round, member)
+  mutate.rs       random expression generation, mutation, crossover
+  strategy/
+    mod.rs        Strategy trait, StrategyKind, weighted selection
+    fit.rs  thresholds.rs  prune.rs  redundancy.rs  affine.rs
+    split.rs  dependence.rs  snap.rs  mutation.rs  crossover.rs  trunk.rs
+  search.rs       SearchOptions, Search, the round loop, threads
+  checkpoint.rs   writes and reads the population
+crates/autofit/src/
+  main.rs         clap definitions, dispatch
+  fit.rs  eval.rs commands
+```
+
+New workspace dependencies (pin in the root `Cargo.toml`): `thiserror` 2,
+`rayon`, `rand`, `rand_chacha`, `csv`. Use the latest stable versions.
+
+## 4. Data model
+
+### Table (`table.rs`, `csv.rs`)
+
+```rust
+pub enum Values { Real(Vec<f64>), Category { ty: EnumTy, variants: Vec<Variant> } }
+pub enum Role { Input, Output }
+pub struct Column { name: String, role: Role, values: Values }
+pub struct Table { columns: Vec<Column>, rows: usize }
+```
+
+- CSV with a header row. The caller names the output columns; every other
+  column is an input (`--ignore` removes a column).
+- A column where every cell parses as a finite `f64` is `Real`. Any other
+  input column is a `Category` whose variants are the distinct cell texts in
+  order of first appearance.
+- Errors (name the row and column): an output column that is not real, an
+  empty cell, a non-finite number, an unknown output name, no rows, no
+  inputs, no outputs, a column name that is not a valid minicas identifier,
+  a column name that starts with `t` followed by digits (reserved for the
+  trunk).
+- `Table::split(holdout_fraction, seed) -> (Table, Table)`: a deterministic
+  shuffle, for the holdout set.
+- `Table::batch_for(output_index, extra: &[(String, Vec<f64>)]) -> Batch`:
+  the input columns, plus `extra` (trunk values), with that output as the
+  targets.
+- `Table::output_variance(output_index)`: used to normalise the loss. If the
+  variance is zero, use 1.
+
+### Candidate (`candidate.rs`)
+
+```rust
+pub struct Candidate {
+    trunk: Vec<Node>,      // trunk[i] has the name "t{i}"; empty before milestone 6
+    outputs: Vec<Node>,    // one per output column, in table order
+}
+pub struct Scored { candidate: Candidate, loss: f64, score: f64, signature: CandidateSignature }
+```
+
+Invariants, checked by the constructor: one output per output column; a
+trunk expression uses only input columns; an output uses only input columns
+and existing trunk names.
+
+Text format of a model, written by `Display` and read by `FromStr`:
+
+```
+t0 = x * y
+y1 = 2 * t0 + 1
+y2 = t0 / (z + 3)
+```
+
+One line per trunk expression, then one line per output, in order. Lines
+that start with `#` are comments. The round trip must be exact (test it).
+
+### Loss and validity (`evaluate.rs`)
+
+- Loss of one output = mean squared error / variance of that output's
+  targets. Loss of a candidate = the sum over the outputs. A candidate that
+  always predicts the mean has a loss of 1 per output.
+- A candidate is **invalid** if any output has no real value for some row
+  (`trace.residual_count() < rows`), or the loss is not finite. Invalid
+  candidates are never inserted.
+- `Evaluation::new(&table)` builds the per-output base batches once and is
+  shared (read-only) by all threads.
+
+### Objective (`objective.rs`)
+
+```rust
+pub trait Objective: Send + Sync {
+    /// Returns the score of a candidate with this loss. Lower is better.
+    fn score(&self, loss: f64, candidate: &Candidate) -> f64;
+}
+pub struct NodeCountPenalty { pub per_node: f64 }   // default 0.001
+```
+
+`NodeCountPenalty`: `score = loss + per_node * nodes`, where `nodes` is the
+total `NodeIndex::node_count()` of the outputs plus the trunk (each trunk
+expression counted once). The loss is relative to the variance, so the
+default means "a node must explain 0.1% of the variance of an output".
+Everything that compares candidates uses `score`. The raw loss is kept for
+reports. `Search` holds a `Box<dyn Objective>`.
+
+### Identity (`identity.rs`)
+
+Both are computed from the outputs **with the trunk inlined** (replace each
+`Var("t{i}")` with `trunk[i]`, then `simplify`), so moving a subexpression
+into the trunk does not look like a new structure.
+
+- `CandidateKey`: a hash of the list of per-output `StructureKey`s.
+- `CandidateSignature`: the per-output `StructureSignature`s and the key.
+  `similarity(a, b)` = the mean of the per-output similarities.
+
+## 5. Population (`population.rs`)
+
+```rust
+pub struct PopulationOptions {
+    pub capacity: usize,            // default 200
+    pub elite_fraction: f64,        // default 0.1
+    pub niche_similarity: f64,      // default 0.7
+    pub crowding: f64,              // λ, default 1.0
+}
+pub enum Inserted { ReplacedSameStructure, Added, ReplacedNeighbour, ReplacedCrowded, Rejected }
+impl Population { pub fn insert(&mut self, new: Scored) -> Inserted; }
+```
+
+State: `Vec<Scored>` and `HashMap<CandidateKey, usize>` (key to slot).
+
+`insert`, for a candidate that is already simplified, fitted, valid and
+scored:
+
+1. **Same structure.** If the key is present, keep whichever of the two has
+   the lower score. Return `ReplacedSameStructure` or `Rejected`.
+2. **Room.** If `len < capacity`, add it. Return `Added`.
+3. **Full.** Find the member with the highest similarity to the newcomer
+   (linear scan; ties go to the lower slot).
+   - If that similarity is `>= niche_similarity`: the newcomer replaces that
+     neighbour only if its score is lower. Otherwise `Rejected`.
+   - Otherwise the newcomer is a new niche. Compute the crowded score of
+     each member: `score * (1 + crowding * max similarity to any other
+     member)`. The victim is the non-elite member with the worst crowded
+     score. The newcomer replaces it if the newcomer's own crowded score
+     (against the population without the victim) is better. Otherwise
+     `Rejected`.
+
+Guards:
+
+- **Elites are immune** in the new-niche case. The elites are the
+  `ceil(elite_fraction * capacity)` members with the lowest score. An elite
+  is replaced only through step 1 or by a better close neighbour.
+- **Inside a niche, only the score decides.** Similarity only selects which
+  niche loses a slot.
+
+Cache each member's maximum similarity to the others and update it on
+replacement; a full recomputation is `O(n²)` similarities and is acceptable
+for a first version if it is done once per insertion at most. Measure it in
+milestone 4 and add the cache if insertion shows in a profile.
+
+Tests, one per rule: same key keeps the better; fills to capacity; a close
+neighbour is replaced only by a better newcomer; a new niche evicts the
+worst crowded score; an elite is never evicted by a new niche; the key map
+stays consistent with the slots after every kind of replacement.
+
+## 6. Strategies (`strategy/`)
+
+```rust
+pub struct Context<'a> {
+    pub evaluation: &'a Evaluation,
+    pub objective: &'a dyn Objective,
+    pub population: &'a [Scored],      // a read-only snapshot of this round
+    pub options: &'a StrategyOptions,
+}
+pub trait Strategy: Send + Sync {
+    fn kind(&self) -> StrategyKind;
+    /// Returns new candidates (not yet fitted), or none if the strategy
+    /// does not apply to this member.
+    fn propose(&self, member: &Scored, ctx: &Context, rng: &mut impl Rng) -> Vec<Candidate>;
+}
+```
+
+A strategy picks one output at random (before milestone 6) and changes that
+expression. Where a minicas function returns several proposals, take up to
+`options.proposals_per_strategy` (default 3), chosen at random with a
+probability in proportion to the gain, and return one candidate for each.
+
+| Kind | What it does |
+|---|---|
+| `Fit` | Every candidate is already fitted in the common post-processing below, and Levenberg-Marquardt usually converges there. This strategy handles the cases where it did not. It returns the member unchanged, to be fitted with 200 iterations, and 2 copies with each fittable constant multiplied by a random factor in `[0.5, 2]` (and a random sign change with probability 0.1), to be fitted from a different start. A copy that reaches the same minimum has the same structure and a score that is not better, so the population rejects it. |
+| `Thresholds` | `tune_thresholds`; apply the best proposal. Does not apply if the expression has no comparison. |
+| `Prune` | `prune`; apply all proposals. |
+| `Redundancy` | `redundant_directions`. For one direction, take the constant with the largest weight and replace it with the neutral value of its parent operator (0 for `Add`/`Sub`, 1 for `Mul`/`Div`), then simplify. Skip constants where no neutral value exists. |
+| `Affine` | `affine_corrections` with `min_gain = 1e-6`. |
+| `Split` | `residual_splits`. For a split at node `v`, value `a`: replace the output `e` with `{e + c1 if v < a; otherwise e + c2}`, with `c1 = below` and `c2 = above` (the mean residuals). |
+| `Dependence` | `dependences` with the default options; keep results with a positive `advantage()`. Trunk columns are in the batch, so trunk variables are proposed too. |
+| `Snap` | `snap_constants` with the defaults and `max_increase = 1e-9`. |
+| `Mutation` | One random edit from `mutate.rs`. |
+| `Crossover` | Replace a random subtree with a random subtree of the same output of another member, chosen at random from the snapshot. |
+| `Trunk` | Milestone 6. |
+
+### Random edits (`mutate.rs`)
+
+- `random_expression(rng, inputs, depth)`: leaves are a real input variable
+  (70%) or a constant in `[-2, 2]` (30%); inner nodes use `Add`, `Sub`,
+  `Mul`, `Div`, `Pow` with an integer exponent from `{2, 3, -1}`, `Root`
+  with index 2, `Abs`, `Min`, `Max`. Depth at most 2 for an inserted
+  subtree.
+- Edits, chosen with equal probability: replace a random subtree with a
+  random expression; replace a variable with another input variable; change
+  the operator of a `Binary` to another arithmetic operator; wrap a subtree
+  as `c1 * subtree + c0` (c1 = 1, c0 = 0); wrap a subtree in `Abs` or
+  `pow(_, 2)`; multiply or add a subtree by a random input variable; replace
+  a subtree with one of its own children (hoist); change an integer
+  exponent by ±1; wrap a subtree in an embedding over a random category
+  column (each entry is a copy of the subtree), if the table has one.
+- Never create `PlusOrMinus`, and never edit the selector of an `Embed`.
+- Reject a result with more than `max_nodes` nodes (default 60).
+
+### Common post-processing
+
+Every candidate that a strategy returns goes through `finish`:
+
+1. `simplify` each expression. On `SimplifyError`, discard the candidate.
+2. Discard if it has more than `max_nodes` nodes.
+3. For each output: build the trace, fit with `fit_constants` (Levenberg-
+   Marquardt, 50 iterations, log-scale parameters from
+   `log_space_candidates`). If the fit returns an error, keep the unfitted
+   expression.
+4. `simplify` again (a fitted zero or one can remove a term).
+5. Evaluate. Discard if invalid.
+6. Score, compute the signature, return a `Scored`.
+
+### Choosing a strategy
+
+`StrategyOptions.weights` is a map from `StrategyKind` to an `f64` weight.
+The defaults are in one table in `strategy/mod.rs`: 1.0 for each kind except
+`Mutation` 3.0 and `Dependence` 2.0. A member gets one strategy per round,
+drawn with these weights from its own generator. A weight of 0 turns a
+strategy off. If the strategy returns nothing, fall back to `Mutation`.
+
+The weights do not favour `Fit`, because the fit is not one step of
+gradient descent per round: every new candidate gets a full
+Levenberg-Marquardt fit in the post-processing. The structure strategies are
+where the search makes progress. The weights are easy to change: the command
+line has `--weight <kind>=<value>` (section 8), and the adaptive weights of
+milestone 5 raise the weight of any strategy that produces insertions.
+
+Milestone 5 adds adaptive weights: count, per kind, the jobs and the
+insertions that were not `Rejected`; every 20 rounds set
+`weight = base * (0.1 + success rate)`. The update happens between rounds on
+the main thread, so it stays deterministic.
+
+## 7. The search loop (`search.rs`)
+
+```rust
+pub struct SearchOptions {
+    pub population: PopulationOptions,
+    pub strategy: StrategyOptions,
+    pub seed: u64,
+    pub threads: usize,              // 0 = all cores
+    pub max_rounds: Option<u64>,
+    pub max_time: Option<Duration>,
+    pub target_loss: Option<f64>,    // stop when the best loss is below it
+}
+pub struct Search { /* evaluation, objective, population, options, round */ }
+impl Search {
+    pub fn new(table: &Table, objective: Box<dyn Objective>, options: SearchOptions) -> Result<Self, Error>;
+    pub fn resume(table: &Table, objective: Box<dyn Objective>, options: SearchOptions, checkpoint: Checkpoint) -> Result<Self, Error>;
+    pub fn round(&mut self) -> RoundReport;         // one round
+    pub fn best(&self) -> &Scored;                  // lowest score
+    pub fn population(&self) -> &[Scored];
+}
+```
+
+The library does not loop on time or print. The command line calls
+`round()` until a limit is reached, and prints the `RoundReport` (round,
+best loss, best score, population size, insert counts per strategy).
+
+### Initial population
+
+For each output build: the constant `c`; `a * x + b` for each real input
+`x`; the sum of `a_i * x_i` over all real inputs plus `b`; `e[..] ` an
+embedding of constants for each category input. A seed candidate is one
+choice per output: build the candidates where every output uses the same
+kind of seed (for example all outputs linear in input 3). Then run 3 random
+mutations on random seeds until the population has `capacity / 2` members
+or 10 × capacity attempts are used. All go through `finish` and `insert`.
+
+### One round
+
+1. Take a snapshot of the population (`Vec<Scored>`, cloned or behind
+   `Arc`).
+2. For each member index `i`, in parallel with rayon
+   (`par_iter().enumerate()` inside a pool with `threads` threads): create a
+   `ChaCha8Rng` from `derive(seed, round, i)`, pick a strategy, call
+   `propose`, call `finish` on each result. Collect `Vec<Vec<Scored>>` in
+   member order.
+3. On the main thread, insert the results in member order, then in the
+   order the strategy returned them.
+4. Update the counters and return the report.
+
+`derive(seed, round, i)` (`rng.rs`) mixes the three numbers with SplitMix64
+into a 64-bit seed. No job reads anything that another job of the same round
+writes, and insertion order is fixed, so the result does not depend on the
+number of threads. `max_time` makes the number of rounds depend on the
+machine; that is the only source of difference, and tests use `max_rounds`.
+
+Test: the same seed with 1 thread and with 4 threads gives the same
+population after 5 rounds (compare the model texts).
+
+## 8. Command line and files
+
+```
+autofit fit <table.csv> -o <column>... [options]
+    -o, --output <column>       an output column (repeat for several)
+        --ignore <column>       a column to leave out (repeat)
+    -n, --population <n>        default 200
+        --elite <fraction>      default 0.1
+        --niche <similarity>    default 0.7
+        --crowding <λ>          default 1.0
+        --complexity <per-node> default 0.001
+        --max-nodes <n>         default 60
+        --weight <kind>=<w>     the weight of a strategy, e.g. fit=2 (repeat)
+        --seed <n>              default 0
+    -j, --threads <n>           default: all cores
+        --rounds <n>            stop after n rounds
+        --time <duration>       stop after e.g. 30s, 10m, 2h
+        --target-loss <loss>    stop when the best loss is below it
+        --holdout <fraction>    default 0
+        --checkpoint <file>     write the population here (every 10 rounds and at the end)
+        --resume <file>         start from a checkpoint
+        --top <n>               print the best n models, default 1
+autofit eval <model.txt> <table.csv> [-o <column>...]
+    Prints each output of the model for each row as CSV. If the table has
+    the output columns, also prints the loss of each output.
+autofit completions <shell>
+```
+
+- At least one of `--rounds`, `--time` and `--target-loss` is required.
+- Progress goes to stderr, one line per round (or every second, whichever is
+  less frequent). The final models go to stdout in the model text format,
+  each with a comment line that has its loss, score and node count.
+- With `--holdout`, the search uses the other rows. The final answer is the
+  elite member with the lowest score on the holdout rows, and both losses
+  are printed. *(Open: confirm with the user that the holdout should choose
+  the answer and not only be reported.)*
+- Checkpoint file: the options that affect the search as `# key = value`
+  comment lines, the round number, then every member in the model text
+  format separated by blank lines. `--resume` reads the members, runs them
+  through `finish` again and inserts them. Write to a temporary file and
+  rename it, so that an interrupted write does not destroy the checkpoint.
+- Errors print the `source()` chain to stderr and give a failure exit code.
+
+## 9. The trunk (milestone 6)
+
+- `Candidate.trunk` becomes non-empty. Trunk expressions use only inputs
+  (no trunk-to-trunk references). At most `--max-trunk` (default 4).
+- Evaluation: evaluate each trunk expression over the rows with a `Program`
+  evaluator, and pass the columns to `Table::batch_for` as `extra`. If a
+  trunk expression has no real value for some row, the candidate is invalid.
+- The per-output strategies work without change on an output expression,
+  because the trunk values are ordinary batch columns.
+- **Joint fit** (`strategy/trunk.rs` or `evaluate.rs`): the parameters are
+  the fittable constants of every trunk expression and every output. For
+  one row and output `k`, the derivative of the residual with respect to an
+  output constant is `backward.sensitivity(constant)`. For a constant `c` of
+  `t_i` it is the sum over the `Var("t{i}")` nodes `v` in output `k` of
+  `sensitivity_k(v) * sensitivity_ti(c)`. Scale each output's residuals by
+  `1 / sqrt(variance_k)` so the objective is the candidate loss. Implement
+  Levenberg-Marquardt over these residuals (normal equations with a damping
+  term, dense Cholesky; the parameter count is small). Accept a step only
+  if the loss decreases. `finish` uses the joint fit when the trunk is not
+  empty, and the per-output fit otherwise.
+  Test: `t0 = a * x + b`, `y1 = t0 * t0`, `y2 = 3 * t0`, data generated from
+  known `a`, `b`; the fit recovers a loss below `1e-12`.
+- Trunk strategies (one `Trunk` kind that picks a move at random):
+  - **Hoist**: find a subexpression with at least 3 nodes whose
+    `StructureKey` occurs in two or more outputs (or twice in one). Move one
+    copy to a new trunk entry and replace each occurrence with the trunk
+    variable. The copies can have different constants; the joint fit then
+    finds shared ones. Wrap each replaced occurrence as `c1 * t + c0` so
+    that the outputs can keep different scales.
+  - **Inline**: replace every use of a trunk variable with its expression
+    and remove the entry.
+  - **New**: add a trunk entry that is a random expression, and add
+    `c * t` (c = 0) to a random output so that `Dependence` and the fit can
+    use it.
+  - **Mutate**: apply a random edit to a trunk expression.
+  - **Drop unused**: remove trunk entries that no output uses. `finish` does
+    this for every candidate too, and renumbers the entries.
+- Identity already inlines the trunk (section 4), so nothing changes in the
+  population.
+
+## 10. Milestones
+
+Each is one or more commits. Do not start a milestone before the previous
+one passes its tests.
+
+1. **Table and model files.** `error.rs`, `table.rs`, `csv.rs`,
+   `candidate.rs` (with an empty trunk, but the text format reads and writes
+   trunk lines), `evaluate.rs`, `autofit eval`.
+   Tests: CSV errors name the row and column; category detection; the model
+   text round trip; the loss of a known model on a small table.
+2. **Objective, identity, population.** `objective.rs`, `identity.rs`,
+   `population.rs`, with the tests listed in section 5.
+3. **Single-thread search.** `rng.rs`, `mutate.rs`, `strategy/` with `Fit`,
+   `Prune`, `Dependence` and `Mutation`, `finish`, `search.rs` without
+   rayon, `autofit fit` with `--rounds`.
+   Tests: every mutation result type-checks and stays under `max_nodes`
+   (1000 random edits from a fixed seed); `finish` discards invalid
+   candidates; a search on `y = 3 * x + 2` reaches a loss below `1e-9`; a
+   search on `y = x1 * x2 + x3` reaches a loss below `1e-6` within a fixed
+   number of rounds.
+4. **Threads and long runs.** rayon, the determinism test of section 7,
+   `--time`, `--target-loss`, `--weight`, progress lines, `checkpoint.rs`, `--resume`,
+   `--holdout`, `--top`. Profile one long run and fix the largest cost.
+5. **Remaining strategies.** `Thresholds`, `Redundancy`, `Affine`, `Split`,
+   `Snap`, `Crossover`, adaptive weights. One test per strategy on a table
+   where that strategy is the obvious fix (for example `Split` on a step
+   function, `Snap` on `2.9999 * x`).
+6. **Trunk.** Section 9.
+7. **Recovery suite.** `crates/core/tests/recovery.rs`: about ten synthetic
+   problems with a known formula (polynomial, rational, piecewise, with a
+   category, two outputs that share a subexpression, one with 1% noise).
+   Each asserts on the loss, not on the expression. Mark the slow ones
+   `#[ignore]` and run them in CI with `-- --include-ignored`. Add a
+   criterion benchmark of one round on a 1000-row table.
+
+## 11. Rules for whoever implements this
+
+- Follow `CLAUDE.md`. In particular: no `unwrap()` outside tests, an error
+  enum per area, every random choice from a seeded generator, and tests of
+  the search assert on the loss.
+- A minicas function that returns an error for one candidate is not a
+  failure of the search. Discard or keep the candidate as section 6 says,
+  and count the event in the round report.
+- Keep `autofit-core` free of printing, file access (except through
+  `io::Read`/`io::Write` arguments) and `clap`.
+- When this plan and the minicas API disagree, the API is right. Read the
+  docs at <https://docs.rs/minicas-stats/0.5.0/minicas_stats/> or the source
+  in `~/projects/minicas`, adjust, and note the change in this file.
+- Update this file when a decision changes. Mark a finished milestone with
+  "(done)" in its heading line.
