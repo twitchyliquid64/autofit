@@ -130,6 +130,10 @@ crates/autofit/src/
 New workspace dependencies (pin in the root `Cargo.toml`): `thiserror` 2,
 `rayon`, `rand`, `rand_chacha`, `csv`. Use the latest stable versions.
 
+*(Changed in milestone 3: `rand` 0.10 has `ChaCha8Rng` behind its `chacha`
+feature, so there is no `rand_chacha` dependency. The finish step is in
+`finish.rs`, not in `strategy/`.)*
+
 ## 4. Data model
 
 ### Table (`table.rs`, `csv.rs`)
@@ -305,6 +309,15 @@ pub trait Strategy: Send + Sync {
 }
 ```
 
+*(Changed in milestone 3: `propose` takes `&mut impl Rng`, so the trait
+cannot be a trait object. The strategies are free functions, and
+`strategy::propose(kind, member, ctx, rng)` selects one with a `match` on
+`StrategyKind`. `propose` returns `Offspring { candidate, effort }`, where
+`effort` is the fit effort of the post-processing (`Normal` 50 iterations,
+`Long` 200 for `Fit`). `Context` also has the `Variables` that a random
+expression can use. `StrategyKind` has only the implemented kinds; each
+milestone adds its kinds.)*
+
 A strategy picks one output at random (before milestone 6) and changes that
 expression. Where a minicas function returns several proposals, take up to
 `options.proposals_per_strategy` (default 3), chosen at random with a
@@ -340,14 +353,25 @@ probability in proportion to the gain, and return one candidate for each.
   exponent by ±1; wrap a subtree in an embedding over a random category
   column (each entry is a copy of the subtree), if the table has one.
 - Never create `PlusOrMinus`, and never edit the selector of an `Embed`.
+- *(Changed in milestone 3.)* A new constant is never 0 or 1, and a new
+  coefficient is never `1/n`. `simplify` removes `1 * e + 0`, so a wrap with
+  `c1 = 1, c0 = 0` does nothing, and `simplify` writes `1/n * e` as `e / n`,
+  where the fit of the divisor can diverge (seen with `x / 2 + 1/4` fitted
+  to `3x + 2`). The affine wrap uses a scale from `{3/4, 5/4, 3/2, 2}` and a
+  random offset; the seeds use `3/4 * x + 1/4`. The fold removes an
+  embedding with equal entries, so the embedding wrap uses `e + (i+1)/4` as
+  the entry of variant `i`, and the embedding seed uses `i/4`. This also
+  applies to the `c * t` (c = 0) of the trunk move **New** in milestone 6.
 - Reject a result with more than `max_nodes` nodes (default 60).
 
 ### Common post-processing
 
 Every candidate that a strategy returns goes through `finish`:
 
-1. `simplify` each expression. On `SimplifyError`, discard the candidate.
-2. Discard if it has more than `max_nodes` nodes.
+1. `fold`, then `simplify` each expression. On an error, discard the
+   candidate. *(The fold was added in milestone 3: the text `1/4` parses as
+   the quotient of two constants, and the fold makes it one constant node.)*
+2. Discard if one expression has more than `max_nodes` nodes.
 3. For each output: build the trace, fit with `fit_constants` (Levenberg-
    Marquardt, 50 iterations, log-scale parameters from
    `log_space_candidates`). If the fit returns an error, keep the unfitted
@@ -383,11 +407,11 @@ pub struct SearchOptions {
     pub population: PopulationOptions,
     pub strategy: StrategyOptions,
     pub seed: u64,
-    pub threads: usize,              // 0 = all cores
-    pub max_rounds: Option<u64>,
-    pub max_time: Option<Duration>,
-    pub target_loss: Option<f64>,    // stop when the best loss is below it
+    pub threads: usize,              // 0 = all cores (milestone 4)
 }
+// (Changed in milestone 3: the limits `max_rounds`, `max_time` and
+// `target_loss` are options of the command line, because the library does
+// not loop.)
 pub struct Search { /* evaluation, objective, population, options, round */ }
 impl Search {
     pub fn new(table: &Table, objective: Box<dyn Objective>, options: SearchOptions) -> Result<Self, Error>;
@@ -529,7 +553,7 @@ one passes its tests.
    text round trip; the loss of a known model on a small table.
 2. **Objective, identity, population.** (done) `objective.rs`, `identity.rs`,
    `population.rs`, with the tests listed in section 5.
-3. **Single-thread search.** `rng.rs`, `mutate.rs`, `strategy/` with `Fit`,
+3. **Single-thread search.** (done) `rng.rs`, `mutate.rs`, `strategy/` with `Fit`,
    `Prune`, `Dependence` and `Mutation`, `finish`, `search.rs` without
    rayon, `autofit fit` with `--rounds`.
    Tests: every mutation result type-checks and stays under `max_nodes`

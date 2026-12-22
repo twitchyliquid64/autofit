@@ -11,3 +11,4 @@ publish.workspace = true
 minicas.workspace = true
 thiserror.workspace = true
 csv.workspace = true
+rand.workspace = true

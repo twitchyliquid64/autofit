@@ -34,6 +34,10 @@ thiserror = { version = "2.0" }
 # Reads the table of data.
 csv = { version = "1.4" }
 
+# Random numbers for the search. The `chacha` feature gives `ChaCha8Rng`, a
+# generator whose output is the same on every platform.
+rand = { version = "0.10", default-features = false, features = ["std", "chacha"] }
+
 # The expression AST, the rewrite rules and the statistics for each node.
 minicas = { version = "0.5" }
 

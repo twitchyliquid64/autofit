@@ -1,0 +1,24 @@
+//! The `Mutation` strategy: one random edit of one output.
+
+use super::{Context, Offspring};
+use crate::candidate::Candidate;
+use crate::mutate::mutate;
+use crate::rng::SearchRng;
+
+/// The number of edits to try before the strategy gives up.
+const ATTEMPTS: usize = 10;
+
+/// Returns the candidate after one random edit of one output, or nothing
+/// if no edit applies after several attempts.
+pub(super) fn propose(
+    candidate: &Candidate,
+    output: usize,
+    ctx: &Context<'_>,
+    rng: &mut SearchRng,
+) -> Vec<Offspring> {
+    let node = &candidate.outputs()[output];
+    (0..ATTEMPTS)
+        .find_map(|_| mutate(rng, node, ctx.variables, ctx.options.max_nodes))
+        .map(|changed| vec![Offspring::normal(candidate.with_output(output, changed))])
+        .unwrap_or_default()
+}

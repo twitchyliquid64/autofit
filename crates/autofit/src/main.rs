@@ -2,6 +2,7 @@
 
 mod error;
 mod eval;
+mod fit;
 
 use std::error::Error;
 use std::process::ExitCode;
@@ -21,6 +22,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Search for a model of a table
+    #[command(
+        long_about = "Search for a model of a table.\n\nRuns an evolutionary search for minicas expressions that calculate the output columns from the other columns. Prints the progress to stderr and the best models to stdout."
+    )]
+    Fit(fit::FitArgs),
     /// Evaluate a model over a table
     #[command(
         long_about = "Evaluate a model over a table.\n\nPrints the value of each output of the model for each row as CSV. If the table has the output columns, prints the loss of each output to stderr."
@@ -48,6 +54,7 @@ fn report(error: &CliError) {
 
 fn main() -> ExitCode {
     let result = match Cli::parse().command {
+        Command::Fit(args) => fit::run(args),
         Command::Eval(args) => eval::run(args),
         Command::Completions(args) => {
             clap_complete::generate(

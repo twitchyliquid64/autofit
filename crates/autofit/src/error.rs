@@ -3,7 +3,7 @@
 use std::io;
 use std::path::PathBuf;
 
-use autofit_core::{CsvError, ModelError};
+use autofit_core::{CsvError, ModelError, SearchError};
 
 /// An error of a command. A file error names the file.
 #[derive(Debug, thiserror::Error)]
@@ -36,6 +36,9 @@ pub enum CliError {
         #[source]
         source: ModelError,
     },
+    /// The search cannot start.
+    #[error("cannot start the search")]
+    Search(#[source] SearchError),
     /// The result cannot be written to the standard output.
     #[error("cannot write the result")]
     Write(#[source] io::Error),

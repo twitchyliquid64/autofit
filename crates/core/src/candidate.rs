@@ -277,6 +277,52 @@ impl Candidate {
         })
     }
 
+    /// Returns a candidate from its parts. The caller makes sure that the
+    /// parts agree with the table: each expression uses only the
+    /// variables that the table and the trunk give, and `names` has the
+    /// names of the outputs of the table.
+    pub(crate) fn from_parts(trunk: Vec<Node>, outputs: Vec<Node>, names: Arc<[String]>) -> Self {
+        Self {
+            trunk,
+            outputs,
+            names,
+        }
+    }
+
+    /// Returns a copy of the candidate with a different expression for the
+    /// output at `index`.
+    pub(crate) fn with_output(&self, index: usize, node: Node) -> Self {
+        let mut outputs = self.outputs.clone();
+        outputs[index] = node;
+        Self {
+            trunk: self.trunk.clone(),
+            outputs,
+            names: Arc::clone(&self.names),
+        }
+    }
+
+    /// Returns the candidate with `f` applied to each trunk expression and
+    /// each output, or `None` if `f` returns `None` for an expression.
+    pub(crate) fn try_map(&self, mut f: impl FnMut(&Node) -> Option<Node>) -> Option<Self> {
+        let trunk = self.trunk.iter().map(&mut f).collect::<Option<Vec<_>>>()?;
+        let outputs = self
+            .outputs
+            .iter()
+            .map(&mut f)
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self {
+            trunk,
+            outputs,
+            names: Arc::clone(&self.names),
+        })
+    }
+
+    /// Returns the names of the outputs, shared with each copy of the
+    /// candidate.
+    pub(crate) fn shared_names(&self) -> &Arc<[String]> {
+        &self.names
+    }
+
     /// Returns the candidate of the model text for the table.
     ///
     /// # Errors
