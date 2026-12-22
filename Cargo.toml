@@ -1,0 +1,37 @@
+[workspace]
+members = [
+    "crates/core",
+    "crates/autofit",
+]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+rust-version = "1.99" # MSRV: minicas 0.5 needs 1.99.
+version = "0.0.1"
+
+# The search evaluates each candidate expression on every row of the table.
+# Without optimisation, the tests of the search are slow. Level 1 gives most
+# of the speed and adds little compile time. The test profile also builds the
+# dependencies of the tests, so this does not change `cargo build` or
+# `cargo run`. Debug assertions and overflow checks stay on.
+[profile.test]
+opt-level = 1
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1
+
+[workspace.dependencies]
+clap = { version = "4.6", features = ["derive", "env", "string"] }
+clap_complete = { version = "4.6" }
+
+# The expression AST, the rewrite rules and the statistics for each node.
+minicas = { version = "0.5" }
+
+# Our crates
+# The name is not `core`, because that name would shadow the standard library's `core` crate.
+autofit-core = { path = "crates/core" }

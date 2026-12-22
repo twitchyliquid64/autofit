@@ -1,0 +1,15 @@
+[package]
+name = "autofit"
+description = "A command-line tool that fits a minicas expression to a table of data."
+version.workspace = true
+rust-version.workspace = true
+license.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+clap.workspace = true
+clap_complete.workspace = true
+
+# Our crates
+autofit-core.workspace = true
