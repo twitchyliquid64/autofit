@@ -13,3 +13,10 @@ thiserror.workspace = true
 csv.workspace = true
 rand.workspace = true
 rayon.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+
+[[bench]]
+name = "round"
+harness = false

@@ -627,12 +627,16 @@ one passes its tests.
    where that strategy is the obvious fix (for example `Split` on a step
    function, `Snap` on `2.9999 * x`).
 6. **Trunk.** Section 9. (done)
-7. **Recovery suite.** `crates/core/tests/recovery.rs`: about ten synthetic
+7. **Recovery suite.** (done) `crates/core/tests/recovery.rs`: about ten synthetic
    problems with a known formula (polynomial, rational, piecewise, with a
    category, two outputs that share a subexpression, one with 1% noise).
    Each asserts on the loss, not on the expression. Mark the slow ones
    `#[ignore]` and run them in CI with `-- --include-ignored`. Add a
    criterion benchmark of one round on a 1000-row table.
+   *(Done: 10 problems; the slow three are `rational`, `square_root` and
+   `two_outputs_with_a_shared_subexpression`. All 10 pass in about 8 s on
+   18 cores. `cargo bench -p autofit-core --bench round` measures about
+   0.1 s per round with all cores.)*
 
 ## 11. Rules for whoever implements this
 

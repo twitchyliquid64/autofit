@@ -44,6 +44,9 @@ rayon = { version = "1.12" }
 # The expression AST, the rewrite rules and the statistics for each node.
 minicas = { version = "0.5" }
 
+# Benchmarks
+criterion = { version = "0.8" }
+
 # Our crates
 # The name is not `core`, because that name would shadow the standard library's `core` crate.
 autofit-core = { path = "crates/core" }

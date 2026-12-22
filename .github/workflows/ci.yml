@@ -50,4 +50,4 @@ jobs:
               with:
                   persist-credentials: false
             - name: Run tests
-              run: cargo test --workspace --all-features --locked
+              run: cargo test --workspace --all-features --locked -- --include-ignored
