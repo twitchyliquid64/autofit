@@ -1,7 +1,7 @@
 # autofit plan
 
 autofit reads a table of empirical data and searches for
-[minicas](https://docs.rs/minicas/0.5.0/minicas/) expressions that calculate
+[minicas](https://docs.rs/minicas/0.5.1/minicas/) expressions that calculate
 the output columns from the input columns. The search is a long-running,
 multi-threaded evolutionary search that keeps a population of candidates:
 the best by score (the elite set) and others that are structurally different
@@ -520,13 +520,8 @@ autofit completions <shell>
   still open.
 - `--rounds n` with `--resume` runs `n` more rounds.
 - The progress line has `kind jobs+inserted` for each strategy.
-- minicas 0.5 writes a rational constant with integers of any size, but
-  its parser reads only integers that fit in an `i64`. A fitted constant
-  such as `2^-104` gives text that does not parse. Until minicas reads big
-  integers, the model writer (`candidate.rs`, `parseable`) writes such a
-  constant as `m * pow(2, e)`, which has the exact value of the float; the
-  fold in `finish` makes it one constant again. Remove the workaround when
-  minicas is fixed.
+- minicas 0.5.0 could not parse the integers of large rational
+  constants. minicas 0.5.1 fixes this, and the workaround is removed.
 - Profile of a long run (1000 rows, one thread): 30% of the time was
   `ExprStats::collect` in `finish`, which only selects the log-scale
   constants. `Evaluation` now keeps a batch of at most 128 rows at equal
@@ -649,7 +644,7 @@ one passes its tests.
 - Keep `autofit-core` free of printing, file access (except through
   `io::Read`/`io::Write` arguments) and `clap`.
 - When this plan and the minicas API disagree, the API is right. Read the
-  docs at <https://docs.rs/minicas-stats/0.5.0/minicas_stats/> or the source
+  docs at <https://docs.rs/minicas-stats/0.5.1/minicas_stats/> or the source
   in `~/projects/minicas`, adjust, and note the change in this file.
 - Update this file when a decision changes. Mark a finished milestone with
   "(done)" in its heading line.

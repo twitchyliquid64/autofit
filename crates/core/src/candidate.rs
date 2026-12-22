@@ -1,11 +1,10 @@
 //! The candidate model and its text format.
 
-use std::borrow::Cow;
 use std::fmt;
 use std::str::FromStr;
 use std::sync::Arc;
 
-use minicas::core::ast::{Binary, Node, NodeIndex, Order};
+use minicas::core::ast::{Node, NodeIndex};
 
 use crate::error::ModelError;
 use crate::evaluate::Loss;
@@ -194,73 +193,6 @@ impl FromStr for Model {
     }
 }
 
-/// Returns true if the constant has a numerator or a denominator that
-/// does not fit in an `i64`. The minicas parser reads an integer as an
-/// `i64`, so the text of such a constant does not parse.
-fn is_unparseable(node: &Node) -> bool {
-    node.as_const().is_some_and(|c| {
-        c.value()
-            .to_string()
-            .split('/')
-            .any(|part| part.parse::<i64>().is_err())
-    })
-}
-
-/// Returns an expression with the exact value of the float that the
-/// minicas parser reads: the constant itself if its text parses, otherwise
-/// `m * pow(2, e)`, where `m` is an odd integer below 2^53. The fold of the
-/// result gives the exact value of the float.
-fn binary_form(value: f64) -> Node {
-    let plain = crate::mutate::constant(value);
-    if !is_unparseable(&plain) {
-        return plain;
-    }
-    let bits = value.to_bits();
-    let sign: i64 = if value < 0.0 { -1 } else { 1 };
-    let biased = i64::try_from((bits >> 52) & 0x7ff).expect("the exponent has 11 bits");
-    let fraction = bits & 0x000f_ffff_ffff_ffff;
-    let (mantissa, exponent) = if biased == 0 {
-        (fraction, -1074)
-    } else {
-        (fraction | 0x0010_0000_0000_0000, biased - 1075)
-    };
-    let zeros = mantissa.trailing_zeros();
-    let mantissa = i64::try_from(mantissa >> zeros).expect("the mantissa has 53 bits");
-    let exponent = exponent + i64::from(zeros);
-    Binary::mul(
-        Node::constant(sign * mantissa),
-        Binary::pow(Node::constant(2), Node::constant(exponent)),
-    )
-    .into()
-}
-
-/// Returns the expression in a form whose text the minicas parser reads.
-/// Each constant with a numerator or a denominator that does not fit in an
-/// `i64` becomes `m * pow(2, e)` with the float value of the constant. A
-/// fitted constant is the exact value of a float, so this form keeps its
-/// value. A constant beyond the range of a float does not change.
-///
-/// This is a workaround: minicas 0.5 writes integers of any size, but
-/// reads only integers that fit in an `i64`.
-fn parseable(node: &Node) -> Cow<'_, Node> {
-    if !node.iter().any(is_unparseable) {
-        return Cow::Borrowed(node);
-    }
-    let mut node = node.clone();
-    node.walk_mut(Order::Pre, &mut |n| {
-        if is_unparseable(n) {
-            let value = n
-                .as_const()
-                .and_then(|c| c.value().to_f64())
-                .filter(|v| v.is_finite());
-            if let Some(value) = value {
-                *n = binary_form(value);
-            }
-        }
-    });
-    Cow::Owned(node)
-}
-
 /// Writes the lines of a model in the text format.
 fn write_model<'a>(
     f: &mut fmt::Formatter<'_>,
@@ -270,10 +202,10 @@ fn write_model<'a>(
     trunk
         .iter()
         .enumerate()
-        .try_for_each(|(i, node)| writeln!(f, "{} = {}", trunk_name(i), parseable(node)))?;
+        .try_for_each(|(i, node)| writeln!(f, "{} = {node}", trunk_name(i)))?;
     outputs
         .into_iter()
-        .try_for_each(|(name, node)| writeln!(f, "{name} = {}", parseable(node)))
+        .try_for_each(|(name, node)| writeln!(f, "{name} = {node}"))
 }
 
 impl fmt::Display for Model {
@@ -535,7 +467,7 @@ mod tests {
         [2f64.powi(-104), -3.0 * 2f64.powi(70), 1e-300, 6.02e23, 0.0]
             .into_iter()
             .for_each(|value| {
-                let node = Binary::mul(crate::mutate::constant(value), Node::var("x")).into();
+                let node = crate::mutate::constant(value) * Node::var("x");
                 let candidate = Candidate::from_parts(
                     Vec::new(),
                     vec![node, Node::var("y")],
