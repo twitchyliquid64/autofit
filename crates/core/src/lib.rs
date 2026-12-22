@@ -38,5 +38,5 @@ pub use objective::{NodeCountPenalty, Objective};
 pub use population::{Inserted, Population, PopulationOptions};
 pub use rng::{SearchRng, derive};
 pub use search::{HoldoutResult, RoundReport, Search, SearchError, SearchOptions, StrategyCount};
-pub use strategy::{StrategyKind, StrategyOptions, UnknownStrategy, Weights};
+pub use strategy::{StrategyKind, StrategyOptions, UnknownStrategy, WeightMode, Weights};
 pub use table::{Input, Output, Table, Values};

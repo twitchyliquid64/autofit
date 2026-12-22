@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use autofit_core::{
     Checkpoint, CsvOptions, HoldoutResult, NodeCountPenalty, PopulationOptions, RoundReport,
-    Scored, Search, SearchOptions, StrategyKind, StrategyOptions, Table, Weights, read_csv,
-    write_checkpoint,
+    Scored, Search, SearchOptions, StrategyKind, StrategyOptions, Table, WeightMode, Weights,
+    read_csv, write_checkpoint,
 };
 use clap::{ArgGroup, Args};
 
@@ -47,6 +47,10 @@ pub struct FitArgs {
     /// The weight of a strategy, for example `fit=2` (repeat for several)
     #[arg(long = "weight", value_name = "KIND=WEIGHT", value_parser = parse_weight)]
     weights: Vec<(StrategyKind, f64)>,
+    /// Keep the strategy weights fixed. By default, every 20 rounds each
+    /// weight changes with the success of its strategy
+    #[arg(long)]
+    fixed_weights: bool,
     /// The seed of the random number generators
     #[arg(long, default_value_t = 0)]
     seed: u64,
@@ -136,6 +140,11 @@ impl FitArgs {
             },
             strategy: StrategyOptions {
                 weights,
+                weight_mode: if self.fixed_weights {
+                    WeightMode::Fixed
+                } else {
+                    WeightMode::Adaptive
+                },
                 max_nodes: self.max_nodes,
                 ..StrategyOptions::default()
             },
@@ -308,7 +317,7 @@ pub fn run(args: FitArgs) -> Result<(), CliError> {
             unprinted = Some(report);
         }
         if let Some(path) = &args.checkpoint
-            && search.rounds() % CHECKPOINT_INTERVAL == 0
+            && search.rounds().is_multiple_of(CHECKPOINT_INTERVAL)
         {
             save_checkpoint(path, &search, args.complexity)?;
         }

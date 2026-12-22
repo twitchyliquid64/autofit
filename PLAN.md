@@ -395,6 +395,18 @@ where the search makes progress. The weights are easy to change: the command
 line has `--weight <kind>=<value>` (section 8), and the adaptive weights of
 milestone 5 raise the weight of any strategy that produces insertions.
 
+*(Notes from milestone 5.)* `StrategyOptions.weight_mode` is
+`WeightMode::Adaptive` (the default) or `WeightMode::Fixed`; the command
+line has `--fixed-weights`. The rate is capped at 1, because a job can
+insert more than one candidate. A strategy with no job in the window keeps
+its weight. `Redundancy` uses 0 for an operand of `+` or `-`, 1 for an
+operand of `*`, and 1 only for the divisor of `/`. `Snap` changes the
+constants, then the post-processing fits them again; a snapped constant
+stays only where the data fits it exactly. With `NodeCountPenalty`, a
+snapped model and the fitted model have the same node count, so the snapped
+one wins only if its loss is lower. An objective that charges for the
+digits of a constant would let `Snap` win more often (open).
+
 Milestone 5 adds adaptive weights: count, per kind, the jobs and the
 insertions that were not `Rejected`; every 20 rounds set
 `weight = base * (0.1 + success rate)`. The update happens between rounds on
@@ -586,7 +598,7 @@ one passes its tests.
 4. **Threads and long runs.** (done) rayon, the determinism test of section 7,
    `--time`, `--target-loss`, `--weight`, progress lines, `checkpoint.rs`, `--resume`,
    `--holdout`, `--top`. Profile one long run and fix the largest cost.
-5. **Remaining strategies.** `Thresholds`, `Redundancy`, `Affine`, `Split`,
+5. **Remaining strategies.** (done) `Thresholds`, `Redundancy`, `Affine`, `Split`,
    `Snap`, `Crossover`, adaptive weights. One test per strategy on a table
    where that strategy is the obvious fix (for example `Split` on a step
    function, `Snap` on `2.9999 * x`).

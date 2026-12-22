@@ -90,7 +90,7 @@ pub(crate) fn random_expression(rng: &mut SearchRng, variables: &Variables, dept
 
 /// Returns true if the node can have a real value. A comparison has a
 /// boolean value, and an edit must not change it to a real expression.
-fn is_real(node: &Node) -> bool {
+pub(crate) fn is_real(node: &Node) -> bool {
     !matches!(node.returns(), Some(Ty::Bool | Ty::Enum(_)))
 }
 

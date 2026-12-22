@@ -1,10 +1,16 @@
 //! The strategies: the ways to make new candidates from a member of the
 //! population.
 
+mod affine;
+mod crossover;
 mod dependence;
 mod fit;
 mod mutation;
 mod prune;
+mod redundancy;
+mod snap;
+mod split;
+mod thresholds;
 
 use std::fmt;
 use std::str::FromStr;
@@ -24,34 +30,73 @@ pub enum StrategyKind {
     /// Fit the constants again, from the current values and from random
     /// starting values.
     Fit,
+    /// Move the constants of comparisons.
+    Thresholds,
     /// Remove the parts of an expression that the data does not use.
     Prune,
+    /// Remove a constant that can change with other constants without an
+    /// effect on the values.
+    Redundancy,
+    /// Add an offset and a scale to a subexpression.
+    Affine,
+    /// Make an output a piecewise function where the residual changes
+    /// sign.
+    Split,
     /// Make a subexpression depend on a column of the table.
     Dependence,
+    /// Replace constants with simple fractions.
+    Snap,
     /// Make one random edit.
     Mutation,
+    /// Take a subexpression from another member.
+    Crossover,
 }
 
 impl StrategyKind {
     /// Every kind, in a fixed order.
-    pub const ALL: [StrategyKind; 4] = [Self::Fit, Self::Prune, Self::Dependence, Self::Mutation];
+    pub const ALL: [StrategyKind; 10] = [
+        Self::Fit,
+        Self::Thresholds,
+        Self::Prune,
+        Self::Redundancy,
+        Self::Affine,
+        Self::Split,
+        Self::Dependence,
+        Self::Snap,
+        Self::Mutation,
+        Self::Crossover,
+    ];
 
     /// Returns the name of the kind, as the command line writes it.
     pub fn name(self) -> &'static str {
         match self {
             Self::Fit => "fit",
+            Self::Thresholds => "thresholds",
             Self::Prune => "prune",
+            Self::Redundancy => "redundancy",
+            Self::Affine => "affine",
+            Self::Split => "split",
             Self::Dependence => "dependence",
+            Self::Snap => "snap",
             Self::Mutation => "mutation",
+            Self::Crossover => "crossover",
         }
     }
 
-    /// Returns the default weight of the kind.
+    /// Returns the default weight of the kind. This is the one table of
+    /// the default weights.
     fn default_weight(self) -> f64 {
         match self {
             Self::Mutation => 3.0,
             Self::Dependence => 2.0,
-            Self::Fit | Self::Prune => 1.0,
+            Self::Fit
+            | Self::Thresholds
+            | Self::Prune
+            | Self::Redundancy
+            | Self::Affine
+            | Self::Split
+            | Self::Snap
+            | Self::Crossover => 1.0,
         }
     }
 
@@ -166,11 +211,25 @@ fn pick_weighted<T>(
     chosen
 }
 
+/// How the search changes the weights of the strategies.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum WeightMode {
+    /// The weights stay at their values in the options.
+    Fixed,
+    /// Every 20 rounds, the weight of each strategy becomes its weight in
+    /// the options times `0.1 + r`, where `r` is the number of insertions
+    /// per job of the strategy in those rounds, at most 1.
+    #[default]
+    Adaptive,
+}
+
 /// The options of the strategies.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StrategyOptions {
-    /// The weight of each strategy.
+    /// The base weight of each strategy.
     pub weights: Weights,
+    /// How the search changes the weights.
+    pub weight_mode: WeightMode,
     /// The largest number of candidates that one strategy returns when a
     /// minicas function gives several proposals.
     pub proposals_per_strategy: usize,
@@ -182,6 +241,7 @@ impl Default for StrategyOptions {
     fn default() -> Self {
         Self {
             weights: Weights::default(),
+            weight_mode: WeightMode::default(),
             proposals_per_strategy: 3,
             max_nodes: 60,
         }
@@ -194,8 +254,12 @@ pub(crate) struct Context<'a> {
     pub(crate) evaluation: &'a Evaluation,
     /// The objective of the search.
     pub(crate) objective: &'a dyn Objective,
+    /// The population at the start of the round.
+    pub(crate) population: &'a [Scored],
     /// The options of the strategies.
     pub(crate) options: &'a StrategyOptions,
+    /// The weights of the strategies in this round.
+    pub(crate) weights: &'a Weights,
     /// The variables that a random expression can use.
     pub(crate) variables: &'a Variables,
 }
@@ -232,21 +296,213 @@ pub(crate) fn propose(
     let output = rng.random_range(0..candidate.outputs().len());
     match kind {
         StrategyKind::Fit => fit::propose(candidate, output, rng),
+        StrategyKind::Thresholds => thresholds::propose(candidate, output, ctx),
         StrategyKind::Prune => prune::propose(candidate, output, ctx),
+        StrategyKind::Redundancy => redundancy::propose(candidate, output, ctx, rng),
+        StrategyKind::Affine => affine::propose(candidate, output, ctx, rng),
+        StrategyKind::Split => split::propose(candidate, output, ctx, rng),
         StrategyKind::Dependence => dependence::propose(candidate, output, ctx, rng),
+        StrategyKind::Snap => snap::propose(candidate, output, ctx),
         StrategyKind::Mutation => mutation::propose(candidate, output, ctx, rng),
+        StrategyKind::Crossover => crossover::propose(candidate, output, ctx, rng),
     }
 }
 
 /// Returns a random strategy for one job.
-pub(crate) fn choose(options: &StrategyOptions, rng: &mut SearchRng) -> StrategyKind {
-    options.weights.choose(rng)
+pub(crate) fn choose(weights: &Weights, rng: &mut SearchRng) -> StrategyKind {
+    weights.choose(rng)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::csv::{CsvOptions, read_csv};
+    use crate::finish::{Events, finish};
+    use crate::objective::NodeCountPenalty;
+    use crate::table::Table;
     use rand::SeedableRng;
+
+    /// Returns a table with the columns of `header` and the rows of
+    /// `rows`. The last column is the output `y`.
+    fn table(header: &str, rows: impl Iterator<Item = Vec<f64>>) -> Table {
+        let text: String = std::iter::once(header.to_string())
+            .chain(rows.map(|row| {
+                let cells: Vec<String> = row.iter().map(f64::to_string).collect();
+                cells.join(",")
+            }))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let options = CsvOptions {
+            outputs: vec!["y".to_string()],
+            ..CsvOptions::default()
+        };
+        read_csv(text.as_bytes(), &options).unwrap()
+    }
+
+    /// Returns the member with the model text, scored with no
+    /// post-processing.
+    fn member(text: &str, evaluation: &Evaluation, objective: &dyn Objective) -> Scored {
+        let candidate = Candidate::parse(text, evaluation.table()).unwrap();
+        let loss = evaluation.loss(&candidate).unwrap();
+        Scored::new(candidate, loss, objective)
+    }
+
+    /// Runs the strategy on the member with each seed in `seeds`, runs the
+    /// post-processing on each result, and returns the loss of the member
+    /// and the results.
+    fn run(
+        kind: StrategyKind,
+        table: &Table,
+        text: &str,
+        donors: &[&str],
+        seeds: std::ops::Range<u64>,
+    ) -> (Scored, Vec<Scored>) {
+        let evaluation = Evaluation::new(table);
+        let objective = NodeCountPenalty::default();
+        let member = member(text, &evaluation, &objective);
+        let population: Vec<Scored> = donors
+            .iter()
+            .map(|donor| self::member(donor, &evaluation, &objective))
+            .collect();
+        let options = StrategyOptions::default();
+        let variables = Variables::of(table);
+        let ctx = Context {
+            evaluation: &evaluation,
+            objective: &objective,
+            population: &population,
+            options: &options,
+            weights: &options.weights,
+            variables: &variables,
+        };
+        let results = seeds
+            .flat_map(|seed| {
+                let mut rng = SearchRng::seed_from_u64(seed);
+                propose(kind, &member, &ctx, &mut rng)
+            })
+            .filter_map(|o| {
+                let mut events = Events::default();
+                finish(
+                    &o.candidate,
+                    o.effort,
+                    &evaluation,
+                    &objective,
+                    60,
+                    &mut events,
+                )
+            })
+            .collect();
+        (member, results)
+    }
+
+    /// Returns the lowest loss of the results.
+    fn best_loss(results: &[Scored]) -> f64 {
+        results
+            .iter()
+            .map(|r| r.loss().total())
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    #[test]
+    fn thresholds_moves_a_wrong_step() {
+        let rows = (-5..=5).map(|x| {
+            let x = f64::from(x);
+            vec![x, if x < 2.5 { 0.0 } else { 10.0 }]
+        });
+        let table = table("x,y", rows);
+        let (member, results) = run(
+            StrategyKind::Thresholds,
+            &table,
+            "y = {0 if x < 0; otherwise 10}",
+            &[],
+            0..1,
+        );
+        assert!(member.loss().total() > 0.1);
+        assert!(best_loss(&results) < 1e-9, "{}", best_loss(&results));
+    }
+
+    #[test]
+    fn redundancy_removes_a_redundant_constant() {
+        let rows = (0..10).map(|x| {
+            let x = f64::from(x);
+            vec![x, 2.0 * x + 1.0]
+        });
+        let table = table("x,y", rows);
+        let (member, results) = run(
+            StrategyKind::Redundancy,
+            &table,
+            "y = 3/4 * x * (5/4) + 1/4",
+            &[],
+            0..1,
+        );
+        let fewer = results.iter().find(|r| {
+            r.candidate().node_count() < member.candidate().node_count() && r.loss().total() < 1e-9
+        });
+        assert!(fewer.is_some(), "{results:?}");
+    }
+
+    #[test]
+    fn affine_scales_and_offsets_a_subexpression() {
+        let rows = (0..10).map(|x| {
+            let x = f64::from(x);
+            vec![x, 3.0 * x + 1.0]
+        });
+        let table = table("x,y", rows);
+        let (member, results) = run(StrategyKind::Affine, &table, "y = x", &[], 0..1);
+        assert!(member.loss().total() > 0.1);
+        assert!(best_loss(&results) < 1e-9, "{}", best_loss(&results));
+    }
+
+    #[test]
+    fn split_fits_a_step_function() {
+        let rows = (-10..10).map(|i| {
+            let x = f64::from(i) + 0.5;
+            vec![x, if x < 0.0 { -1.0 } else { 1.0 }]
+        });
+        let table = table("x,y", rows);
+        let (member, results) = run(StrategyKind::Split, &table, "y = 0 * x", &[], 0..1);
+        assert!(member.loss().total() > 0.1);
+        let texts: Vec<String> = results
+            .iter()
+            .map(|r| format!("{} {}", r.loss().total(), r.candidate()))
+            .collect();
+        assert!(best_loss(&results) < 1e-6, "{texts:?}");
+    }
+
+    #[test]
+    fn snap_replaces_a_constant_with_a_simple_fraction() {
+        let rows = (1..10).map(|x| {
+            let x = f64::from(x);
+            vec![x, 3.0 * x]
+        });
+        let table = table("x,y", rows);
+        let (member, results) = run(StrategyKind::Snap, &table, "y = 2.9999 * x", &[], 0..1);
+        assert!(member.loss().total() > 0.0);
+        let snapped = results
+            .iter()
+            .find(|r| r.candidate().to_string() == "y = 3x\n");
+        assert!(
+            snapped.is_some_and(|r| r.loss().total() == 0.0),
+            "{results:?}"
+        );
+    }
+
+    #[test]
+    fn crossover_takes_a_part_of_another_member() {
+        let rows = (0..20).map(|i| {
+            let (x, z) = (f64::from(i % 5), f64::from(i / 5));
+            vec![x, z, x * z + 1.0]
+        });
+        let table = table("x,z,y", rows);
+        let (member, results) = run(
+            StrategyKind::Crossover,
+            &table,
+            "y = x + 5/4",
+            &["y = x * z"],
+            0..20,
+        );
+        assert!(member.loss().total() > 0.1);
+        assert!(best_loss(&results) < 1e-9, "{}", best_loss(&results));
+    }
 
     #[test]
     fn zero_weight_is_never_chosen() {
