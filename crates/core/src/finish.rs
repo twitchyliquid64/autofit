@@ -362,7 +362,7 @@ pub(crate) fn finish(
             .trunk()
             .iter()
             .chain(prepared.outputs())
-            .any(|node| NodeIndex::new(node).node_count() > options.max_nodes);
+            .any(|node| NodeIndex::new(node).node_count() > options.node_limit());
     if too_large {
         events.too_large += 1;
         return None;

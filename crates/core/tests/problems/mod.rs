@@ -659,6 +659,33 @@ fn difficult_data() -> Vec<Problem> {
             "y = a * k + 2d",
             |v| vec![v[0] * v[7] + 2.0 * v[3]],
         ),
+        Problem::new(
+            "many_columns",
+            &["a", "b", "c", "d", "f", "g", "h", "k", "m", "n"].map(|name| Real(name, -2.0, 2.0)),
+            "y = a + 2b - 3c + 4d - 5f + 6g - 7h + 8k - 9m + 5n + 3 * a * b",
+            |v| {
+                let scales = [1.0, 2.0, -3.0, 4.0, -5.0, 6.0, -7.0, 8.0, -9.0, 5.0];
+                let sum: f64 = scales.iter().zip(v).map(|(scale, x)| scale * x).sum();
+                vec![sum + 3.0 * v[0] * v[1]]
+            },
+        ),
+        Problem::new(
+            "very_many_columns",
+            &[
+                "a", "b", "c", "d", "f", "g", "h", "k", "m", "n", "p", "q", "r", "s", "u", "v",
+            ]
+            .map(|name| Real(name, -2.0, 2.0)),
+            "y = a + 2b - 3c + 4d - 5f + 6g - 7h + 8k - 9m + 5n + 4p - 3q + 2r - 6s + 7u - 8v \
+             + 3 * a * b",
+            |v| {
+                let scales = [
+                    1.0, 2.0, -3.0, 4.0, -5.0, 6.0, -7.0, 8.0, -9.0, 5.0, 4.0, -3.0, 2.0, -6.0,
+                    7.0, -8.0,
+                ];
+                let sum: f64 = scales.iter().zip(v).map(|(scale, x)| scale * x).sum();
+                vec![sum + 3.0 * v[0] * v[1]]
+            },
+        ),
         Problem::new("few_rows", &AB, "y = a * b + 1", |v| {
             vec![v[0] * v[1] + 1.0]
         })

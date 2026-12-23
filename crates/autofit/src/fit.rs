@@ -41,9 +41,10 @@ pub struct FitArgs {
     /// The score penalty for each node of a model
     #[arg(long, default_value_t = 0.001)]
     complexity: f64,
-    /// The largest number of nodes of one expression
-    #[arg(long, default_value_t = 60)]
-    max_nodes: usize,
+    /// The largest number of nodes of one expression (default: 60, or more
+    /// for a table with many input columns)
+    #[arg(long)]
+    max_nodes: Option<usize>,
     /// The largest number of trunk expressions that the outputs share
     #[arg(long, default_value_t = 4)]
     max_trunk: usize,

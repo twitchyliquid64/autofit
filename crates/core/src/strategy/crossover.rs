@@ -51,7 +51,7 @@ pub(super) fn propose(
     };
     *target = part.clone();
     let valid = changed != *node
-        && NodeIndex::new(&changed).node_count() <= ctx.options.max_nodes
+        && NodeIndex::new(&changed).node_count() <= ctx.options.node_limit()
         && typecheck(&changed).is_ok();
     if valid {
         vec![Offspring::normal(candidate.with_output(output, changed))]

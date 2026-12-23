@@ -383,7 +383,9 @@ probability in proportion to the gain, and return one candidate for each.
   embedding with equal entries, so the embedding wrap uses `e + (i+1)/4` as
   the entry of variant `i`, and the embedding seed uses `i/4`. This also
   applies to the `c * t` (c = 0) of the trunk move **New** in milestone 6.
-- Reject a result with more than `max_nodes` nodes (default 60).
+- Reject a result with more than `max_nodes` nodes. The default is 60, or 2 times the number of
+  nodes of a sum with one term for each input column if that is more. A
+  sum over 15 real columns has 61 nodes.
 
 - *(Changed later.)* More edits: add a polynomial in one variable, wrap a
   subtree in a polynomial, add a product of two variables, multiply by a
@@ -397,11 +399,17 @@ probability in proportion to the gain, and return one candidate for each.
   `HoistDeep` and `Collapse`. With them the search recovered 80 of 128
   runs, and without them 83, which is not a clear difference.
 - *(Added later.)* `StrategyOptions.node_growth` can start with a small node
-  limit that increases. The default is a constant limit. A limit that
-  starts at 40 and increases by 1 every 4 rounds recovered 185 of 320 runs,
-  and the constant limit recovered 195. Open: the `Slowing` growth, where
-  each step takes one round more, has no measurement yet. It needs runs of
-  about 150 rounds.
+  limit that increases. The default is `Slowing`: the limit starts at 48
+  and increases by 1 after 5 rounds, then after 6 more, then after 7 more.
+  It starts higher for a table with many columns: at the nodes of a sum
+  with one term for each column, plus 12. With a start of 32 for each
+  table, the search recovered a sum of 10 columns with 2 of 8 seeds. The
+  constant limit recovered it with 8 of 8.
+  Each test of a growing limit recovered fewer runs than the constant
+  limit, and no test was faster. Over 8 difficult problems, 16 seeds and 40
+  rounds: constant 80 of 128, `Slowing` from 48 72, `Slowing` from 32 66.
+  Over 40 seeds, 1 node every 4 rounds from 40 recovered 185 of 320, and
+  the constant limit 195. Open: a comparison with runs of about 150 rounds.
 
 ### Common post-processing
 
@@ -736,8 +744,8 @@ one passes its tests.
    `two_outputs_with_a_shared_subexpression`. All 10 pass in about 8 s on
    18 cores. `cargo bench -p autofit-core --bench round` measures about
    0.1 s per round with all cores.)*
-   *(Extended later: 61 problems in `tests/problems/mod.rs`, each with its
-   true model or a target for an approximation. 56 have a recovery test.
+   *(Extended later: 63 problems in `tests/problems/mod.rs`, each with its
+   true model or a target for an approximation. 58 have a recovery test.
    The example `recovery_report` gives the recovery rate of each problem.
    Its `gap` column compares the score of the best model with the score of
    the true model. A new problem needs a gap that is not clearly negative.

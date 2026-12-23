@@ -20,7 +20,7 @@ pub(super) fn propose(
     // An output can use the trunk expressions of the candidate.
     let variables = ctx.variables.with_trunk(candidate.trunk().len());
     (0..ATTEMPTS)
-        .find_map(|_| mutate(rng, node, &variables, ctx.options.max_nodes))
+        .find_map(|_| mutate(rng, node, &variables, ctx.options.node_limit()))
         .map(|changed| vec![Offspring::normal(candidate.with_output(output, changed))])
         .unwrap_or_default()
 }

@@ -44,6 +44,16 @@ impl Variables {
 }
 
 impl Variables {
+    /// Returns the number of nodes of a sum with one term for each
+    /// variable and an offset. The term of a real variable is `c * x`. The
+    /// term of a category variable is an embedding of constants.
+    pub(crate) fn sum_node_count(&self) -> usize {
+        // Each term has one more node for its addition.
+        let reals = 4 * self.reals.len();
+        let categories: usize = self.categories.iter().map(|(_, ty)| ty.len() + 2).sum();
+        reals + categories + 1
+    }
+
     /// Returns the variables with the names of `count` trunk expressions
     /// added to the real variables. An output can use these names.
     pub(crate) fn with_trunk(&self, count: usize) -> Cow<'_, Self> {
@@ -753,6 +763,24 @@ mod tests {
             .into_iter()
             .flat_map(|edit| results(edit, text))
             .for_each(|result| assert!(count(&result) < count(&start), "{result}"));
+    }
+
+    #[test]
+    fn the_node_count_of_the_sum_is_the_count_of_the_expression() {
+        let embedding = Embed::new(
+            "c",
+            variables().categories[0].1.clone(),
+            [Node::constant(1), Node::constant(2)],
+        )
+        .unwrap();
+        let sum = Node::constant(3) * x()
+            + Node::constant(4) * z()
+            + Node::from(embedding)
+            + Node::constant(5);
+        assert_eq!(
+            variables().sum_node_count(),
+            NodeIndex::new(&sum).node_count()
+        );
     }
 
     #[test]

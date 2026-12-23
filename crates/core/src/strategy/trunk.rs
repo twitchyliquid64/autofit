@@ -208,7 +208,7 @@ pub(super) fn mutate_trunk(
             rng,
             &candidate.trunk()[chosen],
             ctx.variables,
-            ctx.options.max_nodes,
+            ctx.options.node_limit(),
         )
     })?;
     let mut trunk = candidate.trunk().to_vec();

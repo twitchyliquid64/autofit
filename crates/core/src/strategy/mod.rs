@@ -260,30 +260,46 @@ pub enum WeightMode {
 
 /// How the limit of the number of nodes of one expression changes during
 /// the search.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NodeGrowth {
     /// The limit is `max_nodes` in each round.
-    #[default]
     Constant,
     /// The limit starts at `start` and increases by 1 at each step, until
     /// it is `max_nodes`. The first step comes after `rounds` rounds. Each
     /// next step takes one round more than the step before, because the
     /// number of expressions increases quickly with the number of nodes.
     Slowing {
-        /// The limit in the first round.
+        /// The smallest limit in the first round. If the table has many
+        /// input columns, the limit starts higher: at the number of nodes
+        /// of a sum with one term for each column, plus 12.
         start: usize,
         /// The number of rounds before the first step.
         rounds: u64,
     },
 }
 
+impl Default for NodeGrowth {
+    fn default() -> Self {
+        Self::Slowing {
+            start: 48,
+            rounds: 5,
+        }
+    }
+}
+
+/// The number of nodes that the first limit has in addition to a sum with
+/// one term for each input column.
+const SPARE_NODES: usize = 12;
+
 impl NodeGrowth {
     /// Returns the limit after `round` complete rounds. It is never more
-    /// than `max_nodes`.
-    pub(crate) fn limit(self, round: u64, max_nodes: usize) -> usize {
+    /// than `max_nodes`. `sum_nodes` is the number of nodes of a sum with
+    /// one term for each input column.
+    pub(crate) fn limit(self, round: u64, sum_nodes: usize, max_nodes: usize) -> usize {
         match self {
             Self::Constant => max_nodes,
             Self::Slowing { start, rounds } => {
+                let start = start.max(sum_nodes + SPARE_NODES);
                 // The round of each step: `rounds`, then `rounds + 1` later,
                 // then `rounds + 2` later.
                 let steps = (rounds..).scan(0, |total, length| {
@@ -310,8 +326,13 @@ pub struct StrategyOptions {
     /// The largest number of candidates that one strategy returns when a
     /// minicas function gives several proposals.
     pub proposals_per_strategy: usize,
-    /// The largest number of nodes of one expression.
-    pub max_nodes: usize,
+    /// The largest number of nodes of one expression. If it is `None`, the
+    /// search uses 60, or 2 times the number of nodes of a sum with one
+    /// term for each input column if that is more. [`Search::options`]
+    /// returns the number that the search uses.
+    ///
+    /// [`Search::options`]: crate::Search::options
+    pub max_nodes: Option<usize>,
     /// How the limit of the number of nodes increases to `max_nodes`.
     pub node_growth: NodeGrowth,
     /// The largest number of trunk expressions of a candidate.
@@ -329,11 +350,30 @@ impl Default for StrategyOptions {
             weights: Weights::default(),
             weight_mode: WeightMode::default(),
             proposals_per_strategy: 3,
-            max_nodes: 60,
+            max_nodes: None,
             node_growth: NodeGrowth::default(),
             max_trunk: 4,
             simplify_probability: 0.25,
         }
+    }
+}
+
+/// The smallest value of `max_nodes` that comes from the input columns.
+const MIN_MAX_NODES: usize = 60;
+
+/// Returns the largest number of nodes of one expression for a table.
+/// `sum_nodes` is the number of nodes of a sum with one term for each input
+/// column.
+pub(crate) fn max_nodes_for(sum_nodes: usize) -> usize {
+    (2 * sum_nodes).max(MIN_MAX_NODES)
+}
+
+impl StrategyOptions {
+    /// Returns the largest number of nodes of one expression. The search
+    /// sets `max_nodes` at its start, so the smallest default applies only
+    /// to options that no search uses.
+    pub(crate) fn node_limit(&self) -> usize {
+        self.max_nodes.unwrap_or(MIN_MAX_NODES)
     }
 }
 
@@ -615,9 +655,26 @@ mod tests {
             start: 40,
             rounds: 5,
         };
-        let limits = [0, 4, 5, 10, 11, 17, 18, 10_000].map(|round| growth.limit(round, 60));
+        let limits = [0, 4, 5, 10, 11, 17, 18, 10_000].map(|round| growth.limit(round, 9, 60));
         assert_eq!(limits, [40, 40, 41, 41, 42, 42, 43, 60]);
-        assert_eq!(growth.limit(100, 30), 30);
+        assert_eq!(growth.limit(100, 9, 30), 30);
+    }
+
+    #[test]
+    fn the_largest_number_of_nodes_increases_with_the_columns() {
+        assert_eq!(max_nodes_for(9), 60);
+        assert_eq!(max_nodes_for(61), 122);
+    }
+
+    #[test]
+    fn the_node_limit_starts_higher_for_a_table_with_many_columns() {
+        let growth = NodeGrowth::Slowing {
+            start: 32,
+            rounds: 5,
+        };
+        assert_eq!(growth.limit(0, 9, 60), 32);
+        assert_eq!(growth.limit(0, 41, 60), 53);
+        assert_eq!(growth.limit(0, 81, 60), 60);
     }
 
     /// Asserts that the ratio strategy finds the formula `f` of `x` and `z`

@@ -16,7 +16,9 @@ use crate::mutate::{Variables, constant, mutate};
 use crate::objective::Objective;
 use crate::population::{Inserted, Population, PopulationOptions};
 use crate::rng::{SearchRng, initial_rng, member_rng};
-use crate::strategy::{self, Context, StrategyKind, StrategyOptions, WeightMode, Weights};
+use crate::strategy::{
+    self, Context, StrategyKind, StrategyOptions, WeightMode, Weights, max_nodes_for,
+};
 
 /// The number of rounds between two updates of the adaptive weights.
 const ADAPT_INTERVAL: u64 = 20;
@@ -233,10 +235,16 @@ impl Search {
             .num_threads(options.threads)
             .build()
             .map_err(SearchError::ThreadPool)?;
+        let variables = Variables::of(table);
+        let mut options = options;
+        options
+            .strategy
+            .max_nodes
+            .get_or_insert_with(|| max_nodes_for(variables.sum_node_count()));
         Ok(Self {
             evaluation: Evaluation::new(table),
             population: Population::new(options.population.clone()),
-            variables: Variables::of(table),
+            variables,
             weights: options.strategy.weights.clone(),
             window: [StrategyCount::default(); StrategyKind::ALL.len()],
             objective,
@@ -312,7 +320,7 @@ impl Search {
                 rng,
                 &candidate.outputs()[output],
                 &self.variables,
-                self.options.strategy.max_nodes,
+                self.options.strategy.node_limit(),
             )
             .map_or(candidate.clone(), |node| {
                 candidate.with_output(output, node)
@@ -331,7 +339,11 @@ impl Search {
     pub fn round(&mut self) -> RoundReport {
         let growth = self.options.strategy.node_growth;
         let strategy_options = StrategyOptions {
-            max_nodes: growth.limit(self.round, self.options.strategy.max_nodes),
+            max_nodes: Some(growth.limit(
+                self.round,
+                self.variables.sum_node_count(),
+                self.options.strategy.node_limit(),
+            )),
             ..self.options.strategy.clone()
         };
         self.round += 1;
@@ -657,6 +669,33 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(texts(1), texts(4));
+    }
+
+    /// Returns the largest number of nodes that a search uses for a table
+    /// with 20 input columns.
+    fn node_limit_of_a_wide_table(max_nodes: Option<usize>) -> Option<usize> {
+        let names: Vec<String> = (0..20).map(|i| format!("x{i}")).collect();
+        let rows = (0..30).map(|row| (0..21).map(|i| f64::from((row * i) % 7)).collect());
+        let table = table(&format!("{},y", names.join(",")), rows);
+        let options = SearchOptions {
+            strategy: StrategyOptions {
+                max_nodes,
+                ..StrategyOptions::default()
+            },
+            ..SearchOptions::default()
+        };
+        let search = Search::new(&table, Box::new(NodeCountPenalty::default()), options).unwrap();
+        search.options().strategy.max_nodes
+    }
+
+    #[test]
+    fn a_wide_table_increases_the_default_node_limit() {
+        assert_eq!(node_limit_of_a_wide_table(None), Some(162));
+    }
+
+    #[test]
+    fn a_wide_table_does_not_change_the_node_limit_of_the_caller() {
+        assert_eq!(node_limit_of_a_wide_table(Some(50)), Some(50));
     }
 
     #[test]

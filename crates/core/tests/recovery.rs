@@ -90,6 +90,8 @@ recovery_tests! {
     noisy_step
     constant_output
     columns_with_no_effect
+    many_columns
+    very_many_columns
     few_rows
     large_values
     small_values
