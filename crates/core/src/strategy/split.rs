@@ -2,10 +2,10 @@
 //! mean residual changes sign.
 
 use minicas::core::ast::{Binary, Node, Piecewise};
-use minicas::stats::{ExprStats, Loss, residual_splits};
+use minicas::stats::residual_splits;
 
 use super::{Context, Offspring, Site, pick_weighted};
-use crate::candidate::Candidate;
+use crate::candidate::Scored;
 use crate::mutate::constant;
 use crate::rng::SearchRng;
 
@@ -15,16 +15,16 @@ use crate::rng::SearchRng;
 /// residuals below and above `a`. The splits are chosen at random, with a
 /// probability in proportion to their gain.
 pub(super) fn propose(
-    candidate: &Candidate,
+    member: &Scored,
     site: Site,
     ctx: &Context<'_>,
     rng: &mut SearchRng,
 ) -> Vec<Offspring> {
-    let Some(batch) = site.batch(candidate, ctx.evaluation) else {
+    let Some(stats) = site.stats(member, ctx.evaluation) else {
         return Vec::new();
     };
+    let candidate = member.candidate();
     let node = site.node(candidate);
-    let stats = ExprStats::collect(node, &batch, Loss::SquaredError);
     let splits = residual_splits(&stats)
         .into_iter()
         .filter(|s| s.gain > 0.0 && s.at.is_finite() && s.below.is_finite() && s.above.is_finite())

@@ -6,8 +6,9 @@ use std::sync::Arc;
 
 use minicas::core::ast::{Node, NodeIndex};
 
+use crate::analysis::Analysis;
 use crate::error::ModelError;
-use crate::evaluate::Loss;
+use crate::evaluate::{Evaluated, Loss};
 use crate::identity::CandidateSignature;
 use crate::objective::Objective;
 use crate::table::{Table, Values, is_trunk_name};
@@ -392,13 +393,19 @@ pub struct Scored {
     pub(crate) loss: Loss,
     pub(crate) score: f64,
     pub(crate) signature: CandidateSignature,
+    /// The copies of a member in the snapshots of the rounds share the
+    /// analysis.
+    pub(crate) analysis: Arc<Analysis>,
 }
 
 impl Scored {
     /// Returns the scored candidate. The objective gives the score from
-    /// the total loss.
-    pub fn new(candidate: Candidate, loss: Loss, objective: &dyn Objective) -> Self {
+    /// the total loss. `evaluated` is the result of the evaluation of the
+    /// candidate.
+    pub fn new(candidate: Candidate, evaluated: Evaluated, objective: &dyn Objective) -> Self {
+        let Evaluated { loss, residuals } = evaluated;
         Self {
+            analysis: Arc::new(Analysis::new(residuals)),
             score: objective.score(loss.total(), &candidate),
             signature: CandidateSignature::of(&candidate),
             candidate,

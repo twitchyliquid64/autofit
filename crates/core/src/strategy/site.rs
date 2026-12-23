@@ -4,10 +4,10 @@
 use std::borrow::Cow;
 
 use minicas::core::ast::Node;
-use minicas::stats::{Batch, Program};
+use minicas::stats::{Batch, ExprStats, Loss, Program};
 use rand::RngExt;
 
-use crate::candidate::{Candidate, trunk_name};
+use crate::candidate::{Candidate, Scored, trunk_name};
 use crate::evaluate::{Evaluation, values};
 use crate::joint_fit::variable_ids;
 use crate::rng::SearchRng;
@@ -81,6 +81,29 @@ impl Site {
             }),
             Self::Trunk(index) => {
                 trunk_batch(index, candidate, &batches, evaluation).map(Cow::Owned)
+            }
+        }
+    }
+}
+
+impl Site {
+    /// Returns the statistics of each node of the expression at the site, or
+    /// `None` if [`Site::batch`] returns `None`. The strategies share the
+    /// statistics of an output.
+    pub(super) fn stats<'a>(
+        self,
+        member: &'a Scored,
+        evaluation: &Evaluation,
+    ) -> Option<Cow<'a, ExprStats>> {
+        let candidate = member.candidate();
+        match self {
+            Self::Output(index) => Some(Cow::Borrowed(
+                member.analysis.stats(index, candidate, evaluation),
+            )),
+            Self::Trunk(_) => {
+                let batch = self.batch(candidate, evaluation)?;
+                let stats = ExprStats::collect(self.node(candidate), &batch, Loss::SquaredError);
+                Some(Cow::Owned(stats))
             }
         }
     }

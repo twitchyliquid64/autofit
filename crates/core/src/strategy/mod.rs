@@ -196,6 +196,24 @@ impl Weights {
         self.0.iter().all(|w| w.is_finite() && *w >= 0.0) && self.0.iter().any(|w| *w > 0.0)
     }
 
+    /// Returns the weights for a member whose residuals have a step of the
+    /// size `step` (see [`Analysis::step`]).
+    ///
+    /// Residuals with a large step have structure that a new term can
+    /// explain. Residuals with a small step are similar to noise, so
+    /// simpler expressions and better constants are more useful.
+    ///
+    /// [`Analysis::step`]: crate::analysis::Analysis::step
+    fn for_step(&self, step: f64) -> Self {
+        let position = ((step - SMALL_STEP) / (LARGE_STEP - SMALL_STEP)).clamp(0.0, 1.0);
+        let mut weights = self.clone();
+        STEP_FACTORS.iter().for_each(|(kind, small, large)| {
+            let factor = small + (large - small) * position;
+            weights.set(*kind, self.get(*kind) * factor);
+        });
+        weights
+    }
+
     /// Returns a random kind, with a probability in proportion to its
     /// weight. The weights must be valid.
     fn choose(&self, rng: &mut SearchRng) -> StrategyKind {
@@ -203,6 +221,24 @@ impl Weights {
         StrategyKind::ALL[index]
     }
 }
+
+/// The sizes of a step in the residuals at which the factors of
+/// [`STEP_FACTORS`] stop changing.
+const SMALL_STEP: f64 = 0.1;
+const LARGE_STEP: f64 = 0.35;
+
+/// The strategies whose weight depends on the step in the residuals, with
+/// the factor for a small step and the factor for a large step. A factor is
+/// larger where the strategy made more of the ancestors of the solutions of
+/// the test problems. The factors are near 1, because larger changes did not
+/// increase the recovery.
+const STEP_FACTORS: [(StrategyKind, f64, f64); 5] = [
+    (StrategyKind::Ratio, 0.75, 1.25),
+    (StrategyKind::Affine, 0.9, 1.15),
+    (StrategyKind::Fit, 1.125, 0.875),
+    (StrategyKind::Snap, 1.125, 0.875),
+    (StrategyKind::Prune, 1.15, 0.8),
+];
 
 /// Returns a random index with a probability in proportion to its weight,
 /// or `None` if no weight is positive. If the sum of the weights is not
@@ -410,12 +446,12 @@ pub(crate) fn propose(
     match kind {
         StrategyKind::Fit => fit::propose(candidate, site(rng), rng),
         StrategyKind::Thresholds => thresholds::propose(candidate, site(rng), ctx),
-        StrategyKind::Prune => prune::propose(candidate, site(rng), ctx),
+        StrategyKind::Prune => prune::propose(member, site(rng), ctx),
         StrategyKind::Redundancy => redundancy::propose(candidate, site(rng), ctx, rng),
-        StrategyKind::Affine => affine::propose(candidate, site(rng), ctx, rng),
-        StrategyKind::Split => split::propose(candidate, site(rng), ctx, rng),
+        StrategyKind::Affine => affine::propose(member, site(rng), ctx, rng),
+        StrategyKind::Split => split::propose(member, site(rng), ctx, rng),
         StrategyKind::Dependence => dependence::propose(candidate, site(rng), ctx, rng),
-        StrategyKind::Ratio => ratio::propose(candidate, site(rng), ctx, rng),
+        StrategyKind::Ratio => ratio::propose(member, site(rng), ctx, rng),
         StrategyKind::Snap => snap::propose(candidate, site(rng), ctx),
         StrategyKind::Mutation => mutation::propose(candidate, output(rng), ctx, rng),
         StrategyKind::Crossover => crossover::propose(candidate, output(rng), ctx, rng),
@@ -436,7 +472,10 @@ pub(crate) fn propose_any(
     ctx: &Context<'_>,
     rng: &mut SearchRng,
 ) -> (StrategyKind, Vec<Offspring>) {
-    let mut weights = ctx.options.weights.clone();
+    let mut weights = ctx
+        .options
+        .weights
+        .for_step(member.analysis.step(ctx.evaluation));
     loop {
         let kind = weights.choose(rng);
         let proposed = propose(kind, member, ctx, rng);
@@ -477,8 +516,8 @@ mod tests {
     /// post-processing.
     fn member(text: &str, evaluation: &Evaluation, objective: &dyn Objective) -> Scored {
         let candidate = Candidate::parse(text, evaluation.table()).unwrap();
-        let loss = evaluation.loss(&candidate).unwrap();
-        Scored::new(candidate, loss, objective)
+        let evaluated = evaluation.evaluate(&candidate).unwrap();
+        Scored::new(candidate, evaluated, objective)
     }
 
     /// Runs the strategy on the member with each seed in `seeds`, runs the
@@ -656,8 +695,8 @@ mod tests {
             ..StrategyOptions::default()
         };
         let candidate = Candidate::parse("y = 2 * x", &table).unwrap();
-        let loss = evaluation.loss(&candidate).unwrap();
-        let member = Scored::new(candidate, loss, &objective);
+        let evaluated = evaluation.evaluate(&candidate).unwrap();
+        let member = Scored::new(candidate, evaluated, &objective);
         let ctx = Context {
             evaluation: &evaluation,
             objective: &objective,
@@ -682,6 +721,18 @@ mod tests {
             assert_eq!(kind, StrategyKind::Fit);
             assert!(count > 0);
         });
+    }
+
+    #[test]
+    fn a_large_step_increases_the_weight_of_ratio_and_decreases_the_weight_of_fit() {
+        let weights = Weights::default();
+        let (small, large) = (weights.for_step(0.0), weights.for_step(1.0));
+        assert!(small.get(StrategyKind::Ratio) < large.get(StrategyKind::Ratio));
+        assert!(small.get(StrategyKind::Fit) > large.get(StrategyKind::Fit));
+        assert_eq!(
+            small.get(StrategyKind::Mutation),
+            large.get(StrategyKind::Mutation)
+        );
     }
 
     #[test]

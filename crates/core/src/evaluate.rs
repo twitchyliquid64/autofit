@@ -8,7 +8,7 @@ use minicas::stats::{Batch, BatchTrace, Program};
 
 use crate::candidate::{Candidate, Model, trunk_name};
 use crate::error::ModelError;
-use crate::table::Table;
+use crate::table::{Table, Values};
 
 /// The reason that a candidate is not valid for a table.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -57,6 +57,16 @@ impl Loss {
     }
 }
 
+/// The result of the evaluation of a candidate.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Evaluated {
+    /// The loss of the candidate.
+    pub loss: Loss,
+    /// The residuals of each output, one for each row: the target minus the
+    /// value.
+    pub residuals: Vec<Vec<f64>>,
+}
+
 /// Returns the mean squared residual divided by the variance, or `None` if
 /// a residual is missing. The position of the first missing residual is
 /// the error value.
@@ -102,6 +112,8 @@ pub struct Evaluation {
     /// [`Evaluation::sample_batches`].
     sample_batches: Vec<Batch>,
     variances: Vec<f64>,
+    /// See [`Evaluation::orders`].
+    orders: Vec<Vec<usize>>,
 }
 
 /// The largest number of rows of a sample batch.
@@ -116,7 +128,21 @@ impl Evaluation {
                 .expect("the table checked its columns")
         };
         let sample = table.subsample(SAMPLE_ROWS);
+        let orders = table
+            .inputs()
+            .iter()
+            .filter_map(|input| match input.values() {
+                Values::Real(values) => Some(values),
+                Values::Category { .. } => None,
+            })
+            .map(|values| {
+                let mut rows: Vec<usize> = (0..values.len()).collect();
+                rows.sort_by(|a, b| values[*a].total_cmp(&values[*b]));
+                rows
+            })
+            .collect();
         Self {
+            orders,
             table: table.clone(),
             inputs: batch(None),
             batches: (0..table.outputs().len()).map(|i| batch(Some(i))).collect(),
@@ -149,6 +175,12 @@ impl Evaluation {
     /// use these batches, because the statistics of each node are costly.
     pub(crate) fn sample_batches(&self) -> &[Batch] {
         &self.sample_batches
+    }
+
+    /// Returns the rows in the order of the values of each real input
+    /// column.
+    pub(crate) fn orders(&self) -> &[Vec<usize>] {
+        &self.orders
     }
 
     /// Returns the variance of the targets of each output. A variance of
@@ -211,53 +243,67 @@ impl Evaluation {
         ))
     }
 
-    /// Returns the loss of one output expression over its batch.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Invalid::NoValue`] if the expression has no real value for
-    /// a row, and [`Invalid::NonFiniteLoss`] if the loss is not finite.
-    pub fn output_loss(
+    /// Returns the loss and the residuals of one output expression over its
+    /// batch.
+    fn evaluate_output(
         &self,
         output_index: usize,
         node: &Node,
         batch: &Batch,
-    ) -> Result<f64, Invalid> {
+    ) -> Result<(f64, Vec<f64>), Invalid> {
         let name = || self.table.outputs()[output_index].name().to_string();
-        let trace = BatchTrace::collect(node, batch);
-        relative_loss(trace.residuals(), self.variances[output_index])
-            .map_err(|row| Invalid::NoValue {
-                output: name(),
-                row: row + 1,
+        let residuals = BatchTrace::collect(node, batch)
+            .residuals()
+            .enumerate()
+            .map(|(row, residual)| {
+                residual.ok_or_else(|| Invalid::NoValue {
+                    output: name(),
+                    row: row + 1,
+                })
             })
-            .and_then(|loss| {
-                if loss.is_finite() {
-                    Ok(loss)
-                } else {
-                    Err(Invalid::NonFiniteLoss(name()))
-                }
-            })
+            .collect::<Result<Vec<f64>, _>>()?;
+        let squares: f64 = residuals.iter().map(|r| r * r).sum();
+        let loss = squares / residuals.len() as f64 / self.variances[output_index];
+        if loss.is_finite() {
+            Ok((loss, residuals))
+        } else {
+            Err(Invalid::NonFiniteLoss(name()))
+        }
+    }
+
+    /// Returns the loss and the residuals of the candidate.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`Invalid`] reason if a trunk expression or an output
+    /// has no real value for a row, or if a loss is not finite.
+    pub fn evaluate(&self, candidate: &Candidate) -> Result<Evaluated, Invalid> {
+        let batches = self.batches(candidate)?;
+        let (outputs, residuals): (Vec<f64>, Vec<Vec<f64>>) = candidate
+            .outputs()
+            .iter()
+            .zip(batches.iter())
+            .enumerate()
+            .map(|(i, (node, batch))| self.evaluate_output(i, node, batch))
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .unzip();
+        Ok(Evaluated {
+            loss: Loss {
+                total: outputs.iter().sum(),
+                outputs,
+            },
+            residuals,
+        })
     }
 
     /// Returns the loss of the candidate.
     ///
     /// # Errors
     ///
-    /// Returns an [`Invalid`] reason if a trunk expression or an output
-    /// has no real value for a row, or if a loss is not finite.
+    /// Returns the errors of [`Evaluation::evaluate`].
     pub fn loss(&self, candidate: &Candidate) -> Result<Loss, Invalid> {
-        let batches = self.batches(candidate)?;
-        let outputs = candidate
-            .outputs()
-            .iter()
-            .zip(batches.iter())
-            .enumerate()
-            .map(|(i, (node, batch))| self.output_loss(i, node, batch))
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(Loss {
-            total: outputs.iter().sum(),
-            outputs,
-        })
+        self.evaluate(candidate).map(|evaluated| evaluated.loss)
     }
 }
 

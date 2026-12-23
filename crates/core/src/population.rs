@@ -259,6 +259,8 @@ impl Population {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use crate::candidate::Candidate;
     use crate::csv::{CsvOptions, read_csv};
@@ -279,6 +281,7 @@ mod tests {
         let candidate = Candidate::parse(text, &table()).unwrap();
         Scored {
             signature: CandidateSignature::of(&candidate),
+            analysis: Arc::default(),
             candidate,
             loss: Loss {
                 outputs: vec![score],

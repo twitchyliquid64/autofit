@@ -469,8 +469,29 @@ returned nothing. That was about 29% of the jobs, because `Thresholds`,
 
 The size of a step or a slope in the residuals predicts which strategy
 improves its parent. For example, `Split` improves it in 65% of the jobs
-with a large step and in 13% with a small step. That did not increase the
-recovery, so the weights do not use the residuals.
+with a large step and in 13% with a small step. Weights from these rates
+did not increase the recovery.
+
+A trace of the ancestors of 894 solutions gives different rates. A step in
+the residuals increases the part of `Ratio` and `Affine` in the ancestors,
+and decreases the part of `Fit`, `Snap` and `Prune`. It does not make
+`Split` better than the average strategy. 21% of the ancestors did not
+improve their parent. The weights use small factors from this trace
+(`STEP_FACTORS`). `three_slopes` has 96 seeds and 100 rounds, and the 13
+difficult problems have 48 seeds and 40 rounds:
+
+| Factors | `three_slopes`, of 96 | 13 problems, of 624 |
+|---|---|---|
+| None | 65 | 503 |
+| Half (selected) | 72 | 503 |
+| Full | 68 | 507 |
+
+These differences are not larger than the noise.
+
+A scored candidate keeps its residuals and the statistics of its outputs
+(`Analysis`). The step comes from the residuals with no new evaluation, and
+`Split`, `Affine` and `Prune` share the statistics. This does not make the
+search measurably faster, because the analysis is only about 5% of the time.
 
 The weights do not favour `Fit`, because the fit is not one step of
 gradient descent per round: every new candidate gets a full

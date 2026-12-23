@@ -382,8 +382,8 @@ pub(crate) fn finish(
         return None;
     };
     let simplified = drop_unused_trunk(&simplified);
-    match evaluation.loss(&simplified) {
-        Ok(loss) => Some(Scored::new(simplified, loss, objective)),
+    match evaluation.evaluate(&simplified) {
+        Ok(evaluated) => Some(Scored::new(simplified, evaluated, objective)),
         Err(_) => {
             events.invalid += 1;
             None

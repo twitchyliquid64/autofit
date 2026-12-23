@@ -27,7 +27,7 @@ use rand::seq::SliceRandom;
 
 use super::similar::sampled_rows;
 use super::{Context, Offspring, Site};
-use crate::candidate::Candidate;
+use crate::candidate::Scored;
 use crate::evaluate::values;
 use crate::joint_fit::solve_cholesky;
 use crate::mutate::constant;
@@ -486,8 +486,14 @@ fn without_a_term(node: &Node, rng: &mut SearchRng) -> Node {
 }
 
 /// Returns the expressions that can replace `node`, for the targets of the
-/// batch.
-fn expressions(node: &Node, part: Part, batch: &Batch, rng: &mut SearchRng) -> Vec<Node> {
+/// batch. `known` is the residuals of `node`, if they are known.
+fn expressions(
+    node: &Node,
+    known: Option<&[f64]>,
+    part: Part,
+    batch: &Batch,
+    rng: &mut SearchRng,
+) -> Vec<Node> {
     let Some(targets) = batch.targets() else {
         return Vec::new();
     };
@@ -495,8 +501,11 @@ fn expressions(node: &Node, part: Part, batch: &Batch, rng: &mut SearchRng) -> V
     let sample = |values: &[f64]| rows.iter().map(|row| values[*row]).collect::<Vec<f64>>();
     let targets = sample(targets);
     // Returns the targets minus the values of the expression.
-    let residuals = |node: &Node| -> Option<Vec<f64>> {
-        let values = sample(&all_values(node, batch)?);
+    let residuals = |kept: &Node| -> Option<Vec<f64>> {
+        if let Some(known) = known.filter(|_| kept == node) {
+            return Some(sample(known));
+        }
+        let values = sample(&all_values(kept, batch)?);
         Some(targets.iter().zip(values).map(|(y, v)| y - v).collect())
     };
     let mut columns: Vec<(&str, Vec<f64>)> = batch
@@ -548,15 +557,21 @@ fn expressions(node: &Node, part: Part, batch: &Batch, rng: &mut SearchRng) -> V
 /// total. The part, the columns, the terms and the use of the root are
 /// random. The post-processing discards a root with a negative operand.
 pub(super) fn propose(
-    candidate: &Candidate,
+    member: &Scored,
     site: Site,
     ctx: &Context<'_>,
     rng: &mut SearchRng,
 ) -> Vec<Offspring> {
+    let candidate = member.candidate();
     let Some(batch) = site.batch(candidate, ctx.evaluation) else {
         return Vec::new();
     };
-    expressions(site.node(candidate), Part::choose(rng), &batch, rng)
+    let known = match site {
+        Site::Output(index) => Some(member.analysis.residuals(index)),
+        // The batch of a trunk expression has different rows.
+        Site::Trunk(_) => None,
+    };
+    expressions(site.node(candidate), known, Part::choose(rng), &batch, rng)
         .into_iter()
         .take(ctx.options.proposals_per_strategy)
         .map(|node| Offspring::normal(site.replace(candidate, node)))

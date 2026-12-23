@@ -12,6 +12,7 @@
 
 pub use minicas;
 
+mod analysis;
 mod candidate;
 mod checkpoint;
 mod csv;
@@ -32,7 +33,7 @@ pub use candidate::{Candidate, Model, Scored};
 pub use checkpoint::{Checkpoint, CheckpointError, write_checkpoint};
 pub use csv::{CsvOptions, MissingOutput, read_csv};
 pub use error::{CsvError, ModelError, TableError};
-pub use evaluate::{Evaluation, Invalid, Loss, Prediction, predict};
+pub use evaluate::{Evaluated, Evaluation, Invalid, Loss, Prediction, predict};
 pub use finish::{Events, FitEffort};
 pub use identity::{CandidateKey, CandidateSignature};
 pub use objective::{NodeCountPenalty, Objective};
