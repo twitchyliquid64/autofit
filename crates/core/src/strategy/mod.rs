@@ -270,8 +270,8 @@ pub enum NodeGrowth {
     /// number of expressions increases quickly with the number of nodes.
     Slowing {
         /// The smallest limit in the first round. If the table has many
-        /// input columns, the limit starts higher: at the number of nodes
-        /// of a sum with one term for each column, plus 12.
+        /// input columns, the limit starts higher: at 1.5 times the number
+        /// of nodes of a sum with one term for each column.
         start: usize,
         /// The number of rounds before the first step.
         rounds: u64,
@@ -281,15 +281,11 @@ pub enum NodeGrowth {
 impl Default for NodeGrowth {
     fn default() -> Self {
         Self::Slowing {
-            start: 48,
+            start: 52,
             rounds: 5,
         }
     }
 }
-
-/// The number of nodes that the first limit has in addition to a sum with
-/// one term for each input column.
-const SPARE_NODES: usize = 12;
 
 impl NodeGrowth {
     /// Returns the limit after `round` complete rounds. It is never more
@@ -299,7 +295,7 @@ impl NodeGrowth {
         match self {
             Self::Constant => max_nodes,
             Self::Slowing { start, rounds } => {
-                let start = start.max(sum_nodes + SPARE_NODES);
+                let start = start.max(sum_nodes * 3 / 2);
                 // The round of each step: `rounds`, then `rounds + 1` later,
                 // then `rounds + 2` later.
                 let steps = (rounds..).scan(0, |total, length| {
@@ -673,8 +669,8 @@ mod tests {
             rounds: 5,
         };
         assert_eq!(growth.limit(0, 9, 60), 32);
-        assert_eq!(growth.limit(0, 41, 60), 53);
-        assert_eq!(growth.limit(0, 81, 60), 60);
+        assert_eq!(growth.limit(0, 41, 82), 61);
+        assert_eq!(growth.limit(0, 41, 50), 50);
     }
 
     /// Asserts that the ratio strategy finds the formula `f` of `x` and `z`

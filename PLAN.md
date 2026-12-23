@@ -399,10 +399,10 @@ probability in proportion to the gain, and return one candidate for each.
   `HoistDeep` and `Collapse`. With them the search recovered 80 of 128
   runs, and without them 83, which is not a clear difference.
 - *(Added later.)* `StrategyOptions.node_growth` can start with a small node
-  limit that increases. The default is `Slowing`: the limit starts at 48
+  limit that increases. The default is `Slowing`: the limit starts at 52
   and increases by 1 after 5 rounds, then after 6 more, then after 7 more.
-  It starts higher for a table with many columns: at the nodes of a sum
-  with one term for each column, plus 12. With a start of 32 for each
+  It starts higher for a table with many columns: at 1.5 times the
+  nodes of a sum with one term for each column. With a start of 32 for each
   table, the search recovered a sum of 10 columns with 2 of 8 seeds. The
   constant limit recovered it with 8 of 8.
   Each test of a growing limit recovered fewer runs than the constant
