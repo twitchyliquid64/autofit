@@ -11,10 +11,26 @@ use minicas::stats::{StructureKey, StructureSignature};
 use crate::candidate::{Candidate, trunk_name};
 use crate::finish::simplify;
 
+/// The largest number of nodes of an inlined output that the identity
+/// simplifies.
+///
+/// A trunk expression with several uses can make an inlined output with
+/// hundreds of nodes. The simplification expands its products, which can
+/// take minutes. The limit is larger than the usual limit of 60 nodes for
+/// one expression, so a candidate with no trunk rarely has the same
+/// structure as such an output.
+const MAX_SIMPLIFIED_NODES: usize = 100;
+
+/// Returns the number of nodes of the expression.
+fn node_count(node: &Node) -> usize {
+    1 + node.children().map(node_count).sum::<usize>()
+}
+
 /// Returns the outputs of the candidate with each use of a trunk
 /// expression replaced by the expression, then simplified. If the
-/// simplification fails, the output keeps the form before the
-/// simplification. A candidate with no trunk gives its outputs.
+/// simplification fails or the output has more than 100 nodes, the output
+/// keeps the form before the simplification. A candidate with no trunk
+/// gives its outputs.
 fn inlined_outputs(candidate: &Candidate) -> Vec<Node> {
     if candidate.trunk().is_empty() {
         return candidate.outputs().to_vec();
@@ -33,6 +49,9 @@ fn inlined_outputs(candidate: &Candidate) -> Vec<Node> {
                     *n = candidate.trunk()[i].clone();
                 }
             });
+            if node_count(&node) > MAX_SIMPLIFIED_NODES {
+                return node;
+            }
             let inlined = node.clone();
             // A failed simplification leaves a valid expression. The
             // identity then uses the expression before the simplification.
@@ -144,5 +163,28 @@ mod tests {
         // The first outputs are the same. The second outputs have the
         // similarity 0.25 (see `StructureSignature::similarity`).
         assert_eq!(a.similarity(&b), (1.0 + 0.25) / 2.0);
+    }
+
+    #[test]
+    fn a_large_inlined_output_has_an_identity_without_a_long_calculation() {
+        // The expansion of the inlined output has a very large number of
+        // terms, so the simplification of it takes many seconds.
+        let table = read_csv(
+            "a,b,c,y\n1,2,3,4\n2,3,5,1\n".as_bytes(),
+            &CsvOptions {
+                outputs: vec!["y".to_string()],
+                ..CsvOptions::default()
+            },
+        )
+        .unwrap();
+        let text = "t0 = 2/7 * (1121/3 * ((((3/7 * a + 5/3) * b + 2/9) * a + 7/5) * (b + (5/7 * a + 1/3))) - 6/5 * a)\n\
+            y = 1/3 * |((((2/9 * t0 + 1/7) * (3/5 * b + 2/3) + 4/9) * (t0 + 5/9)) * (c + 3/7 * t0 - 2/5 * a - 1/9) + 5/4) * (a + (t0 + 7/6)) - 9/8 * t0 + 2/7| - 1/6";
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let candidate = Candidate::parse(text, &table).unwrap();
+            sender.send(CandidateSignature::of(&candidate)).unwrap();
+        });
+        let result = receiver.recv_timeout(std::time::Duration::from_secs(2));
+        assert!(result.is_ok(), "the calculation takes too long");
     }
 }
