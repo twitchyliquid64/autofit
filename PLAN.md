@@ -357,12 +357,26 @@ probability in proportion to the gain, and return one candidate for each.
   exponent by ±1; wrap a subtree in an embedding over a random category
   column (each entry is a copy of the subtree), if the table has one.
 - Never create `PlusOrMinus`, and never edit the selector of an `Embed`.
-- *(Changed in milestone 3.)* A new constant is never 0 or 1, and a new
-  coefficient is never `1/n`. `simplify` removes `1 * e + 0`, so a wrap with
-  `c1 = 1, c0 = 0` does nothing, and `simplify` writes `1/n * e` as `e / n`,
-  where the fit of the divisor can diverge (seen with `x / 2 + 1/4` fitted
-  to `3x + 2`). The affine wrap uses a scale from `{3/4, 5/4, 3/2, 2}` and a
-  random offset; the seeds use `3/4 * x + 1/4`. The fold removes an
+- *(Changed in milestone 3.)* A new constant is never 0 or 1. `simplify`
+  removes `1 * e + 0`, so a wrap with `c1 = 1, c0 = 0` does nothing. This
+  is in the like-terms step of minicas, so `SimplifyOptions::without` with
+  the rules `elim-mul-by-1` and `elim-add-with-0` does not stop it. The
+  affine wrap uses a scale from `{3/4, 5/4, 3/2, 2}` and a random
+  offset; the seeds use `3/4 * x + 1/4`.
+- *(Changed with minicas 0.5.2.)* autofit simplifies with
+  `Coefficients::Whole` (`finish::simplify`), so `1/2 * e` stays a factor.
+  The default form writes it as `e / 2`, and the fit of the divisor can
+  diverge (seen with `x / 2 + 1/4` fitted to `3x + 2`).
+- *(Changed with minicas 0.5.2.)* The fold and the simplification can
+  multiply constants into a rational with thousands of bits in the
+  numerator and the denominator. The hash of such a constant recursed
+  until the stack overflowed (seen in a search of `3 sqrt(x + 2)`).
+  `finish::round_large_constants` replaces each constant whose numerator
+  and denominator both have more than 64 bits with the nearest float,
+  after the fold and after each simplification.
+- On `(a + 1) / (b^2 + 1)` and `3 sqrt(x + 2)`, 200 rounds with 24 seeds
+  recover the formula in about 60% of the runs with either coefficient
+  form, so the `rational` recovery test tries three seeds. The fold removes an
   embedding with equal entries, so the embedding wrap uses `e + (i+1)/4` as
   the entry of variant `i`, and the embedding seed uses `i/4`. This also
   applies to the `c * t` (c = 0) of the trunk move **New** in milestone 6.

@@ -3,8 +3,9 @@
 
 use std::ops::AddAssign;
 
-use minicas::core::ast::{Node, NodeIndex, Order, fold};
-use minicas::rules::simplify;
+use minicas::core::TyValue;
+use minicas::core::ast::{Coefficients, Node, NodeIndex, Order, fold};
+use minicas::rules::{RuleSet, SimplifyError, SimplifyOptions, simplify_with};
 use minicas::stats::{
     Batch, BatchTrace, ExprStats, FitOptions, Loss, Parameters, fit_constants, fittable_constants,
     log_space_candidates,
@@ -13,6 +14,7 @@ use minicas::stats::{
 use crate::candidate::{Candidate, Scored, trunk_name};
 use crate::evaluate::Evaluation;
 use crate::joint_fit::{JointFitError, joint_fit};
+use crate::mutate::constant;
 use crate::objective::Objective;
 use crate::strategy::StrategyOptions;
 
@@ -62,6 +64,55 @@ impl AddAssign for Events {
     }
 }
 
+/// Simplifies the expression with the default rules. Each constant
+/// coefficient of a product stays one constant in front of the product:
+/// `1/2 * x` does not become `x / 2`. The fit then changes a factor and
+/// not a divisor, because the fit of a divisor can diverge.
+///
+/// # Errors
+///
+/// Returns the error of the simplification.
+pub(crate) fn simplify(node: &mut Node) -> Result<(), SimplifyError> {
+    simplify_with(
+        node,
+        SimplifyOptions::new(RuleSet::Default).coefficients(Coefficients::Whole),
+    )
+}
+
+/// The largest number of bits that both the numerator and the denominator
+/// of a constant can have before [`round_large_constants`] replaces the
+/// constant with a float. The exact value of a float has a numerator or a
+/// denominator with at most 53 bits, so the limit never changes a float.
+const MAX_CONSTANT_BITS: u64 = 64;
+
+/// Replaces each constant whose numerator and denominator both have more
+/// than 64 bits with the nearest float. Returns `None` if such a constant
+/// has no finite nearest float.
+///
+/// The fold and the simplification can multiply constants, and the
+/// numerator and the denominator of the product can have thousands of
+/// bits. The arithmetic on such a constant is slow, and the hash of the
+/// expression recurses once for each term of the continued fraction of the
+/// constant, so the stack can overflow. The float differs from the
+/// constant by at most one part in 2^52, and the fit can change it again.
+pub(crate) fn round_large_constants(node: &mut Node) -> Option<()> {
+    let mut finite = true;
+    node.walk_mut(Order::Pre, &mut |n| {
+        let rounded = n.as_const().and_then(|c| match c.value() {
+            TyValue::Rational(r) if r.numer().bits().min(r.denom().bits()) > MAX_CONSTANT_BITS => {
+                Some(c.value().to_f64().filter(|v| v.is_finite()))
+            }
+            _ => None,
+        });
+        match rounded {
+            Some(Some(value)) => *n = constant(value),
+            Some(None) => finite = false,
+            None => {}
+        }
+    });
+    finite.then_some(())
+}
+
 /// Returns the expression with each constant subexpression replaced by
 /// its value, then simplified, or `None` if either step fails.
 ///
@@ -71,7 +122,9 @@ impl AddAssign for Events {
 fn prepare(node: &Node) -> Option<Node> {
     let mut node = node.clone();
     fold(&mut node).ok()?;
+    round_large_constants(&mut node)?;
     simplify(&mut node).ok()?;
+    round_large_constants(&mut node)?;
     Some(node)
 }
 
@@ -236,7 +289,9 @@ pub(crate) fn finish(
     };
     let Some(simplified) = fitted.try_map(|node| {
         let mut node = node.clone();
-        simplify(&mut node).ok().map(|()| node)
+        simplify(&mut node).ok()?;
+        round_large_constants(&mut node)?;
+        Some(node)
     }) else {
         events.simplify_failed += 1;
         return None;
@@ -291,6 +346,41 @@ mod tests {
             scored.candidate(),
             scored.loss().total()
         );
+    }
+
+    #[test]
+    fn fits_a_unit_fraction_coefficient() {
+        // The simplification keeps `1/2` as a factor of `x`, so the fit
+        // changes a factor and not a divisor.
+        let (scored, _) = run("y = 1/2 * x + 1/4");
+        let scored = scored.unwrap();
+        assert!(
+            scored.loss().total() < 1e-20,
+            "{} {}",
+            scored.candidate(),
+            scored.loss().total()
+        );
+    }
+
+    #[test]
+    fn rounds_a_constant_with_a_long_numerator_and_denominator() {
+        // The fold makes a constant with 3^200 in the numerator and 2^400
+        // in the denominator.
+        let mut node: Node = "pow(3/4, 200) * x".parse().unwrap();
+        fold(&mut node).unwrap();
+        round_large_constants(&mut node).unwrap();
+        let expected = constant(0.75_f64.powi(200)) * Node::var("x");
+        assert_eq!(node, expected);
+    }
+
+    #[test]
+    fn keeps_a_float_constant() {
+        let text = "1e-300 * x + 123456789.125";
+        let mut node: Node = text.parse().unwrap();
+        fold(&mut node).unwrap();
+        let before = node.clone();
+        round_large_constants(&mut node).unwrap();
+        assert_eq!(node, before);
     }
 
     #[test]

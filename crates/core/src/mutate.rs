@@ -223,8 +223,6 @@ impl Edit {
             }
             // The constants are not 1 and 0, because the simplification
             // removes `1 * e + 0` before the fit can change the constants.
-            // The scale is not `1/n`, because the simplification writes
-            // `1/n * e` as `e / n`, and the fit of a divisor can diverge.
             Self::WrapAffine => edit_random_real(rng, node, |rng, target| {
                 let scale = constant(*[0.75, 1.25, 1.5, 2.0].choose(rng)?);
                 Some(Binary::add(Binary::mul(scale, target.clone()), random_constant(rng)).into())

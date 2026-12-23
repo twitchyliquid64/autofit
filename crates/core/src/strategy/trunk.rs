@@ -75,7 +75,7 @@ fn uses_trunk(node: &Node) -> bool {
 
 /// Returns the least squares fit `(offset, scale)` of
 /// `b ≈ offset + scale * a` over the rows where both have a value, or
-/// `None` if `a` has no variance.
+/// `None` if `a` has no variance or the fit is not finite.
 fn affine_fit(a: &[Option<f64>], b: &[Option<f64>]) -> Option<(f64, f64)> {
     let pairs: Vec<(f64, f64)> = a.iter().zip(b).filter_map(|(x, y)| x.zip(*y)).collect();
     let count = pairs.len() as f64;
@@ -88,10 +88,12 @@ fn affine_fit(a: &[Option<f64>], b: &[Option<f64>]) -> Option<(f64, f64)> {
             v + (x - mean_a) * (x - mean_a),
         )
     });
-    (variance > 0.0).then(|| {
-        let scale = covariance / variance;
-        (mean_b - scale * mean_a, scale)
-    })
+    (variance > 0.0)
+        .then(|| {
+            let scale = covariance / variance;
+            (mean_b - scale * mean_a, scale)
+        })
+        .filter(|(offset, scale)| offset.is_finite() && scale.is_finite())
 }
 
 /// Moves a subexpression with at least 3 nodes whose structure occurs two

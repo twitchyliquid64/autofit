@@ -117,9 +117,7 @@ impl Seed {
 
     /// Returns the expression of the seed. The constants are not 0 or 1,
     /// because the simplification removes `1 * x` and `x + 0` before the fit
-    /// can change them. A coefficient is not `1/n`, because the
-    /// simplification writes `1/n * x` as `x / n`, and the fit of a divisor
-    /// can diverge.
+    /// can change them.
     fn expression(&self, variables: &Variables) -> Node {
         let term = |name: &str| Node::from(Binary::mul(constant(0.75), Node::var(name)));
         match self {

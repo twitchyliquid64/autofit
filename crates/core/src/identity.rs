@@ -6,10 +6,10 @@
 //! the trunk does not change the identity.
 
 use minicas::core::ast::{Node, Order};
-use minicas::rules::simplify;
 use minicas::stats::{StructureKey, StructureSignature};
 
 use crate::candidate::{Candidate, trunk_name};
+use crate::finish::simplify;
 
 /// Returns the outputs of the candidate with each use of a trunk
 /// expression replaced by the expression, then simplified. If the
