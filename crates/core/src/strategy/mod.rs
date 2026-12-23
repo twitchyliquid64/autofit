@@ -272,6 +272,11 @@ pub struct StrategyOptions {
     pub max_nodes: usize,
     /// The largest number of trunk expressions of a candidate.
     pub max_trunk: usize,
+    /// The probability that the post-processing of a new candidate
+    /// simplifies it before the fit, and the probability that it
+    /// simplifies it after the fit. The two choices are independent. The
+    /// initial candidates always get both simplifications.
+    pub simplify_probability: f64,
 }
 
 impl Default for StrategyOptions {
@@ -282,6 +287,7 @@ impl Default for StrategyOptions {
             proposals_per_strategy: 3,
             max_nodes: 60,
             max_trunk: 4,
+            simplify_probability: 0.25,
         }
     }
 }
@@ -365,7 +371,7 @@ pub(crate) fn choose(weights: &Weights, rng: &mut SearchRng) -> StrategyKind {
 mod tests {
     use super::*;
     use crate::csv::{CsvOptions, read_csv};
-    use crate::finish::{Events, finish};
+    use crate::finish::{Events, Simplifications, finish};
     use crate::objective::NodeCountPenalty;
     use crate::table::Table;
     use rand::SeedableRng;
@@ -455,6 +461,7 @@ mod tests {
                 finish(
                     &o.candidate,
                     o.effort,
+                    Simplifications::ALL,
                     &evaluation,
                     &objective,
                     &options,

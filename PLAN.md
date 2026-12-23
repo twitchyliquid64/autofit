@@ -337,6 +337,7 @@ probability in proportion to the gain, and return one candidate for each.
 | `Affine` | `affine_corrections` with `min_gain = 1e-6`. |
 | `Split` | `residual_splits`. For a split at node `v`, value `a`: replace the output `e` with `{e + c1 if v < a; otherwise e + c2}`, with `c1 = below` and `c2 = above` (the mean residuals). |
 | `Dependence` | `dependences` with the default options; keep results with a positive `advantage()`. Trunk columns are in the batch, so trunk variables are proposed too. |
+| `Ratio` | Let `z` be the target or its square. The equation `z = p / (1 + q)` is linear in the constants of the sums `p` and `q` when written as `z = p - z * q`. A greedy selection picks 2 to 4 terms from 1, `x`, `x^2`, `1/x`, `x*z` and `x/z`. The result is `p / (1 + q)` or its square root. |
 | `Snap` | `snap_constants` with the defaults and `max_increase = 1e-9`. |
 | `Mutation` | One random edit from `mutate.rs`. |
 | `Crossover` | Replace a random subtree with a random subtree of the same output of another member, chosen at random from the snapshot. |
@@ -397,6 +398,12 @@ Every candidate that a strategy returns goes through `finish`:
    `log_space_candidates`). If the fit returns an error, keep the unfitted
    expression.
 4. `simplify` again (a fitted zero or one can remove a term).
+   *(Changed later: each of the two simplifications runs with the
+   probability `simplify_probability`, default 0.25. The initial candidates
+   always get both. The two steps took more than half of the time of a
+   search. Over 8 problems and 32 seeds, "always" recovered 170 of 256 runs
+   in 1613 s of CPU time with 30 rounds. A probability of 0.25 recovered 164
+   in 1087 s with 30 rounds, and 181 in 1590 s with 45 rounds.)*
 5. Evaluate. Discard if invalid.
 6. Score, compute the signature, return a `Scored`.
 
@@ -404,7 +411,7 @@ Every candidate that a strategy returns goes through `finish`:
 
 `StrategyOptions.weights` is a map from `StrategyKind` to an `f64` weight.
 The defaults are in one table in `strategy/mod.rs`: 1.0 for each kind except
-`Mutation` 3.0, `Dependence` 2.0 and the five trunk kinds 0.2 each. A member gets one strategy per round,
+`Mutation` 3.0, `Dependence` 2.0, `Ratio` 0.5 and the five trunk kinds 0.2 each. A member gets one strategy per round,
 drawn with these weights from its own generator. A weight of 0 turns a
 strategy off. If the strategy returns nothing, fall back to `Mutation`.
 
@@ -711,17 +718,22 @@ one passes its tests.
    `two_outputs_with_a_shared_subexpression`. All 10 pass in about 8 s on
    18 cores. `cargo bench -p autofit-core --bench round` measures about
    0.1 s per round with all cores.)*
-   *(Extended later: 50 problems in `tests/problems/mod.rs`, each with its
-   true model or a target for an approximation. 46 have a recovery test.
+   *(Extended later: 55 problems in `tests/problems/mod.rs`, each with its
+   true model or a target for an approximation. 51 have a recovery test.
    The example `recovery_report` gives the recovery rate of each problem.
    Its `gap` column compares the score of the best model with the score of
    the true model. A new problem needs a gap that is not clearly negative.
    With a negative gap the objective prefers a different model, so the
    problem does not test the search.)*
-   *(Not recovered with a useful rate, and the gap is positive:
-   `hypotenuse`, `pendulum`, `lorentz_factor` and
-   `three_outputs_with_a_shared_condition`. `rational` is recovered with
-   about a quarter of the seeds. Three of the first four have a root.)*
+   *(The `Ratio` strategy increased the recovery from 337 to 378 of 416
+   runs: 52 problems, 8 seeds, 40 rounds. `rational`, `hypotenuse`,
+   `pendulum`, `lorentz_factor`, `sum_of_velocities` and
+   `product_with_a_ratio` went from 6 to 48 of 48. Not recovered with a
+   useful rate: `root_plus_variable`, `quadratic_formula`,
+   `sum_of_two_ratios` and `three_outputs_with_a_shared_condition`.)*
+   *(Open: the weight of `Ratio`. The default is 0.5. A weight of 0.1 also
+   recovered `rational` with 24 of 24 seeds and `hypotenuse` with 23 of 24.
+   The comparison of the weights 0, 0.1, 0.25 and 0.5 is not complete.)*
 
 ## 11. Rules for whoever implements this
 

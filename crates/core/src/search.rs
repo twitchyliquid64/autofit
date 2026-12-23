@@ -11,7 +11,7 @@ use rayon::{ThreadPool, ThreadPoolBuildError, ThreadPoolBuilder};
 use crate::candidate::{Candidate, Scored};
 use crate::checkpoint::Checkpoint;
 use crate::evaluate::{Evaluation, Loss};
-use crate::finish::{Events, FitEffort, finish};
+use crate::finish::{Events, FitEffort, Simplifications, finish};
 use crate::mutate::{Variables, constant, mutate};
 use crate::objective::Objective;
 use crate::population::{Inserted, Population, PopulationOptions};
@@ -51,6 +51,9 @@ pub enum SearchError {
         "the strategy weights must be finite and not negative, and at least one must be positive"
     )]
     InvalidWeights,
+    /// The probability of the simplification is not from 0 to 1.
+    #[error("the probability of the simplification must be from 0 to 1")]
+    InvalidSimplifyProbability,
     /// No initial candidate is valid for the table.
     #[error("no initial candidate is valid for the table")]
     EmptyPopulation,
@@ -223,6 +226,9 @@ impl Search {
         if !options.strategy.weights.is_valid() {
             return Err(SearchError::InvalidWeights);
         }
+        if !(0.0..=1.0).contains(&options.strategy.simplify_probability) {
+            return Err(SearchError::InvalidSimplifyProbability);
+        }
         let pool = ThreadPoolBuilder::new()
             .num_threads(options.threads)
             .build()
@@ -254,6 +260,7 @@ impl Search {
         finish(
             candidate,
             FitEffort::Normal,
+            Simplifications::ALL,
             &self.evaluation,
             self.objective.as_ref(),
             &self.options.strategy,
@@ -515,6 +522,7 @@ fn run_job(member: &Scored, ctx: &Context<'_>, rng: &mut SearchRng) -> Job {
             finish(
                 &o.candidate,
                 o.effort,
+                Simplifications::choose(ctx.options.simplify_probability, rng),
                 ctx.evaluation,
                 ctx.objective,
                 ctx.options,

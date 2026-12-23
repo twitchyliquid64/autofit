@@ -10,12 +10,14 @@ use minicas::stats::{
     Batch, BatchTrace, ExprStats, FitOptions, Loss, Parameters, fit_constants, fittable_constants,
     log_space_candidates,
 };
+use rand::RngExt;
 
 use crate::candidate::{Candidate, Scored, trunk_name};
 use crate::evaluate::Evaluation;
 use crate::joint_fit::{JointFitError, joint_fit};
 use crate::mutate::constant;
 use crate::objective::Objective;
+use crate::rng::SearchRng;
 use crate::strategy::{StrategyOptions, tune_all};
 
 /// The number of iterations of the fit of the constants.
@@ -34,6 +36,62 @@ impl FitEffort {
         match self {
             Self::Normal => 50,
             Self::Long => 200,
+        }
+    }
+}
+
+/// Whether a step of the post-processing simplifies the expressions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Simplification {
+    /// Simplify each expression.
+    Run,
+    /// Keep the expressions as they are.
+    Skip,
+}
+
+impl Simplification {
+    /// Applies the simplification to the expression.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the simplification.
+    fn apply(self, node: &mut Node) -> Result<(), SimplifyError> {
+        match self {
+            Self::Run => simplify(node),
+            Self::Skip => Ok(()),
+        }
+    }
+}
+
+/// The simplifications of the post-processing of one candidate. They take
+/// more than half of the time of a search if each candidate gets both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Simplifications {
+    /// The simplification before the fit.
+    before_fit: Simplification,
+    /// The simplification after the fit.
+    after_fit: Simplification,
+}
+
+impl Simplifications {
+    /// Both simplifications.
+    pub(crate) const ALL: Self = Self {
+        before_fit: Simplification::Run,
+        after_fit: Simplification::Run,
+    };
+
+    /// Returns simplifications that each run with the probability.
+    pub(crate) fn choose(probability: f64, rng: &mut SearchRng) -> Self {
+        let mut step = || {
+            if rng.random_bool(probability) {
+                Simplification::Run
+            } else {
+                Simplification::Skip
+            }
+        };
+        Self {
+            before_fit: step(),
+            after_fit: step(),
         }
     }
 }
@@ -112,16 +170,17 @@ pub(crate) fn round_large_constants(node: &mut Node) -> Option<()> {
 }
 
 /// Returns the expression with each constant subexpression replaced by
-/// its value, then simplified, or `None` if either step fails.
+/// its value, then simplified if `simplification` is `Run`. Returns `None`
+/// if either step fails.
 ///
 /// The fold comes first. The text `1/4` parses as the quotient of two
 /// constants, and the fold makes it one constant. The simplification
 /// keeps a constant as one node.
-fn prepare(node: &Node) -> Option<Node> {
+fn prepare(node: &Node, simplification: Simplification) -> Option<Node> {
     let mut node = node.clone();
     fold(&mut node).ok()?;
     round_large_constants(&mut node)?;
-    simplify(&mut node).ok()?;
+    simplification.apply(&mut node).ok()?;
     round_large_constants(&mut node)?;
     Some(node)
 }
@@ -271,26 +330,29 @@ fn tune(
 /// candidate is discarded. Each discard and each failed fit is counted in
 /// `events`.
 ///
-/// 1. Fold and simplify each expression. Discard on failure.
+/// 1. Fold each expression, and simplify it if `simplifications` has the
+///    step before the fit. Discard on failure.
 /// 2. Remove the trunk expressions that no output uses.
 /// 3. Discard if an expression has more than `max_nodes` nodes, or if
 ///    there are more than `max_trunk` trunk expressions.
 /// 4. Fit the constants: each output alone, or all together if there is
 ///    a trunk.
 /// 5. Tune the constants of the comparisons, and fit again if one changes.
-/// 6. Simplify each expression again, and remove the trunk expressions
-///    that no output uses. Discard on failure.
+/// 6. Simplify each expression again if `simplifications` has the step
+///    after the fit, and remove the trunk expressions that no output uses.
+///    Discard on failure.
 /// 7. Evaluate. Discard if the candidate is not valid.
 /// 8. Score the candidate.
 pub(crate) fn finish(
     candidate: &Candidate,
     effort: FitEffort,
+    simplifications: Simplifications,
     evaluation: &Evaluation,
     objective: &dyn Objective,
     options: &StrategyOptions,
     events: &mut Events,
 ) -> Option<Scored> {
-    let Some(prepared) = candidate.try_map(prepare) else {
+    let Some(prepared) = candidate.try_map(|node| prepare(node, simplifications.before_fit)) else {
         events.simplify_failed += 1;
         return None;
     };
@@ -312,7 +374,7 @@ pub(crate) fn finish(
     let fitted = tune(fitted, effort, evaluation, events);
     let Some(simplified) = fitted.try_map(|node| {
         let mut node = node.clone();
-        simplify(&mut node).ok()?;
+        simplifications.after_fit.apply(&mut node).ok()?;
         round_large_constants(&mut node)?;
         Some(node)
     }) else {
@@ -332,6 +394,8 @@ pub(crate) fn finish(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rand::SeedableRng;
+
     use crate::csv::{CsvOptions, read_csv};
     use crate::objective::NodeCountPenalty;
     use crate::table::Table;
@@ -351,12 +415,26 @@ mod tests {
         let result = finish(
             &candidate,
             FitEffort::Normal,
+            Simplifications::ALL,
             &Evaluation::new(&table),
             &NodeCountPenalty::default(),
             &StrategyOptions::default(),
             &mut events,
         );
         (result, events)
+    }
+
+    #[test]
+    fn a_probability_of_zero_or_one_decides_the_simplifications() {
+        let mut rng = SearchRng::seed_from_u64(7);
+        let none = Simplifications {
+            before_fit: Simplification::Skip,
+            after_fit: Simplification::Skip,
+        };
+        (0..20).for_each(|_| {
+            assert_eq!(Simplifications::choose(0.0, &mut rng), none);
+            assert_eq!(Simplifications::choose(1.0, &mut rng), Simplifications::ALL);
+        });
     }
 
     #[test]
@@ -394,6 +472,7 @@ mod tests {
             let scored = finish(
                 &Candidate::parse(text, &table).unwrap(),
                 FitEffort::Normal,
+                Simplifications::ALL,
                 &Evaluation::new(&table),
                 &NodeCountPenalty::default(),
                 &StrategyOptions::default(),
