@@ -206,7 +206,7 @@ impl Weights {
 /// Returns a random index with a probability in proportion to its weight,
 /// or `None` if no weight is positive. If the sum of the weights is not
 /// positive, each index has the same probability.
-fn pick_index(rng: &mut SearchRng, weights: &[f64]) -> Option<usize> {
+pub(crate) fn pick_index(rng: &mut SearchRng, weights: &[f64]) -> Option<usize> {
     if weights.is_empty() {
         return None;
     }
@@ -258,6 +258,48 @@ pub enum WeightMode {
     Adaptive,
 }
 
+/// How the limit of the number of nodes of one expression changes during
+/// the search.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum NodeGrowth {
+    /// The limit is `max_nodes` in each round.
+    #[default]
+    Constant,
+    /// The limit starts at `start` and increases by 1 at each step, until
+    /// it is `max_nodes`. The first step comes after `rounds` rounds. Each
+    /// next step takes one round more than the step before, because the
+    /// number of expressions increases quickly with the number of nodes.
+    Slowing {
+        /// The limit in the first round.
+        start: usize,
+        /// The number of rounds before the first step.
+        rounds: u64,
+    },
+}
+
+impl NodeGrowth {
+    /// Returns the limit after `round` complete rounds. It is never more
+    /// than `max_nodes`.
+    pub(crate) fn limit(self, round: u64, max_nodes: usize) -> usize {
+        match self {
+            Self::Constant => max_nodes,
+            Self::Slowing { start, rounds } => {
+                // The round of each step: `rounds`, then `rounds + 1` later,
+                // then `rounds + 2` later.
+                let steps = (rounds..).scan(0, |total, length| {
+                    *total += length;
+                    Some(*total)
+                });
+                let steps = steps
+                    .take(max_nodes.saturating_sub(start))
+                    .take_while(|step| *step <= round)
+                    .count();
+                (start + steps).min(max_nodes)
+            }
+        }
+    }
+}
+
 /// The options of the strategies.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StrategyOptions {
@@ -270,6 +312,8 @@ pub struct StrategyOptions {
     pub proposals_per_strategy: usize,
     /// The largest number of nodes of one expression.
     pub max_nodes: usize,
+    /// How the limit of the number of nodes increases to `max_nodes`.
+    pub node_growth: NodeGrowth,
     /// The largest number of trunk expressions of a candidate.
     pub max_trunk: usize,
     /// The probability that the post-processing of a new candidate
@@ -286,6 +330,7 @@ impl Default for StrategyOptions {
             weight_mode: WeightMode::default(),
             proposals_per_strategy: 3,
             max_nodes: 60,
+            node_growth: NodeGrowth::default(),
             max_trunk: 4,
             simplify_probability: 0.25,
         }
@@ -562,6 +607,17 @@ mod tests {
             snapped.is_some_and(|r| r.loss().total() == 0.0),
             "{results:?}"
         );
+    }
+
+    #[test]
+    fn the_slowing_node_limit_takes_longer_for_each_step() {
+        let growth = NodeGrowth::Slowing {
+            start: 40,
+            rounds: 5,
+        };
+        let limits = [0, 4, 5, 10, 11, 17, 18, 10_000].map(|round| growth.limit(round, 60));
+        assert_eq!(limits, [40, 40, 41, 41, 42, 42, 43, 60]);
+        assert_eq!(growth.limit(100, 30), 30);
     }
 
     /// Asserts that the ratio strategy finds the formula `f` of `x` and `z`

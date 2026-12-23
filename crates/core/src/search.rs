@@ -329,13 +329,18 @@ impl Search {
     /// the members, so the result does not depend on the number of threads
     /// or on the order in which the jobs run.
     pub fn round(&mut self) -> RoundReport {
+        let growth = self.options.strategy.node_growth;
+        let strategy_options = StrategyOptions {
+            max_nodes: growth.limit(self.round, self.options.strategy.max_nodes),
+            ..self.options.strategy.clone()
+        };
         self.round += 1;
         let snapshot: Vec<Scored> = self.population.members().to_vec();
         let ctx = Context {
             evaluation: &self.evaluation,
             objective: self.objective.as_ref(),
             population: &snapshot,
-            options: &self.options.strategy,
+            options: &strategy_options,
             weights: &self.weights,
             variables: &self.variables,
         };

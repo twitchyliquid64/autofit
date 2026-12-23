@@ -350,7 +350,7 @@ probability in proportion to the gain, and return one candidate for each.
   `Mul`, `Div`, `Pow` with an integer exponent from `{2, 3, -1}`, `Root`
   with index 2, `Abs`, `Min`, `Max`. Depth at most 2 for an inserted
   subtree.
-- Edits, chosen with equal probability: replace a random subtree with a
+- Edits, chosen with the weights in `Edit::weight` *(changed later, see below)*: replace a random subtree with a
   random expression; replace a variable with another input variable; change
   the operator of a `Binary` to another arithmetic operator; wrap a subtree
   as `c1 * subtree + c0` (c1 = 1, c0 = 0); wrap a subtree in `Abs` or
@@ -384,6 +384,24 @@ probability in proportion to the gain, and return one candidate for each.
   the entry of variant `i`, and the embedding seed uses `i/4`. This also
   applies to the `c * t` (c = 0) of the trunk move **New** in milestone 6.
 - Reject a result with more than `max_nodes` nodes (default 60).
+
+- *(Changed later.)* More edits: add a polynomial in one variable, wrap a
+  subtree in a polynomial, add a product of two variables, multiply by a
+  linear function, add or multiply by an embedding of constants, and wrap
+  in `min` or `max`. Two edits only remove nodes: `HoistDeep` replaces an
+  operation with a subexpression at least two levels below it, and
+  `Collapse` replaces an operation with a leaf.
+  Each edit has a weight. Over 8 difficult problems and 40 seeds, the
+  weights and the new edits recovered 195 of 320 runs, and the first 9
+  edits with equal weights recovered 175. That test did not include
+  `HoistDeep` and `Collapse`. With them the search recovered 80 of 128
+  runs, and without them 83, which is not a clear difference.
+- *(Added later.)* `StrategyOptions.node_growth` can start with a small node
+  limit that increases. The default is a constant limit. A limit that
+  starts at 40 and increases by 1 every 4 rounds recovered 185 of 320 runs,
+  and the constant limit recovered 195. Open: the `Slowing` growth, where
+  each step takes one round more, has no measurement yet. It needs runs of
+  about 150 rounds.
 
 ### Common post-processing
 
@@ -718,8 +736,8 @@ one passes its tests.
    `two_outputs_with_a_shared_subexpression`. All 10 pass in about 8 s on
    18 cores. `cargo bench -p autofit-core --bench round` measures about
    0.1 s per round with all cores.)*
-   *(Extended later: 55 problems in `tests/problems/mod.rs`, each with its
-   true model or a target for an approximation. 51 have a recovery test.
+   *(Extended later: 61 problems in `tests/problems/mod.rs`, each with its
+   true model or a target for an approximation. 56 have a recovery test.
    The example `recovery_report` gives the recovery rate of each problem.
    Its `gap` column compares the score of the best model with the score of
    the true model. A new problem needs a gap that is not clearly negative.

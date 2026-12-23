@@ -220,6 +220,7 @@ pub fn all() -> Vec<Problem> {
         rationals_and_roots(),
         conditions(),
         categories(),
+        combinations(),
         several_outputs(),
         difficult_data(),
         approximations(),
@@ -503,6 +504,70 @@ fn categories() -> Vec<Problem> {
             },
         )
         .rows(150),
+    ]
+}
+
+/// Problems that combine polynomials, products and categories.
+fn combinations() -> Vec<Problem> {
+    let size = Category("size", &["Small", "Medium", "Large"]);
+    let site = Category("site", &["North", "East", "South", "West"]);
+    vec![
+        Problem::new(
+            "house_price",
+            &[Real("area", 0.5, 3.0), Real("age", 0.0, 5.0), size, site],
+            "y = size[Small: 1, Medium: 2, Large: 4] * area * (6 - age) + \
+             site[North: 3, East: -2, South: 5, West: 0]",
+            |v| {
+                let scale = [1.0, 2.0, 4.0][v[2] as usize];
+                vec![scale * v[0] * (6.0 - v[1]) + [3.0, -2.0, 5.0, 0.0][v[3] as usize]]
+            },
+        )
+        .rows(200),
+        Problem::new(
+            "curve_for_each_category",
+            &[Real("x", -2.0, 2.0), Real("z", -2.0, 2.0), size],
+            "y = size[Small: 1, Medium: -2, Large: 3] * (pow(x, 2) - x + 1) + z * x",
+            |v| {
+                let scale = [1.0, -2.0, 3.0][v[2] as usize];
+                vec![scale * (v[0] * v[0] - v[0] + 1.0) + v[1] * v[0]]
+            },
+        )
+        .rows(200),
+        Problem::new(
+            "two_category_factors",
+            &[Real("x", -2.0, 2.0), Real("z", -2.0, 2.0), size, site],
+            "y = size[Small: 1, Medium: 2, Large: 4] * \
+             site[North: 1, East: -1, South: 3, West: 2] * (x + 2z + 1)",
+            |v| {
+                let scale = [1.0, 2.0, 4.0][v[2] as usize] * [1.0, -1.0, 3.0, 2.0][v[3] as usize];
+                vec![scale * (v[0] + 2.0 * v[1] + 1.0)]
+            },
+        )
+        .rows(200),
+        Problem::new(
+            "full_quadratic",
+            &ABC,
+            "y = 2 * pow(a, 2) - 3 * a * b + pow(b, 2) + b * c - 2 * pow(c, 2) + a - 4c + 1",
+            |v| {
+                let (a, b, c) = (v[0], v[1], v[2]);
+                vec![2.0 * a * a - 3.0 * a * b + b * b + b * c - 2.0 * c * c + a - 4.0 * c + 1.0]
+            },
+        ),
+        Problem::new(
+            "product_of_polynomials",
+            &AB,
+            "y = (pow(a, 2) - a + 2) * (pow(b, 3) - 2b + 1)",
+            |v| {
+                let (a, b) = (v[0], v[1]);
+                vec![(a * a - a + 2.0) * (b.powi(3) - 2.0 * b + 1.0)]
+            },
+        ),
+        Problem::new(
+            "limited_polynomial",
+            &[Real("x", -2.0, 2.0), Real("z", -2.0, 2.0)],
+            "y = max(pow(x, 3) - 2x + z, 0) + pow(z, 2)",
+            |v| vec![(v[0].powi(3) - 2.0 * v[0] + v[1]).max(0.0) + v[1] * v[1]],
+        ),
     ]
 }
 

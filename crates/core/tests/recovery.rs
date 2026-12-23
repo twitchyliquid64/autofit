@@ -115,6 +115,11 @@ slow_recovery_tests! {
     different_formula_for_each_variant
     two_outputs_with_a_shared_subexpression
     cylinder
+    house_price
+    curve_for_each_category
+    two_category_factors
+    full_quadratic
+    product_of_polynomials
     three_slopes
     exponential
     sine
