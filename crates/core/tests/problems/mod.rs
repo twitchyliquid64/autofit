@@ -356,6 +356,36 @@ fn rationals_and_roots() -> Vec<Problem> {
             "y = 1 / root(1 - pow(v, 2), 2)",
             |v| vec![1.0 / (1.0 - v[0] * v[0]).sqrt()],
         ),
+        Problem::new(
+            "sum_of_velocities",
+            &[Real("u", -0.9, 0.9), Real("v", -0.9, 0.9)],
+            "y = (u + v) / (1 + u * v)",
+            |v| vec![(v[0] + v[1]) / (1.0 + v[0] * v[1])],
+        ),
+        Problem::new(
+            "root_plus_variable",
+            &ABC,
+            "y = 2a + root(pow(b, 2) + pow(c, 2), 2)",
+            |v| vec![2.0 * v[0] + v[1].hypot(v[2])],
+        ),
+        Problem::new(
+            "product_with_a_ratio",
+            &ABC,
+            "y = a * (b + 1) / (pow(c, 2) + 1)",
+            |v| vec![v[0] * (v[1] + 1.0) / (v[2] * v[2] + 1.0)],
+        ),
+        Problem::new(
+            "sum_of_two_ratios",
+            &[Real("a", 0.5, 4.0), Real("b", 0.5, 4.0)],
+            "y = 3 / (a + 1) + b / (b + 2)",
+            |v| vec![3.0 / (v[0] + 1.0) + v[1] / (v[1] + 2.0)],
+        ),
+        Problem::new(
+            "quadratic_formula",
+            &[Real("b", 3.0, 8.0), Real("c", 0.5, 2.0)],
+            "y = (root(pow(b, 2) - 4c, 2) - b) / 2",
+            |v| vec![((v[0] * v[0] - 4.0 * v[1]).sqrt() - v[0]) / 2.0],
+        ),
     ]
 }
 

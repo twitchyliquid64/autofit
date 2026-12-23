@@ -338,7 +338,7 @@ impl<'a> Problem<'a> {
 /// Returns the solution `x` of `a x = b` for a symmetric positive definite
 /// matrix `a`, by the Cholesky decomposition, or `None` if `a` is not
 /// positive definite.
-fn solve_cholesky(a: &[Vec<f64>], b: &[f64]) -> Option<Vec<f64>> {
+pub(crate) fn solve_cholesky(a: &[Vec<f64>], b: &[f64]) -> Option<Vec<f64>> {
     let n = b.len();
     // The lower triangular factor `l` with `a = l l^T`.
     let mut l = vec![vec![0.0; n]; n];

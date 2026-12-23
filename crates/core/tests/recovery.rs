@@ -78,6 +78,8 @@ recovery_tests! {
     piecewise
     absolute_value
     larger_of_two
+    sum_of_velocities
+    product_with_a_ratio
     category_scale
     category_scale_and_offset
     two_categories
@@ -99,6 +101,9 @@ slow_recovery_tests! {
     quintic
     rational
     square_root
+    hypotenuse
+    pendulum
+    lorentz_factor
     parallel_resistors
     ideal_gas
     gravity

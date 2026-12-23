@@ -7,6 +7,7 @@ mod dependence;
 mod fit;
 mod mutation;
 mod prune;
+mod ratio;
 mod redundancy;
 mod similar;
 mod site;
@@ -49,6 +50,9 @@ pub enum StrategyKind {
     Split,
     /// Make a subexpression depend on a column of the table.
     Dependence,
+    /// Replace an expression with a ratio of two short sums, or with the
+    /// square root of such a ratio.
+    Ratio,
     /// Replace constants with simple fractions.
     Snap,
     /// Make one random edit.
@@ -71,7 +75,7 @@ pub enum StrategyKind {
 
 impl StrategyKind {
     /// Every kind, in a fixed order.
-    pub const ALL: [StrategyKind; 15] = [
+    pub const ALL: [StrategyKind; 16] = [
         Self::Fit,
         Self::Thresholds,
         Self::Prune,
@@ -79,6 +83,7 @@ impl StrategyKind {
         Self::Affine,
         Self::Split,
         Self::Dependence,
+        Self::Ratio,
         Self::Snap,
         Self::Mutation,
         Self::Crossover,
@@ -99,6 +104,7 @@ impl StrategyKind {
             Self::Affine => "affine",
             Self::Split => "split",
             Self::Dependence => "dependence",
+            Self::Ratio => "ratio",
             Self::Snap => "snap",
             Self::Mutation => "mutation",
             Self::Crossover => "crossover",
@@ -116,6 +122,7 @@ impl StrategyKind {
         match self {
             Self::Mutation => 3.0,
             Self::Dependence => 2.0,
+            Self::Ratio => 0.5,
             Self::Fit
             | Self::Thresholds
             | Self::Prune
@@ -337,6 +344,7 @@ pub(crate) fn propose(
         StrategyKind::Affine => affine::propose(candidate, site(rng), ctx, rng),
         StrategyKind::Split => split::propose(candidate, site(rng), ctx, rng),
         StrategyKind::Dependence => dependence::propose(candidate, site(rng), ctx, rng),
+        StrategyKind::Ratio => ratio::propose(candidate, site(rng), ctx, rng),
         StrategyKind::Snap => snap::propose(candidate, site(rng), ctx),
         StrategyKind::Mutation => mutation::propose(candidate, output(rng), ctx, rng),
         StrategyKind::Crossover => crossover::propose(candidate, output(rng), ctx, rng),
@@ -547,6 +555,33 @@ mod tests {
             snapped.is_some_and(|r| r.loss().total() == 0.0),
             "{results:?}"
         );
+    }
+
+    /// Asserts that the ratio strategy finds the formula `f` of `x` and `z`
+    /// from a constant. The smallest values of `x` and `z` are `low`.
+    fn assert_ratio_finds(low: f64, f: impl Fn(f64, f64) -> f64) {
+        let rows = (0..60).map(|i| {
+            let (x, z) = (f64::from(i % 10) / 4.0 + low, f64::from(i / 10) / 2.0 + low);
+            vec![x, z, f(x, z)]
+        });
+        let table = table("x,z,y", rows);
+        let (_, results) = run(StrategyKind::Ratio, &table, "y = 1", &[], 0..20);
+        assert!(best_loss(&results) < 1e-9, "{}", best_loss(&results));
+    }
+
+    #[test]
+    fn ratio_finds_a_quotient_of_sums() {
+        assert_ratio_finds(-1.3, |x, z| (x + 1.0) / (z * z + 1.0));
+    }
+
+    #[test]
+    fn ratio_finds_a_root_of_a_sum() {
+        assert_ratio_finds(0.5, |x, z| x.hypot(z));
+    }
+
+    #[test]
+    fn ratio_finds_a_negative_root_of_a_quotient() {
+        assert_ratio_finds(0.5, |x, z| -3.0 * (x / z).sqrt());
     }
 
     #[test]

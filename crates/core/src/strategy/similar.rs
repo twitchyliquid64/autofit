@@ -104,7 +104,7 @@ impl Occurrence<'_> {
 }
 
 /// Returns at most 128 rows at equal distances.
-fn sampled_rows(count: usize) -> impl Iterator<Item = usize> + Clone {
+pub(super) fn sampled_rows(count: usize) -> impl Iterator<Item = usize> + Clone {
     (0..count).step_by(count.div_ceil(MAX_ROWS).max(1))
 }
 
