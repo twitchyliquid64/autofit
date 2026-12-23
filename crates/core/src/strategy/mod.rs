@@ -120,7 +120,7 @@ impl StrategyKind {
     /// the default weights.
     fn default_weight(self) -> f64 {
         match self {
-            Self::Mutation => 3.0,
+            Self::Mutation => 4.0,
             Self::Dependence => 2.0,
             Self::Ratio => 0.5,
             Self::Fit

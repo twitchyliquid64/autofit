@@ -271,10 +271,10 @@ impl Edit {
             Self::ReplaceSubtree => 3.0,
             // These edits make the expression smaller.
             Self::Hoist => 2.0,
-            Self::HoistDeep | Self::Collapse => 1.0,
-            Self::MultiplyEmbedding => 2.0,
-            Self::WrapLimit => 1.5,
-            Self::ReplaceVariable
+            Self::HoistDeep | Self::Collapse => 1.5,
+            Self::MultiplyEmbedding
+            | Self::WrapLimit
+            | Self::ReplaceVariable
             | Self::ChangeOperator
             | Self::WrapNonlinear
             | Self::CombineVariable

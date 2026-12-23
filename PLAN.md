@@ -437,7 +437,7 @@ Every candidate that a strategy returns goes through `finish`:
 
 `StrategyOptions.weights` is a map from `StrategyKind` to an `f64` weight.
 The defaults are in one table in `strategy/mod.rs`: 1.0 for each kind except
-`Mutation` 3.0, `Dependence` 2.0, `Ratio` 0.5 and the five trunk kinds 0.2 each. A member gets one strategy per round,
+`Mutation` 4.0, `Dependence` 2.0, `Ratio` 0.5 and the five trunk kinds 0.2 each. A member gets one strategy per round,
 drawn with these weights from its own generator. A weight of 0 turns a
 strategy off. If the strategy returns nothing, fall back to `Mutation`.
 
