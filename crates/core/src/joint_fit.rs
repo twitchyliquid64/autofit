@@ -261,9 +261,51 @@ impl<'a> Problem<'a> {
     }
 
     /// Returns the loss at the parameters, or `None` if the candidate has
-    /// no real value for a row.
+    /// no real value for a row. It is the same value as the loss of
+    /// [`Problem::linearise`], without the cost of the derivatives.
     fn loss(&self, parameters: &[f64]) -> Option<f64> {
-        self.linearise(parameters).map(|l| l.loss)
+        let inputs = self.evaluation.inputs();
+        let rows = inputs.sample_count();
+        let extra: Vec<(String, Vec<f64>)> = self
+            .trunk
+            .iter()
+            .enumerate()
+            .map(|(i, part)| {
+                let constants = part.constants_with(parameters);
+                let mut evaluator = part.program.evaluator::<f64>(inputs);
+                (0..rows)
+                    .map(|row| {
+                        evaluator
+                            .forward(row, &constants)?
+                            .root()
+                            .real()
+                            .filter(|v| v.is_finite())
+                    })
+                    .collect::<Option<Vec<_>>>()
+                    .map(|values| (trunk_name(i), values))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        self.outputs
+            .iter()
+            .enumerate()
+            .try_fold(0.0, |loss, (k, part)| {
+                let batch = self
+                    .evaluation
+                    .table()
+                    .batch_for(Some(k), &extra)
+                    .expect("the trunk values are finite and the trunk names are reserved");
+                let scale = 1.0 / (rows as f64 * self.evaluation.variances()[k]);
+                let constants = part.constants_with(parameters);
+                let mut evaluator = part.program.evaluator::<f64>(&batch);
+                (0..rows).try_fold(loss, |loss, row| {
+                    let residual = evaluator
+                        .forward(row, &constants)?
+                        .residual()
+                        .filter(|r| r.is_finite())?;
+                    Some(loss + scale * residual * residual)
+                })
+            })
+            .filter(|loss: &f64| loss.is_finite())
     }
 
     /// Returns the candidate with the parameters as its constants.
@@ -416,6 +458,24 @@ pub(crate) fn joint_fit(
 mod tests {
     use super::*;
     use crate::csv::{CsvOptions, read_csv};
+
+    #[test]
+    fn the_two_calculations_of_the_loss_agree() {
+        let options = CsvOptions {
+            outputs: vec!["a".to_string(), "b".to_string()],
+            ..CsvOptions::default()
+        };
+        let table = read_csv("x,a,b\n1,2,3\n2,5,1\n4,3,7\n".as_bytes(), &options).unwrap();
+        let evaluation = Evaluation::new(&table);
+        let candidate =
+            Candidate::parse("t0 = 2x - 3/7\na = t0 * t0\nb = t0 / 3 + x", &table).unwrap();
+        let problem = Problem::new(&candidate, &evaluation);
+        let parameters = problem.parameters();
+        assert_eq!(
+            problem.loss(&parameters),
+            problem.linearise(&parameters).map(|l| l.loss)
+        );
+    }
 
     #[test]
     fn recovers_shared_trunk_constants() {
