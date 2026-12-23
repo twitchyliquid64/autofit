@@ -1,7 +1,7 @@
 # autofit plan
 
 autofit reads a table of empirical data and searches for
-[minicas](https://docs.rs/minicas/0.5.1/minicas/) expressions that calculate
+[minicas](https://docs.rs/minicas/0.5.3/minicas/) expressions that calculate
 the output columns from the input columns. The search is a long-running,
 multi-threaded evolutionary search that keeps a population of candidates:
 the best by score (the elite set) and others that are structurally different
@@ -369,8 +369,9 @@ probability in proportion to the gain, and return one candidate for each.
   diverge (seen with `x / 2 + 1/4` fitted to `3x + 2`).
 - *(Changed with minicas 0.5.2.)* The fold and the simplification can
   multiply constants into a rational with thousands of bits in the
-  numerator and the denominator. The hash of such a constant recursed
-  until the stack overflowed (seen in a search of `3 sqrt(x + 2)`).
+  numerator and the denominator. In minicas 0.5.2 the hash of such a
+  constant overflowed the stack; minicas 0.5.3 fixes this. The rounding
+  stays, because it keeps the constants and the text of the model short.
   `finish::round_large_constants` replaces each constant whose numerator
   and denominator both have more than 64 bits with the nearest float,
   after the fold and after each simplification.
@@ -662,7 +663,7 @@ one passes its tests.
 - Keep `autofit-core` free of printing, file access (except through
   `io::Read`/`io::Write` arguments) and `clap`.
 - When this plan and the minicas API disagree, the API is right. Read the
-  docs at <https://docs.rs/minicas-stats/0.5.1/minicas_stats/> or the source
+  docs at <https://docs.rs/minicas-stats/0.5.3/minicas_stats/> or the source
   in `~/projects/minicas`, adjust, and note the change in this file.
 - Update this file when a decision changes. Mark a finished milestone with
   "(done)" in its heading line.

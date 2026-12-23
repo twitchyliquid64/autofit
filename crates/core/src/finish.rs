@@ -91,10 +91,8 @@ const MAX_CONSTANT_BITS: u64 = 64;
 ///
 /// The fold and the simplification can multiply constants, and the
 /// numerator and the denominator of the product can have thousands of
-/// bits. The arithmetic on such a constant is slow, and the hash of the
-/// expression recurses once for each term of the continued fraction of the
-/// constant, so the stack can overflow. The float differs from the
-/// constant by at most one part in 2^52, and the fit can change it again.
+/// bits. The limit keeps the constants and the text of the model short.
+/// The search evaluates with floats, so the extra bits have no use.
 pub(crate) fn round_large_constants(node: &mut Node) -> Option<()> {
     let mut finite = true;
     node.walk_mut(Order::Pre, &mut |n| {
