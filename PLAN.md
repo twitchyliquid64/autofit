@@ -669,6 +669,9 @@ values, not structures.
 - Each kind was turned off in turn (50 runs each on five problems). The
   search is clearly worse without `Split` or `Dependence`. No kind makes
   it clearly better when it is off, so the default weights stay.
+- Higher weights for `Split` and `Dependence` do not help. The best of four
+  settings (4 and 8) solves 63 of 168 runs on new seeds, and the default
+  weights solve 67 of 168.
 
 ## 10. Milestones
 
