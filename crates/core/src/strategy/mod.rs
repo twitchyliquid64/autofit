@@ -8,6 +8,7 @@ mod fit;
 mod mutation;
 mod prune;
 mod redundancy;
+mod similar;
 mod site;
 mod snap;
 mod split;
@@ -53,13 +54,23 @@ pub enum StrategyKind {
     Mutation,
     /// Take a subexpression from another member.
     Crossover,
-    /// Add, remove or change a trunk expression that the outputs share.
-    Trunk,
+    /// Move a structure that occurs more than once in the outputs into a
+    /// new trunk expression.
+    Hoist,
+    /// Replace subexpressions with similar values with one trunk
+    /// expression.
+    Share,
+    /// Replace each use of a trunk expression with the expression.
+    Inline,
+    /// Add a random trunk expression.
+    TrunkNew,
+    /// Make one random edit of a trunk expression.
+    TrunkMutation,
 }
 
 impl StrategyKind {
     /// Every kind, in a fixed order.
-    pub const ALL: [StrategyKind; 11] = [
+    pub const ALL: [StrategyKind; 15] = [
         Self::Fit,
         Self::Thresholds,
         Self::Prune,
@@ -70,7 +81,11 @@ impl StrategyKind {
         Self::Snap,
         Self::Mutation,
         Self::Crossover,
-        Self::Trunk,
+        Self::Hoist,
+        Self::Share,
+        Self::Inline,
+        Self::TrunkNew,
+        Self::TrunkMutation,
     ];
 
     /// Returns the name of the kind, as the command line writes it.
@@ -86,7 +101,11 @@ impl StrategyKind {
             Self::Snap => "snap",
             Self::Mutation => "mutation",
             Self::Crossover => "crossover",
-            Self::Trunk => "trunk",
+            Self::Hoist => "hoist",
+            Self::Share => "share",
+            Self::Inline => "inline",
+            Self::TrunkNew => "trunk-new",
+            Self::TrunkMutation => "trunk-mutation",
         }
     }
 
@@ -103,8 +122,8 @@ impl StrategyKind {
             | Self::Affine
             | Self::Split
             | Self::Snap
-            | Self::Crossover
-            | Self::Trunk => 1.0,
+            | Self::Crossover => 1.0,
+            Self::Hoist | Self::Share | Self::Inline | Self::TrunkNew | Self::TrunkMutation => 0.2,
         }
     }
 
@@ -296,9 +315,9 @@ impl Offspring {
 
 /// Returns the new candidates of the strategy for the member, or none if
 /// the strategy does not apply to the member. `Mutation` and `Crossover`
-/// change a random output. `Trunk` selects the expressions that it
-/// changes. Each other strategy changes a random output or trunk
-/// expression.
+/// change a random output. `Hoist`, `Share`, `Inline`, `TrunkNew` and
+/// `TrunkMutation` change the trunk. Each other strategy changes a random
+/// output or trunk expression.
 pub(crate) fn propose(
     kind: StrategyKind,
     member: &Scored,
@@ -308,6 +327,7 @@ pub(crate) fn propose(
     let candidate = member.candidate();
     let output = |rng: &mut SearchRng| rng.random_range(0..candidate.outputs().len());
     let site = |rng: &mut SearchRng| Site::choose(candidate, rng);
+    let one = |changed: Option<Candidate>| changed.map(Offspring::normal).into_iter().collect();
     match kind {
         StrategyKind::Fit => fit::propose(candidate, site(rng), rng),
         StrategyKind::Thresholds => thresholds::propose(candidate, site(rng), ctx),
@@ -319,7 +339,11 @@ pub(crate) fn propose(
         StrategyKind::Snap => snap::propose(candidate, site(rng), ctx),
         StrategyKind::Mutation => mutation::propose(candidate, output(rng), ctx, rng),
         StrategyKind::Crossover => crossover::propose(candidate, output(rng), ctx, rng),
-        StrategyKind::Trunk => trunk::propose(candidate, ctx, rng),
+        StrategyKind::Hoist => one(trunk::hoist(candidate, ctx, rng)),
+        StrategyKind::Share => one(similar::share(candidate, ctx, rng)),
+        StrategyKind::Inline => one(trunk::inline(candidate, rng)),
+        StrategyKind::TrunkNew => one(trunk::new(candidate, ctx, rng)),
+        StrategyKind::TrunkMutation => one(trunk::mutate_trunk(candidate, ctx, rng)),
     }
 }
 

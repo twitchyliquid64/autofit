@@ -1,14 +1,14 @@
-//! The `Trunk` strategy: moves that add, remove or change the trunk
-//! expressions that the outputs share.
+//! The `Hoist`, `Inline`, `TrunkNew` and `TrunkMutation` strategies: add,
+//! remove or change the trunk expressions that the outputs share.
 
 use std::collections::BTreeMap;
 
 use minicas::core::Path;
 use minicas::core::ast::{Binary, Node, NodeIndex, Order};
 use minicas::stats::StructureKey;
-use rand::seq::{IndexedRandom, SliceRandom};
+use rand::seq::IndexedRandom;
 
-use super::{Context, Offspring};
+use super::Context;
 use crate::candidate::{Candidate, trunk_name};
 use crate::evaluate::values;
 use crate::finish::drop_unused_trunk;
@@ -27,46 +27,6 @@ const NEW_COEFFICIENT: f64 = 1.0 / 1024.0;
 
 /// The number of random edits to try for a trunk expression.
 const ATTEMPTS: usize = 10;
-
-/// One move of the strategy.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Move {
-    /// Move a subexpression that occurs more than once into a new trunk
-    /// expression.
-    Hoist,
-    /// Replace each use of a trunk expression with the expression.
-    Inline,
-    /// Add a random trunk expression and a small multiple of it to an
-    /// output.
-    New,
-    /// Make a random edit to a trunk expression.
-    Mutate,
-}
-
-/// Every move. The strategy tries them in a random order and returns the
-/// first result.
-const MOVES: [Move; 4] = [Move::Hoist, Move::Inline, Move::New, Move::Mutate];
-
-/// Returns the result of a random move that applies to the candidate, or
-/// nothing if no move applies.
-pub(super) fn propose(
-    candidate: &Candidate,
-    ctx: &Context<'_>,
-    rng: &mut SearchRng,
-) -> Vec<Offspring> {
-    let mut moves = MOVES;
-    moves.shuffle(rng);
-    moves
-        .iter()
-        .find_map(|m| match m {
-            Move::Hoist => hoist(candidate, ctx, rng),
-            Move::Inline => inline(candidate, rng),
-            Move::New => new(candidate, ctx, rng),
-            Move::Mutate => mutate_trunk(candidate, ctx, rng),
-        })
-        .map(|changed| vec![Offspring::normal(changed)])
-        .unwrap_or_default()
-}
 
 /// Returns true if the expression uses a trunk expression.
 fn uses_trunk(node: &Node) -> bool {
@@ -103,7 +63,11 @@ fn affine_fit(a: &[Option<f64>], b: &[Option<f64>]) -> Option<(f64, f64)> {
 /// values of the trunk expression, so the outputs keep their values where
 /// the copies differ only by an offset and a scale. The joint fit then
 /// finds the constants that the outputs share.
-fn hoist(candidate: &Candidate, ctx: &Context<'_>, rng: &mut SearchRng) -> Option<Candidate> {
+pub(super) fn hoist(
+    candidate: &Candidate,
+    ctx: &Context<'_>,
+    rng: &mut SearchRng,
+) -> Option<Candidate> {
     if candidate.trunk().len() >= ctx.options.max_trunk {
         return None;
     }
@@ -171,7 +135,7 @@ fn hoist(candidate: &Candidate, ctx: &Context<'_>, rng: &mut SearchRng) -> Optio
 
 /// Replaces each use of a random trunk expression with the expression and
 /// removes the trunk expression.
-fn inline(candidate: &Candidate, rng: &mut SearchRng) -> Option<Candidate> {
+pub(super) fn inline(candidate: &Candidate, rng: &mut SearchRng) -> Option<Candidate> {
     let indices: Vec<usize> = (0..candidate.trunk().len()).collect();
     let chosen = *indices.choose(rng)?;
     let name = trunk_name(chosen);
@@ -199,7 +163,11 @@ fn inline(candidate: &Candidate, rng: &mut SearchRng) -> Option<Candidate> {
 
 /// Adds a random trunk expression with a variable, and adds a small
 /// multiple of it to a random output.
-fn new(candidate: &Candidate, ctx: &Context<'_>, rng: &mut SearchRng) -> Option<Candidate> {
+pub(super) fn new(
+    candidate: &Candidate,
+    ctx: &Context<'_>,
+    rng: &mut SearchRng,
+) -> Option<Candidate> {
     if candidate.trunk().len() >= ctx.options.max_trunk {
         return None;
     }
@@ -228,7 +196,7 @@ fn new(candidate: &Candidate, ctx: &Context<'_>, rng: &mut SearchRng) -> Option<
 
 /// Makes a random edit to a random trunk expression. The edit uses only
 /// the input columns.
-fn mutate_trunk(
+pub(super) fn mutate_trunk(
     candidate: &Candidate,
     ctx: &Context<'_>,
     rng: &mut SearchRng,

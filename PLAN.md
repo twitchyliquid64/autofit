@@ -120,6 +120,7 @@ crates/core/src/
     mod.rs        Strategy trait, StrategyKind, weighted selection
     fit.rs  thresholds.rs  prune.rs  redundancy.rs  affine.rs
     split.rs  dependence.rs  snap.rs  mutation.rs  crossover.rs  trunk.rs
+    site.rs  similar.rs
   search.rs       SearchOptions, Search, the round loop, threads
   checkpoint.rs   writes and reads the population
 crates/autofit/src/
@@ -339,7 +340,7 @@ probability in proportion to the gain, and return one candidate for each.
 | `Snap` | `snap_constants` with the defaults and `max_increase = 1e-9`. |
 | `Mutation` | One random edit from `mutate.rs`. |
 | `Crossover` | Replace a random subtree with a random subtree of the same output of another member, chosen at random from the snapshot. |
-| `Trunk` | Section 9. |
+| `Hoist`, `Share`, `Inline`, `TrunkNew`, `TrunkMutation` | Section 9. |
 
 ### Random edits (`mutate.rs`)
 
@@ -403,7 +404,7 @@ Every candidate that a strategy returns goes through `finish`:
 
 `StrategyOptions.weights` is a map from `StrategyKind` to an `f64` weight.
 The defaults are in one table in `strategy/mod.rs`: 1.0 for each kind except
-`Mutation` 3.0 and `Dependence` 2.0. A member gets one strategy per round,
+`Mutation` 3.0, `Dependence` 2.0 and the five trunk kinds 0.2 each. A member gets one strategy per round,
 drawn with these weights from its own generator. A weight of 0 turns a
 strategy off. If the strategy returns nothing, fall back to `Mutation`.
 
@@ -571,7 +572,8 @@ autofit completions <shell>
   empty, and the per-output fit otherwise.
   Test: `t0 = a * x + b`, `y1 = t0 * t0`, `y2 = 3 * t0`, data generated from
   known `a`, `b`; the fit recovers a loss below `1e-12`.
-- Trunk strategies (one `Trunk` kind that picks a move at random):
+- Trunk strategies (each move is a kind with its own weight; until the
+  split after milestone 7, one `Trunk` kind picked a move at random):
   - **Hoist**: find a subexpression with at least 3 nodes whose
     `StructureKey` occurs in two or more outputs (or twice in one). Move one
     copy to a new trunk entry and replace each occurrence with the trunk
@@ -618,8 +620,8 @@ autofit completions <shell>
 - `Fit`, `Thresholds`, `Prune`, `Redundancy`, `Affine`, `Split`,
   `Dependence` and `Snap` change a random `Site` (`strategy/site.rs`): an
   output or a trunk expression, with equal probability. `Mutation` and
-  `Crossover` still change an output, and the `Trunk` move **Mutate** makes
-  the random edits of a trunk expression.
+  `Crossover` still change an output, and `TrunkMutation` makes the random
+  edits of a trunk expression.
 - The table has no targets for a trunk expression, so the backward passes
   of the outputs give them. For one row, `G = sum_k g_k r_k / variance_k`
   and `H = sum_k g_k^2 / variance_k`, where `g_k` is the derivative of
@@ -632,6 +634,29 @@ autofit completions <shell>
 - The targets are exact for an output that is linear in the trunk value,
   and first-order for other outputs. `finish` calculates the true loss, so
   a wrong target costs time but does not give a wrong score.
+
+*(Added after milestone 7.)* `Share` (`strategy/similar.rs`) compares
+values, not structures.
+
+- It calculates the values of each output subexpression with at least 3
+  nodes over at most 128 rows. Two subexpressions are similar if the square
+  of their correlation is at least 0.9999, so one is an offset and a scale
+  of the other. The strategy replaces similar subexpressions that do not
+  overlap with `scale * t + offset`. `t` is an expression that the trunk
+  has, or one of the subexpressions. The choice has a probability in
+  proportion to the number of nodes that it saves.
+- **Hoist** stays, because it also finds copies with the same structure and
+  constants that are not yet equal.
+- Measured on three problems with shared parts. From correct models that
+  write the shared part in different forms, 12 rounds with `Share` give a
+  better score in 20 of 36 runs and a worse score in 5. In searches from
+  the seeds there is no detectable effect: 52 of 72 runs recover the
+  formula with it and 56 of 72 without it. Batches of 24 to 32 runs gave
+  opposite results, so a smaller batch cannot show a difference. The
+  thresholds 0.9, 0.99 and 0.9999 gave no clear difference.
+- Each kind was turned off in turn (50 runs each on five problems). The
+  search is clearly worse without `Split` or `Dependence`. No kind makes
+  it clearly better when it is off, so the default weights stay.
 
 ## 10. Milestones
 
