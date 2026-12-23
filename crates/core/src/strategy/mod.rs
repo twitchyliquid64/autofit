@@ -27,6 +27,7 @@ use crate::mutate::Variables;
 use crate::objective::Objective;
 use crate::rng::SearchRng;
 use site::Site;
+pub(crate) use thresholds::tune_all;
 
 /// The kind of a strategy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

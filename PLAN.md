@@ -550,6 +550,18 @@ autofit completions <shell>
   8.1 s. The next costs are the fit itself (about 35%) and the big-integer
   arithmetic of `fold` and `simplify` on fitted constants.
 
+*(Added after milestone 7.)*
+
+- After the fit, `finish` tunes the constants of the comparisons with
+  `tune_thresholds`, fits again, and keeps the result if the loss is lower.
+  The fit alone cannot change these constants. With 4 seconds per run on
+  two problems with a condition, 44 of 48 runs recover the formula with
+  this step and 36 of 48 without it.
+- A short fit that discards bad candidates early is not useful. In 45000
+  candidates of real searches, the fit is 37% of the time of `finish`. The
+  rest is mostly the simplification and the score. A fit of 5 iterations
+  with a cutoff that keeps 98% of the accepted candidates saves 3%.
+
 ## 9. The trunk (milestone 6)
 
 - `Candidate.trunk` becomes non-empty. Trunk expressions use only inputs

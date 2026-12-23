@@ -38,6 +38,13 @@ impl Site {
         }
     }
 
+    /// Returns each output, then each trunk expression.
+    pub(super) fn all(candidate: &Candidate) -> impl Iterator<Item = Self> + use<> {
+        (0..candidate.outputs().len())
+            .map(Self::Output)
+            .chain((0..candidate.trunk().len()).map(Self::Trunk))
+    }
+
     /// Returns the expression at the site.
     pub(super) fn node(self, candidate: &Candidate) -> &Node {
         match self {

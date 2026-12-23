@@ -16,7 +16,7 @@ use crate::evaluate::Evaluation;
 use crate::joint_fit::{JointFitError, joint_fit};
 use crate::mutate::constant;
 use crate::objective::Objective;
-use crate::strategy::StrategyOptions;
+use crate::strategy::{StrategyOptions, tune_all};
 
 /// The number of iterations of the fit of the constants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -244,6 +244,29 @@ fn fit(
     ))
 }
 
+/// Returns the candidate with the constants of its comparisons tuned and
+/// the other constants fitted again. Returns the candidate unchanged if
+/// that does not decrease the loss.
+///
+/// The derivative of the loss with respect to the constant of a comparison
+/// is zero, so the fit cannot change it.
+fn tune(
+    fitted: Candidate,
+    effort: FitEffort,
+    evaluation: &Evaluation,
+    events: &mut Events,
+) -> Candidate {
+    let total = |candidate: &Candidate| {
+        evaluation
+            .loss(candidate)
+            .map_or(f64::INFINITY, |loss| loss.total())
+    };
+    tune_all(&fitted, evaluation)
+        .and_then(|tuned| fit(&tuned, effort, evaluation, events))
+        .filter(|tuned| total(tuned) < total(&fitted))
+        .unwrap_or(fitted)
+}
+
 /// Returns the candidate after the post-processing, or `None` if the
 /// candidate is discarded. Each discard and each failed fit is counted in
 /// `events`.
@@ -254,10 +277,11 @@ fn fit(
 ///    there are more than `max_trunk` trunk expressions.
 /// 4. Fit the constants: each output alone, or all together if there is
 ///    a trunk.
-/// 5. Simplify each expression again, and remove the trunk expressions
+/// 5. Tune the constants of the comparisons, and fit again if one changes.
+/// 6. Simplify each expression again, and remove the trunk expressions
 ///    that no output uses. Discard on failure.
-/// 6. Evaluate. Discard if the candidate is not valid.
-/// 7. Score the candidate.
+/// 7. Evaluate. Discard if the candidate is not valid.
+/// 8. Score the candidate.
 pub(crate) fn finish(
     candidate: &Candidate,
     effort: FitEffort,
@@ -285,6 +309,7 @@ pub(crate) fn finish(
         events.invalid += 1;
         return None;
     };
+    let fitted = tune(fitted, effort, evaluation, events);
     let Some(simplified) = fitted.try_map(|node| {
         let mut node = node.clone();
         simplify(&mut node).ok()?;
@@ -344,6 +369,44 @@ mod tests {
             scored.candidate(),
             scored.loss().total()
         );
+    }
+
+    #[test]
+    fn tunes_a_threshold_and_fits_again() {
+        // The slope changes at 2. The fit alone cannot move the threshold.
+        let options = CsvOptions {
+            outputs: vec!["y".to_string()],
+            ..CsvOptions::default()
+        };
+        let rows: Vec<String> = (0..30)
+            .map(|i| {
+                let x = f64::from(i) / 5.0 - 1.0;
+                format!("{x},{}", if x < 2.0 { 3.0 * x } else { 20.0 - x })
+            })
+            .collect();
+        let table = read_csv(format!("x,y\n{}", rows.join("\n")).as_bytes(), &options).unwrap();
+        [
+            "y = {5/4 * x if x < 1; otherwise 5/4 * x + 3}",
+            "t0 = {5/4 * x if x < 1; otherwise 5/4 * x + 3}\ny = 3/2 * t0",
+        ]
+        .into_iter()
+        .for_each(|text| {
+            let scored = finish(
+                &Candidate::parse(text, &table).unwrap(),
+                FitEffort::Normal,
+                &Evaluation::new(&table),
+                &NodeCountPenalty::default(),
+                &StrategyOptions::default(),
+                &mut Events::default(),
+            )
+            .unwrap();
+            assert!(
+                scored.loss().total() < 1e-9,
+                "{} {}",
+                scored.candidate(),
+                scored.loss().total()
+            );
+        });
     }
 
     #[test]
