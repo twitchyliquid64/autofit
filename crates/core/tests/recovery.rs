@@ -106,6 +106,10 @@ slow_recovery_tests! {
     hypotenuse
     pendulum
     lorentz_factor
+    root_plus_variable
+    sum_of_two_ratios
+    line_plus_two_fractions
+    quadratic_formula
     parallel_resistors
     ideal_gas
     gravity

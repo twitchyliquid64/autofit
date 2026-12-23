@@ -382,8 +382,18 @@ fn rationals_and_roots() -> Vec<Problem> {
             |v| vec![3.0 / (v[0] + 1.0) + v[1] / (v[1] + 2.0)],
         ),
         Problem::new(
+            "line_plus_two_fractions",
+            &[
+                Real("a", -2.0, 2.0),
+                Real("b", 0.0, 4.0),
+                Real("c", 0.0, 4.0),
+            ],
+            "y = 2a + 5 / (b + 1) - 6 / (c + 2)",
+            |v| vec![2.0 * v[0] + 5.0 / (v[1] + 1.0) - 6.0 / (v[2] + 2.0)],
+        ),
+        Problem::new(
             "quadratic_formula",
-            &[Real("b", 3.0, 8.0), Real("c", 0.5, 2.0)],
+            &[Real("b", 3.0, 5.0), Real("c", 0.2, 2.2)],
             "y = (root(pow(b, 2) - 4c, 2) - b) / 2",
             |v| vec![((v[0] * v[0] - 4.0 * v[1]).sqrt() - v[0]) / 2.0],
         ),

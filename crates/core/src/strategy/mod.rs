@@ -50,8 +50,9 @@ pub enum StrategyKind {
     Split,
     /// Make a subexpression depend on a column of the table.
     Dependence,
-    /// Replace an expression with a ratio of two short sums, or with the
-    /// square root of such a ratio.
+    /// Replace an expression with a ratio of two short sums, with the
+    /// square root of such a ratio, or with a sum plus such a root. Or add
+    /// a ratio or a root to the expression.
     Ratio,
     /// Replace constants with simple fractions.
     Snap,
@@ -122,13 +123,13 @@ impl StrategyKind {
         match self {
             Self::Mutation => 4.0,
             Self::Dependence => 2.0,
-            Self::Ratio => 0.5,
             Self::Fit
             | Self::Thresholds
             | Self::Prune
             | Self::Redundancy
             | Self::Affine
             | Self::Split
+            | Self::Ratio
             | Self::Snap
             | Self::Crossover => 1.0,
             Self::Hoist | Self::Share | Self::Inline | Self::TrunkNew | Self::TrunkMutation => 0.2,
@@ -693,6 +694,40 @@ mod tests {
     #[test]
     fn ratio_finds_a_root_of_a_sum() {
         assert_ratio_finds(0.5, |x, z| x.hypot(z));
+    }
+
+    #[test]
+    fn ratio_finds_a_sum_of_two_ratios() {
+        // `run` uses one seed for each round. Few seeds select both terms.
+        let rows = (0..100).map(|i| {
+            let (x, z) = (f64::from(i % 10) / 3.0 + 0.5, f64::from(i / 10) / 3.0 + 0.5);
+            vec![x, z, 3.0 / (x + 1.0) + z / (z + 2.0)]
+        });
+        let table = table("x,z,y", rows);
+        let (_, results) = run(StrategyKind::Ratio, &table, "y = 1", &[], 0..200);
+        assert!(best_loss(&results) < 1e-9, "{}", best_loss(&results));
+    }
+
+    #[test]
+    fn ratio_finds_a_variable_plus_a_root() {
+        assert_ratio_finds(0.5, |x, z| 2.0 * x + (z * z + 3.0).sqrt());
+    }
+
+    #[test]
+    fn ratio_finds_a_root_of_a_quadratic_equation() {
+        assert_ratio_finds(3.0, |x, z| ((x * x - z).sqrt() - x) / 2.0);
+    }
+
+    #[test]
+    fn ratio_adds_a_ratio_to_the_expression() {
+        let rows = (0..60).map(|i| {
+            let (x, z) = (f64::from(i % 10) / 4.0 + 0.5, f64::from(i / 10) / 2.0 + 0.5);
+            vec![x, z, x * x * x * z + z / (x + 2.0)]
+        });
+        let table = table("x,z,y", rows);
+        let start = "y = pow(x, 3) * z";
+        let (_, results) = run(StrategyKind::Ratio, &table, start, &[], 0..20);
+        assert!(best_loss(&results) < 1e-9, "{}", best_loss(&results));
     }
 
     #[test]

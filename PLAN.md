@@ -337,7 +337,7 @@ probability in proportion to the gain, and return one candidate for each.
 | `Affine` | `affine_corrections` with `min_gain = 1e-6`. |
 | `Split` | `residual_splits`. For a split at node `v`, value `a`: replace the output `e` with `{e + c1 if v < a; otherwise e + c2}`, with `c1 = below` and `c2 = above` (the mean residuals). |
 | `Dependence` | `dependences` with the default options; keep results with a positive `advantage()`. Trunk columns are in the batch, so trunk variables are proposed too. |
-| `Ratio` | Let `z` be the target or its square. The equation `z = p / (1 + q)` is linear in the constants of the sums `p` and `q` when written as `z = p - z * q`. A greedy selection picks 2 to 4 terms from 1, `x`, `x^2`, `1/x`, `x*z` and `x/z`. The result is `p / (1 + q)` or its square root. |
+| `Ratio` | One of four forms, at random. (1) `p / (1 + q)` or its square root replaces the expression. With `z` as the target or its square, `z = p - z * q` is linear in the constants of the sums `p` and `q`. (2) Such a ratio is added to the expression or replaces one term of it, from a fit to the residuals. (3) `l + root(r, 2)`: a regression of `y^2` on terms `t` and `y * t` finds `l`, then a fit of `(y - l)^2` finds `r`. (4) Partial fractions: a regression on 1, `x` and `1 / (x + m)` for a list of values of `m`. A greedy selection picks 2 to 4 terms for each regression. |
 | `Snap` | `snap_constants` with the defaults and `max_increase = 1e-9`. |
 | `Mutation` | One random edit from `mutate.rs`. |
 | `Crossover` | Replace a random subtree with a random subtree of the same output of another member, chosen at random from the snapshot. |
@@ -449,7 +449,7 @@ Every candidate that a strategy returns goes through `finish`:
 
 `StrategyOptions.weights` is a map from `StrategyKind` to an `f64` weight.
 The defaults are in one table in `strategy/mod.rs`: 1.0 for each kind except
-`Mutation` 4.0, `Dependence` 2.0, `Ratio` 0.5 and the five trunk kinds 0.2 each. A member gets one strategy per round,
+`Mutation` 4.0, `Dependence` 2.0 and the five trunk kinds 0.2 each. A member gets one strategy per round,
 drawn with these weights from its own generator. A weight of 0 turns a
 strategy off. If the strategy returns nothing, fall back to `Mutation`.
 
@@ -756,8 +756,8 @@ one passes its tests.
    `two_outputs_with_a_shared_subexpression`. All 10 pass in about 8 s on
    18 cores. `cargo bench -p autofit-core --bench round` measures about
    0.1 s per round with all cores.)*
-   *(Extended later: 63 problems in `tests/problems/mod.rs`, each with its
-   true model or a target for an approximation. 58 have a recovery test.
+   *(Extended later: 64 problems in `tests/problems/mod.rs`, each with its
+   true model or a target for an approximation. 62 have a recovery test.
    The example `recovery_report` gives the recovery rate of each problem.
    Its `gap` column compares the score of the best model with the score of
    the true model. A new problem needs a gap that is not clearly negative.
@@ -767,11 +767,12 @@ one passes its tests.
    runs: 52 problems, 8 seeds, 40 rounds. `rational`, `hypotenuse`,
    `pendulum`, `lorentz_factor`, `sum_of_velocities` and
    `product_with_a_ratio` went from 6 to 48 of 48. Not recovered with a
-   useful rate: `root_plus_variable`, `quadratic_formula`,
-   `sum_of_two_ratios` and `three_outputs_with_a_shared_condition`.)*
-   *(The weight of `Ratio` stays 0.5. Over 13 difficult problems, 0.15
-   recovered 148 of 208 runs, 0.5 recovered 151 and 1.2 recovered 156. On
-   new seeds 1.2 was not better than 0.5.)*
+   useful rate: `three_outputs_with_a_shared_condition`.)*
+   *(Forms 2, 3 and 4 of `Ratio` came later. Over 65 problems, 16 seeds
+   and 40 rounds, the recovery went from 916 to 957 of 1040 runs with the
+   weight 0.5, 965 with 1.0 and 966 with 1.5. The default is 1.0.
+   `root_plus_variable`, `sum_of_two_ratios` and `line_plus_two_fractions`
+   went from 0 to 16 of 16. `three_slopes` went from 13 to 9.)*
 
 ## 11. Rules for whoever implements this
 

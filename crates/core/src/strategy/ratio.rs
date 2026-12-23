@@ -1,13 +1,26 @@
-//! The `Ratio` strategy: replace an expression with a ratio of two short
-//! sums, or with the square root of such a ratio.
+//! The `Ratio` strategy: fit a ratio of two short sums, the square root of
+//! such a ratio, or a sum plus such a square root.
 //!
 //! Let `z` be the target or the square of the target. The equation
 //! `z = p / (1 + q)` is the same as `z = p - z * q`. If `p` and `q` are sums
 //! of terms with one constant each, the second form is linear in the
 //! constants. A linear regression of `z` on the terms `t` and `-z * t` thus
 //! finds the constants, and a selection of the terms finds the structure.
+//! The result is similar to a Pade approximant, but the data gives the
+//! constants and not a Taylor series.
+//!
+//! The equation `y = l + root(r, 2)` is the same as
+//! `y^2 = 2 * l * y + (r - l^2)`. This form is also linear in the constants,
+//! so a regression of `y^2` on the terms `t` and `y * t` finds `l`. A second
+//! regression of `(y - l)^2` finds `r`. This is similar to a quadratic Pade
+//! approximant.
+//!
+//! For a sum of ratios of different variables, the strategy uses partial
+//! fractions: `x / (x + 2)` is `1 - 2 / (x + 2)`. A regression selects terms
+//! `1 / (x + m)` from a list of values of `m`. The fit of the constants in
+//! the post-processing then finds the exact `m`.
 
-use minicas::core::ast::{Binary, Node};
+use minicas::core::ast::{Binary, BinaryOp, Node};
 use minicas::stats::Batch;
 use rand::RngExt;
 use rand::seq::SliceRandom;
@@ -15,6 +28,7 @@ use rand::seq::SliceRandom;
 use super::similar::sampled_rows;
 use super::{Context, Offspring, Site};
 use crate::candidate::Candidate;
+use crate::evaluate::values;
 use crate::joint_fit::solve_cholesky;
 use crate::mutate::constant;
 use crate::rng::SearchRng;
@@ -38,6 +52,33 @@ const MAX_TERMS: usize = 4;
 /// almost equal.
 const RIDGE: f64 = 1e-13;
 
+/// The part of the expression that the ratio is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Part {
+    /// The ratio, or its root, replaces the expression.
+    Whole,
+    /// The ratio, or its root, is added to the expression. If the
+    /// expression is a sum, the ratio can replace one of its terms.
+    Residual,
+    /// A sum plus the root of a ratio replaces the expression.
+    SumAndRoot,
+    /// A sum of fractions `c / (x + m)` and linear terms replaces the
+    /// expression.
+    Fractions,
+}
+
+impl Part {
+    /// Returns a random part.
+    fn choose(rng: &mut SearchRng) -> Self {
+        match rng.random_range(0..10) {
+            0..3 => Self::Whole,
+            3..6 => Self::Residual,
+            6..8 => Self::SumAndRoot,
+            _ => Self::Fractions,
+        }
+    }
+}
+
 /// The quantity that the ratio is equal to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Form {
@@ -58,6 +99,21 @@ impl Form {
             Self::Plain
         }
     }
+
+    /// Returns the ratio, or its square root with the sign of the targets.
+    fn apply(self, ratio: Node) -> Node {
+        match self {
+            Self::Plain => ratio,
+            Self::Root { negative } => {
+                let root: Node = Binary::root(ratio, Node::constant(2)).into();
+                if negative {
+                    Node::constant(-1) * root
+                } else {
+                    root
+                }
+            }
+        }
+    }
 }
 
 /// A term of a sum, without its constant.
@@ -67,14 +123,48 @@ struct Term {
     values: Vec<f64>,
 }
 
+impl Term {
+    /// Returns the term 1.
+    fn one(rows: usize) -> Self {
+        Self {
+            node: Node::constant(1),
+            values: vec![1.0; rows],
+        }
+    }
+}
+
+/// The distances of the poles of the fractions from the smallest and the
+/// largest value of a column, as a part of the range of the column.
+const POLE_DISTANCES: [f64; 5] = [0.05, 0.2, 0.5, 1.0, 2.0];
+
+/// Returns the term `x` and the terms `1 / (x + m)` for values of `m` where
+/// `x + m` has the same sign in each row. The fit of the constants then
+/// moves `m`. Returns no term if the column is constant.
+fn fractions(name: &str, x: &[f64]) -> Vec<Term> {
+    let low = x.iter().copied().fold(f64::INFINITY, f64::min);
+    let high = x.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let range = high - low;
+    if !(range > 0.0 && range.is_finite()) {
+        return Vec::new();
+    }
+    let offsets = POLE_DISTANCES
+        .into_iter()
+        .flat_map(|d| [d * range - low, -d * range - high]);
+    std::iter::once(Term {
+        node: Node::var(name),
+        values: x.to_vec(),
+    })
+    .chain(offsets.map(|m| Term {
+        node: Binary::div(Node::constant(1), Node::var(name) + constant(m)).into(),
+        values: x.iter().map(|v| 1.0 / (v + m)).collect(),
+    }))
+    .collect()
+}
+
 /// Returns the terms of the columns: 1, each `x`, `x^2` and `1 / x`, and
 /// each `x * z` and `x / z`. A term with a value that is not finite is not
 /// in the list.
 fn terms(columns: &[(&str, Vec<f64>)], rows: usize) -> Vec<Term> {
-    let one = Term {
-        node: Node::constant(1),
-        values: vec![1.0; rows],
-    };
     let single = columns.iter().flat_map(|(name, x)| {
         let variable = || Node::var(*name);
         [
@@ -111,40 +201,49 @@ fn terms(columns: &[(&str, Vec<f64>)], rows: usize) -> Vec<Term> {
                 product.into_iter().chain([quotient])
             })
     });
-    std::iter::once(one)
+    std::iter::once(Term::one(rows))
         .chain(single)
         .chain(pairs)
         .filter(|term| term.values.iter().all(|v| v.is_finite()))
         .collect()
 }
 
-/// The side of the ratio that a term is on.
+/// How a regression uses a term.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Side {
-    Numerator,
-    Denominator,
+enum Use {
+    /// The column is the term. For a ratio, the term is in the numerator.
+    Alone,
+    /// The column is the term times the multiplier of the regression. For a
+    /// ratio, the multiplier is `-z` and the term is in the denominator. For
+    /// a sum plus a root, the multiplier is `y` and the term is in the sum.
+    Multiplied,
 }
 
-/// A column of the regression: a term, its side, and the norm of the
-/// column before the division by the norm.
+/// A column of the regression: a term, its use, and the norm of the column
+/// before the division by the norm.
 struct Feature {
     term: Node,
-    side: Side,
+    kind: Use,
     norm: f64,
     column: Vec<f64>,
 }
 
 impl Feature {
     /// Returns the feature, or `None` if the column is zero or not finite.
-    fn new(term: &Term, side: Side, z: &[f64]) -> Option<Self> {
-        let column: Vec<f64> = match side {
-            Side::Numerator => term.values.clone(),
-            Side::Denominator => term.values.iter().zip(z).map(|(t, z)| -t * z).collect(),
+    fn new(term: &Term, kind: Use, multiplier: &[f64]) -> Option<Self> {
+        let column: Vec<f64> = match kind {
+            Use::Alone => term.values.clone(),
+            Use::Multiplied => term
+                .values
+                .iter()
+                .zip(multiplier)
+                .map(|(t, m)| t * m)
+                .collect(),
         };
         let norm = column.iter().map(|v| v * v).sum::<f64>().sqrt();
         (norm > 0.0 && norm.is_finite()).then(|| Self {
             term: term.node.clone(),
-            side,
+            kind,
             norm,
             column: column.iter().map(|v| v / norm).collect(),
         })
@@ -230,62 +329,175 @@ impl Regression {
         .collect()
     }
 
-    /// Returns the expression of the selection, or `None` if it has no
-    /// numerator or a constant is not finite.
-    fn expression(&self, selected: &[usize], form: Form) -> Option<Node> {
+    /// Returns the sum of the terms with their constants, for the terms with
+    /// this use. Each constant is multiplied by `scale`. Returns `None` if
+    /// there is no such term or if a constant is not finite.
+    fn sum(&self, selected: &[usize], kind: Use, scale: f64) -> Option<Node> {
         let (solution, _) = self.solve(selected)?;
-        let parts: Vec<(&Feature, f64)> = selected
+        selected
             .iter()
             .zip(solution)
-            .map(|(&i, c)| (&self.features[i], c / self.features[i].norm))
-            .collect();
-        if parts.iter().any(|(_, c)| !c.is_finite()) {
-            return None;
-        }
-        let sum = |side: Side| {
-            parts
-                .iter()
-                .filter(move |(feature, _)| feature.side == side)
-                .map(|(feature, c)| {
+            .map(|(&i, c)| (&self.features[i], scale * c / self.features[i].norm))
+            .filter(|(feature, _)| feature.kind == kind)
+            .map(|(feature, c)| {
+                c.is_finite().then(|| {
                     if feature.term.as_const().is_some() {
-                        constant(*c)
+                        constant(c)
                     } else {
-                        constant(*c) * feature.term.clone()
+                        constant(c) * feature.term.clone()
                     }
                 })
-                .reduce(|sum, term| sum + term)
-        };
-        let numerator = sum(Side::Numerator)?;
-        let ratio = match sum(Side::Denominator) {
-            Some(q) => Binary::div(numerator, q + Node::constant(1)).into(),
-            None => numerator,
-        };
-        Some(match form {
-            Form::Plain => ratio,
-            Form::Root { negative } => {
-                let root: Node = Binary::root(ratio, Node::constant(2)).into();
-                if negative {
-                    Node::constant(-1) * root
-                } else {
-                    root
-                }
-            }
-        })
+            })
+            .reduce(|sum, term| Some(sum? + term?))?
     }
 }
 
-/// Returns the expressions for the targets of the batch.
-fn expressions(batch: &Batch, rng: &mut SearchRng) -> Vec<Node> {
+/// Returns the value of the expression for each row, or `None` if a row has
+/// no real value.
+fn all_values(node: &Node, batch: &Batch) -> Option<Vec<f64>> {
+    values(node, batch).into_iter().collect()
+}
+
+/// The rows that the regressions use.
+struct Sample {
+    /// The terms of the columns.
+    terms: Vec<Term>,
+    /// The targets.
+    targets: Vec<f64>,
+}
+
+impl Sample {
+    /// Returns a random part of the features of the terms. The features
+    /// with the use `Multiplied` are the terms for which `multiplied` is
+    /// true.
+    fn features(
+        &self,
+        multiplier: &[f64],
+        multiplied: impl Fn(&Term) -> bool,
+        rng: &mut SearchRng,
+    ) -> Vec<Feature> {
+        self.terms
+            .iter()
+            .flat_map(|term| {
+                let second = multiplied(term).then_some(Use::Multiplied);
+                std::iter::once(Use::Alone)
+                    .chain(second)
+                    .filter_map(|kind| Feature::new(term, kind, multiplier))
+                    .collect::<Vec<_>>()
+            })
+            .filter(|_| rng.random_bool(KEEP_TERM))
+            .collect()
+    }
+
+    /// Returns ratios, or roots of ratios, that approximate the targets.
+    fn ratios(&self, form: Form, rng: &mut SearchRng) -> Vec<Node> {
+        let z: Vec<f64> = match form {
+            Form::Plain => self.targets.clone(),
+            Form::Root { .. } => self.targets.iter().map(|y| y * y).collect(),
+        };
+        let multiplier: Vec<f64> = z.iter().map(|z| -z).collect();
+        // `1 + q` has the constant 1, so `q` has no constant.
+        let features = self.features(&multiplier, |term| term.node.as_const().is_none(), rng);
+        let regression = Regression::new(features, &z);
+        regression
+            .selections()
+            .iter()
+            .filter_map(|selected| {
+                let numerator = regression.sum(selected, Use::Alone, 1.0)?;
+                let ratio = match regression.sum(selected, Use::Multiplied, 1.0) {
+                    Some(q) => Binary::div(numerator, q + Node::constant(1)).into(),
+                    None => numerator,
+                };
+                Some(form.apply(ratio))
+            })
+            .collect()
+    }
+
+    /// Returns sums of the terms that approximate the targets.
+    fn sums(&self, rng: &mut SearchRng) -> Vec<Node> {
+        let regression = Regression::new(self.features(&[], |_| false, rng), &self.targets);
+        regression
+            .selections()
+            .iter()
+            .filter_map(|selected| regression.sum(selected, Use::Alone, 1.0))
+            .collect()
+    }
+
+    /// Returns expressions `l + root(r, 2)` or `l - root(r, 2)` that
+    /// approximate the targets, where `l` is a sum and `r` is a ratio.
+    fn sums_and_roots(&self, batch: &Batch, rows: &[usize], rng: &mut SearchRng) -> Vec<Node> {
+        let squares: Vec<f64> = self.targets.iter().map(|y| y * y).collect();
+        let regression = Regression::new(self.features(&self.targets, |_| true, rng), &squares);
+        regression
+            .selections()
+            .iter()
+            .filter_map(|selected| {
+                // The regression gives `2 * l`.
+                let sum = regression.sum(selected, Use::Multiplied, 0.5)?;
+                let all = all_values(&sum, batch)?;
+                let residuals: Vec<f64> = rows
+                    .iter()
+                    .zip(&self.targets)
+                    .map(|(row, y)| y - all[*row])
+                    .collect();
+                let form = Form::Root {
+                    negative: residuals.iter().sum::<f64>() < 0.0,
+                };
+                let rest = Self {
+                    terms: self.terms.clone(),
+                    targets: residuals,
+                };
+                Some(
+                    rest.ratios(form, rng)
+                        .into_iter()
+                        .map(move |root| sum.clone() + root)
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .flatten()
+            .collect()
+    }
+}
+
+/// Returns the terms of the sum. An expression that is not an addition is
+/// one term.
+fn addends(node: &Node) -> Vec<&Node> {
+    match node.as_binary() {
+        Some(sum) if sum.op() == BinaryOp::Add => [addends(sum.lhs()), addends(sum.rhs())].concat(),
+        _ => vec![node],
+    }
+}
+
+/// Returns the expression without one random term, if it is a sum. With the
+/// same probability as each term, returns the expression unchanged.
+fn without_a_term(node: &Node, rng: &mut SearchRng) -> Node {
+    let terms = addends(node);
+    let removed = rng.random_range(0..=terms.len());
+    if terms.len() == 1 || removed == terms.len() {
+        return node.clone();
+    }
+    terms
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| *i != removed)
+        .map(|(_, term)| term.clone())
+        .reduce(|sum, term| sum + term)
+        .expect("a sum has at least two terms")
+}
+
+/// Returns the expressions that can replace `node`, for the targets of the
+/// batch.
+fn expressions(node: &Node, part: Part, batch: &Batch, rng: &mut SearchRng) -> Vec<Node> {
     let Some(targets) = batch.targets() else {
         return Vec::new();
     };
     let rows: Vec<usize> = sampled_rows(batch.sample_count()).collect();
     let sample = |values: &[f64]| rows.iter().map(|row| values[*row]).collect::<Vec<f64>>();
     let targets = sample(targets);
-    let form = Form::choose(&targets, rng);
-    let z: Vec<f64> = match form {
-        Form::Plain => targets,
-        Form::Root { .. } => targets.iter().map(|y| y * y).collect(),
+    // Returns the targets minus the values of the expression.
+    let residuals = |node: &Node| -> Option<Vec<f64>> {
+        let values = sample(&all_values(node, batch)?);
+        Some(targets.iter().zip(values).map(|(y, v)| y - v).collect())
     };
     let mut columns: Vec<(&str, Vec<f64>)> = batch
         .names()
@@ -293,31 +505,48 @@ fn expressions(batch: &Batch, rng: &mut SearchRng) -> Vec<Node> {
         .collect();
     columns.shuffle(rng);
     columns.truncate(MAX_COLUMNS);
-    let features: Vec<Feature> = terms(&columns, rows.len())
-        .iter()
-        .flat_map(|term| {
-            // `1 + q` has the constant 1, so `q` has no constant.
-            let denominator = term.node.as_const().is_none().then_some(Side::Denominator);
-            [Some(Side::Numerator), denominator]
-                .into_iter()
-                .flatten()
-                .filter_map(|side| Feature::new(term, side, &z))
-                .collect::<Vec<_>>()
-        })
-        .filter(|_| rng.random_bool(KEEP_TERM))
-        .collect();
-    let regression = Regression::new(features, &z);
-    regression
-        .selections()
-        .iter()
-        .filter_map(|selected| regression.expression(selected, form))
-        .collect()
+    let data = |columns: &[(&str, Vec<f64>)], targets: Vec<f64>| Sample {
+        terms: terms(columns, rows.len()),
+        targets,
+    };
+    // Returns ratios for the targets, or for the residuals of `kept` with
+    // `kept` added to each ratio.
+    let ratios = |columns: &[(&str, Vec<f64>)], kept: Option<&Node>, rng: &mut SearchRng| {
+        let Some(targets) = kept.map_or_else(|| Some(targets.clone()), &residuals) else {
+            return Vec::new();
+        };
+        let form = Form::choose(&targets, rng);
+        let found = data(columns, targets).ratios(form, rng);
+        found
+            .into_iter()
+            .map(|ratio| match kept {
+                Some(kept) => kept.clone() + ratio,
+                None => ratio,
+            })
+            .collect::<Vec<Node>>()
+    };
+    match part {
+        Part::Whole => ratios(&columns, None, rng),
+        Part::Residual => ratios(&columns, Some(&without_a_term(node, rng)), rng),
+        Part::SumAndRoot => {
+            let mut found = data(&columns, targets.clone()).sums_and_roots(batch, &rows, rng);
+            found.shuffle(rng);
+            found
+        }
+        Part::Fractions => {
+            let terms: Vec<Term> = std::iter::once(Term::one(rows.len()))
+                .chain(columns.iter().flat_map(|(name, x)| fractions(name, x)))
+                .collect();
+            Sample { terms, targets }.sums(rng)
+        }
+    }
 }
 
-/// Returns candidates where one expression is a ratio of two sums, or the
-/// square root of such a ratio. The sums have 2, 3 and 4 terms in total.
-/// The columns, the terms and the use of the root are random. The
-/// post-processing discards a root with a negative operand.
+/// Returns candidates where a ratio of two sums, or the square root of such
+/// a ratio, replaces one expression, is added to it or replaces a term of
+/// it, or where a sum plus such a root or a sum of fractions replaces it. The sums of a ratio have 2, 3 and 4 terms in
+/// total. The part, the columns, the terms and the use of the root are
+/// random. The post-processing discards a root with a negative operand.
 pub(super) fn propose(
     candidate: &Candidate,
     site: Site,
@@ -327,7 +556,7 @@ pub(super) fn propose(
     let Some(batch) = site.batch(candidate, ctx.evaluation) else {
         return Vec::new();
     };
-    expressions(&batch, rng)
+    expressions(site.node(candidate), Part::choose(rng), &batch, rng)
         .into_iter()
         .take(ctx.options.proposals_per_strategy)
         .map(|node| Offspring::normal(site.replace(candidate, node)))
