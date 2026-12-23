@@ -62,8 +62,9 @@ pub enum SearchError {
 /// The counts of one strategy in one round.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct StrategyCount {
-    /// The number of jobs that used the strategy. A job whose strategy
-    /// returned nothing uses `Mutation` and counts there.
+    /// The number of jobs that used the strategy. A job counts for the
+    /// strategy that made its candidates, and not for the strategies that
+    /// did not apply.
     pub jobs: usize,
     /// The number of candidates that the strategy made and that the
     /// post-processing kept.
@@ -472,18 +473,10 @@ struct Job {
     events: Events,
 }
 
-/// Runs the job of one member: selects a strategy, makes new candidates
-/// and runs the post-processing on them. If the strategy returns nothing,
-/// the job uses `Mutation`.
+/// Runs the job of one member: selects a strategy that applies to the
+/// member, makes new candidates and runs the post-processing on them.
 fn run_job(member: &Scored, ctx: &Context<'_>, rng: &mut SearchRng) -> Job {
-    let chosen = strategy::choose(&ctx.options.weights, rng);
-    let (kind, proposed) = match strategy::propose(chosen, member, ctx, rng) {
-        proposed if proposed.is_empty() && chosen != StrategyKind::Mutation => (
-            StrategyKind::Mutation,
-            strategy::propose(StrategyKind::Mutation, member, ctx, rng),
-        ),
-        proposed => (chosen, proposed),
-    };
+    let (kind, proposed) = strategy::propose_any(member, ctx, rng);
     let mut events = Events::default();
     let offspring = proposed
         .iter()

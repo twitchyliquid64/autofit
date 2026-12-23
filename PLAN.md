@@ -451,7 +451,26 @@ Every candidate that a strategy returns goes through `finish`:
 The defaults are in one table in `strategy/mod.rs`: 1.0 for each kind except
 `Mutation` 4.0, `Dependence` 2.0 and the five trunk kinds 0.2 each. A member gets one strategy per round,
 drawn with these weights from its own generator. A weight of 0 turns a
-strategy off. If the strategy returns nothing, fall back to `Mutation`.
+strategy off. If the strategy returns nothing, select again from the other
+strategies.
+
+*(Changed later.)* The first version used `Mutation` if the strategy
+returned nothing. That was about 29% of the jobs, because `Thresholds`,
+`Inline` and `Prune` rarely apply. Over 13 difficult problems and 48 seeds:
+
+| Selection | Recovered of 624 |
+|---|---|
+| `Mutation` if the strategy does not apply | 501 |
+| Select again | 511 |
+| Select again, weights from the residuals | 512 |
+| Select again, stronger weights from the residuals | 496 |
+| Select again, weights from the last strategy | 506 |
+| Select again, weights from both | 508 |
+
+The size of a step or a slope in the residuals predicts which strategy
+improves its parent. For example, `Split` improves it in 65% of the jobs
+with a large step and in 13% with a small step. That did not increase the
+recovery, so the weights do not use the residuals.
 
 The weights do not favour `Fit`, because the fit is not one step of
 gradient descent per round: every new candidate gets a full

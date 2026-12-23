@@ -427,9 +427,24 @@ pub(crate) fn propose(
     }
 }
 
-/// Returns a random strategy for one job.
-pub(crate) fn choose(weights: &Weights, rng: &mut SearchRng) -> StrategyKind {
-    weights.choose(rng)
+/// Selects a random strategy for the member, and returns its kind and its
+/// new candidates. If the strategy does not apply to the member, the
+/// function selects again from the other strategies. The list is empty if
+/// no strategy with a positive weight applies.
+pub(crate) fn propose_any(
+    member: &Scored,
+    ctx: &Context<'_>,
+    rng: &mut SearchRng,
+) -> (StrategyKind, Vec<Offspring>) {
+    let mut weights = ctx.options.weights.clone();
+    loop {
+        let kind = weights.choose(rng);
+        let proposed = propose(kind, member, ctx, rng);
+        weights.set(kind, 0.0);
+        if !proposed.is_empty() || !weights.is_valid() {
+            return (kind, proposed);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -626,6 +641,53 @@ mod tests {
             snapped.is_some_and(|r| r.loss().total() == 0.0),
             "{results:?}"
         );
+    }
+
+    /// Returns the kind and the number of candidates from [`propose_any`]
+    /// for `y = 2 * x`, where only the strategies in the list have a weight.
+    fn propose_with(kinds: &[StrategyKind], seed: u64) -> (StrategyKind, usize) {
+        let table = table("x,y", (0..20).map(|i| vec![f64::from(i), f64::from(i * i)]));
+        let evaluation = Evaluation::new(&table);
+        let objective = NodeCountPenalty::default();
+        let mut weights = Weights(StrategyKind::ALL.map(|_| 0.0));
+        kinds.iter().for_each(|kind| weights.set(*kind, 1.0));
+        let options = StrategyOptions {
+            weights,
+            ..StrategyOptions::default()
+        };
+        let candidate = Candidate::parse("y = 2 * x", &table).unwrap();
+        let loss = evaluation.loss(&candidate).unwrap();
+        let member = Scored::new(candidate, loss, &objective);
+        let ctx = Context {
+            evaluation: &evaluation,
+            objective: &objective,
+            population: std::slice::from_ref(&member),
+            options: &options,
+            variables: &Variables::of(&table),
+        };
+        let (kind, proposed) = propose_any(&member, &ctx, &mut SearchRng::seed_from_u64(seed));
+        (kind, proposed.len())
+    }
+
+    #[test]
+    fn a_strategy_that_does_not_apply_gives_its_turn_to_a_different_strategy() {
+        // The expression has no comparison and the candidate has no trunk.
+        let kinds = [
+            StrategyKind::Thresholds,
+            StrategyKind::Inline,
+            StrategyKind::Fit,
+        ];
+        (0..10).for_each(|seed| {
+            let (kind, count) = propose_with(&kinds, seed);
+            assert_eq!(kind, StrategyKind::Fit);
+            assert!(count > 0);
+        });
+    }
+
+    #[test]
+    fn no_candidate_comes_from_strategies_that_do_not_apply() {
+        let kinds = [StrategyKind::Thresholds, StrategyKind::Inline];
+        assert_eq!(propose_with(&kinds, 1).1, 0);
     }
 
     #[test]
