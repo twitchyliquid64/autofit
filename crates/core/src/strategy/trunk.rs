@@ -260,7 +260,6 @@ mod tests {
             objective: &objective,
             population: &[],
             options: &options,
-            weights: &options.weights,
             variables: &variables,
         })
     }

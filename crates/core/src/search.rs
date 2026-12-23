@@ -16,12 +16,7 @@ use crate::mutate::{Variables, constant, mutate};
 use crate::objective::Objective;
 use crate::population::{Inserted, Population, PopulationOptions};
 use crate::rng::{SearchRng, initial_rng, member_rng};
-use crate::strategy::{
-    self, Context, StrategyKind, StrategyOptions, WeightMode, Weights, max_nodes_for,
-};
-
-/// The number of rounds between two updates of the adaptive weights.
-const ADAPT_INTERVAL: u64 = 20;
+use crate::strategy::{self, Context, StrategyKind, StrategyOptions, max_nodes_for};
 use crate::table::Table;
 
 /// The options of a [`Search`].
@@ -158,10 +153,6 @@ pub struct Search {
     variables: Variables,
     round: u64,
     pool: ThreadPool,
-    /// The weights of the strategies in the next round.
-    weights: Weights,
-    /// The counts of each strategy since the last update of the weights.
-    window: [StrategyCount; StrategyKind::ALL.len()],
 }
 
 impl Search {
@@ -245,8 +236,6 @@ impl Search {
             evaluation: Evaluation::new(table),
             population: Population::new(options.population.clone()),
             variables,
-            weights: options.strategy.weights.clone(),
-            window: [StrategyCount::default(); StrategyKind::ALL.len()],
             objective,
             options,
             round: 0,
@@ -353,7 +342,6 @@ impl Search {
             objective: self.objective.as_ref(),
             population: &snapshot,
             options: &strategy_options,
-            weights: &self.weights,
             variables: &self.variables,
         };
         let (seed, round) = (self.options.seed, self.round);
@@ -379,7 +367,6 @@ impl Search {
                 }
             }
         }
-        self.adapt_weights(&counts);
         let best = self.best();
         RoundReport {
             round: self.round,
@@ -389,41 +376,6 @@ impl Search {
             strategies: StrategyKind::ALL.into_iter().zip(counts).collect(),
             events,
         }
-    }
-
-    /// Adds the counts of a round to the window, and every 20 rounds sets
-    /// the adaptive weights from the window. A strategy with no job in the
-    /// window keeps its weight.
-    fn adapt_weights(&mut self, counts: &[StrategyCount]) {
-        if self.options.strategy.weight_mode == WeightMode::Fixed {
-            return;
-        }
-        self.window
-            .iter_mut()
-            .zip(counts)
-            .for_each(|(total, count)| {
-                total.jobs += count.jobs;
-                total.candidates += count.candidates;
-                total.inserted += count.inserted;
-            });
-        if !self.round.is_multiple_of(ADAPT_INTERVAL) {
-            return;
-        }
-        StrategyKind::ALL
-            .into_iter()
-            .zip(&self.window)
-            .filter(|(_, count)| count.jobs > 0)
-            .for_each(|(kind, count)| {
-                let rate = (count.inserted as f64 / count.jobs as f64).min(1.0);
-                let base = self.options.strategy.weights.get(kind);
-                self.weights.set(kind, base * (0.1 + rate));
-            });
-        self.window = [StrategyCount::default(); StrategyKind::ALL.len()];
-    }
-
-    /// Returns the weights of the strategies in the next round.
-    pub fn weights(&self) -> &Weights {
-        &self.weights
     }
 
     /// Returns the member with the lowest score.
@@ -524,7 +476,7 @@ struct Job {
 /// and runs the post-processing on them. If the strategy returns nothing,
 /// the job uses `Mutation`.
 fn run_job(member: &Scored, ctx: &Context<'_>, rng: &mut SearchRng) -> Job {
-    let chosen = strategy::choose(ctx.weights, rng);
+    let chosen = strategy::choose(&ctx.options.weights, rng);
     let (kind, proposed) = match strategy::propose(chosen, member, ctx, rng) {
         proposed if proposed.is_empty() && chosen != StrategyKind::Mutation => (
             StrategyKind::Mutation,
@@ -696,36 +648,6 @@ mod tests {
     #[test]
     fn a_wide_table_does_not_change_the_node_limit_of_the_caller() {
         assert_eq!(node_limit_of_a_wide_table(Some(50)), Some(50));
-    }
-
-    #[test]
-    fn adaptive_weights_change_and_fixed_weights_do_not() {
-        let rows = (0..20).map(|i| {
-            let x = f64::from(i) / 4.0;
-            vec![x, x * x + 1.0]
-        });
-        let table = table("x,y", rows);
-        let weights_after = |weight_mode| {
-            let options = SearchOptions {
-                population: PopulationOptions {
-                    capacity: 20,
-                    ..PopulationOptions::default()
-                },
-                strategy: StrategyOptions {
-                    weight_mode,
-                    ..StrategyOptions::default()
-                },
-                ..SearchOptions::default()
-            };
-            let mut search =
-                Search::new(&table, Box::new(NodeCountPenalty::default()), options).unwrap();
-            (0..ADAPT_INTERVAL).for_each(|_| {
-                search.round();
-            });
-            search.weights().clone()
-        };
-        assert_ne!(weights_after(WeightMode::Adaptive), Weights::default());
-        assert_eq!(weights_after(WeightMode::Fixed), Weights::default());
     }
 
     #[test]

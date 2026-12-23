@@ -247,18 +247,6 @@ fn pick_weighted<T>(
     chosen
 }
 
-/// How the search changes the weights of the strategies.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum WeightMode {
-    /// The weights stay at their values in the options.
-    Fixed,
-    /// Every 20 rounds, the weight of each strategy becomes its weight in
-    /// the options times `0.1 + r`, where `r` is the number of insertions
-    /// per job of the strategy in those rounds, at most 1.
-    #[default]
-    Adaptive,
-}
-
 /// How the limit of the number of nodes of one expression changes during
 /// the search.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -316,10 +304,8 @@ impl NodeGrowth {
 /// The options of the strategies.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StrategyOptions {
-    /// The base weight of each strategy.
+    /// The weight of each strategy.
     pub weights: Weights,
-    /// How the search changes the weights.
-    pub weight_mode: WeightMode,
     /// The largest number of candidates that one strategy returns when a
     /// minicas function gives several proposals.
     pub proposals_per_strategy: usize,
@@ -345,7 +331,6 @@ impl Default for StrategyOptions {
     fn default() -> Self {
         Self {
             weights: Weights::default(),
-            weight_mode: WeightMode::default(),
             proposals_per_strategy: 3,
             max_nodes: None,
             node_growth: NodeGrowth::default(),
@@ -384,8 +369,6 @@ pub(crate) struct Context<'a> {
     pub(crate) population: &'a [Scored],
     /// The options of the strategies.
     pub(crate) options: &'a StrategyOptions,
-    /// The weights of the strategies in this round.
-    pub(crate) weights: &'a Weights,
     /// The variables that a random expression can use.
     pub(crate) variables: &'a Variables,
 }
@@ -529,7 +512,6 @@ mod tests {
             objective: &objective,
             population: &population,
             options: &options,
-            weights: &options.weights,
             variables: &variables,
         };
         let results = seeds

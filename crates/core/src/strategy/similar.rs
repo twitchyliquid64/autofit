@@ -343,7 +343,6 @@ mod tests {
             objective: &NodeCountPenalty::default(),
             population: &[],
             options,
-            weights: &options.weights,
             variables: &Variables::of(&table),
         };
         (0..30)

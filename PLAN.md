@@ -457,14 +457,9 @@ The weights do not favour `Fit`, because the fit is not one step of
 gradient descent per round: every new candidate gets a full
 Levenberg-Marquardt fit in the post-processing. The structure strategies are
 where the search makes progress. The weights are easy to change: the command
-line has `--weight <kind>=<value>` (section 8), and the adaptive weights of
-milestone 5 raise the weight of any strategy that produces insertions.
+line has `--weight <kind>=<value>` (section 8).
 
-*(Notes from milestone 5.)* `StrategyOptions.weight_mode` is
-`WeightMode::Adaptive` (the default) or `WeightMode::Fixed`; the command
-line has `--fixed-weights`. The rate is capped at 1, because a job can
-insert more than one candidate. A strategy with no job in the window keeps
-its weight. `Redundancy` uses 0 for an operand of `+` or `-`, 1 for an
+*(Notes from milestone 5.)* `Redundancy` uses 0 for an operand of `+` or `-`, 1 for an
 operand of `*`, and 1 only for the divisor of `/`. `Snap` changes the
 constants, then the post-processing fits them again; a snapped constant
 stays only where the data fits it exactly. With `NodeCountPenalty`, a
@@ -472,10 +467,11 @@ snapped model and the fitted model have the same node count, so the snapped
 one wins only if its loss is lower. An objective that charges for the
 digits of a constant would let `Snap` win more often (open).
 
-Milestone 5 adds adaptive weights: count, per kind, the jobs and the
-insertions that were not `Rejected`; every 20 rounds set
-`weight = base * (0.1 + success rate)`. The update happens between rounds on
-the main thread, so it stays deterministic.
+*(Removed later.)* Milestone 5 added adaptive weights: every 20 rounds the
+weight of a strategy became `base * (0.1 + insertions per job)`. Over 13
+difficult problems and 24 seeds, the search recovered 257 of 312 runs with
+the adaptive weights and 259 with fixed weights. A version that counted
+improvements of the parent every 5 rounds recovered 253.
 
 ## 7. The search loop (`search.rs`)
 
