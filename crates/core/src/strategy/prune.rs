@@ -3,18 +3,18 @@
 
 use minicas::stats::{ExprStats, Loss, PruneOptions, prune};
 
-use super::{Context, Offspring};
+use super::{Context, Offspring, Site};
 use crate::candidate::Candidate;
 
-/// Returns the candidate with every prune proposal of one output applied,
+/// Returns the candidate with every prune proposal of one expression applied,
 /// or nothing if there is no proposal. The proposals of one call to
 /// `prune` do not overlap, so all of them apply.
-pub(super) fn propose(candidate: &Candidate, output: usize, ctx: &Context<'_>) -> Vec<Offspring> {
-    let Ok(batches) = ctx.evaluation.batches(candidate) else {
+pub(super) fn propose(candidate: &Candidate, site: Site, ctx: &Context<'_>) -> Vec<Offspring> {
+    let Some(batch) = site.batch(candidate, ctx.evaluation) else {
         return Vec::new();
     };
-    let node = &candidate.outputs()[output];
-    let stats = ExprStats::collect(node, &batches[output], Loss::SquaredError);
+    let node = site.node(candidate);
+    let stats = ExprStats::collect(node, &batch, Loss::SquaredError);
     let proposals = prune(node, &stats, &PruneOptions::default())
         .expect("the statistics are of the expression, so they are not stale");
     if proposals.is_empty() {
@@ -23,6 +23,6 @@ pub(super) fn propose(candidate: &Candidate, output: usize, ctx: &Context<'_>) -
     proposals
         .iter()
         .try_fold(node.clone(), |node, proposal| proposal.apply(&node))
-        .map(|pruned| vec![Offspring::normal(candidate.with_output(output, pruned))])
+        .map(|pruned| vec![Offspring::normal(site.replace(candidate, pruned))])
         .unwrap_or_default()
 }

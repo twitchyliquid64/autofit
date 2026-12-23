@@ -5,7 +5,7 @@ use minicas::core::ast::{BinaryOp, Node, NodeId, NodeIndex};
 use minicas::stats::{BatchTrace, RedundancyOptions, redundant_directions};
 use rand::seq::IndexedRandom;
 
-use super::{Context, Offspring};
+use super::{Context, Offspring, Site};
 use crate::candidate::Candidate;
 use crate::rng::SearchRng;
 
@@ -24,22 +24,22 @@ fn neutral_value(node: &Node, index: &NodeIndex, id: NodeId) -> Option<i64> {
     }
 }
 
-/// Returns the candidate with one redundant constant of one output
+/// Returns the candidate with one redundant constant of one expression
 /// replaced by its neutral value. The strategy selects a redundant
 /// direction at random, then the constant with the largest weight in the
 /// direction that has a neutral value. The post-processing simplifies the
 /// result, which removes the operation.
 pub(super) fn propose(
     candidate: &Candidate,
-    output: usize,
+    site: Site,
     ctx: &Context<'_>,
     rng: &mut SearchRng,
 ) -> Vec<Offspring> {
-    let Ok(batches) = ctx.evaluation.batches(candidate) else {
+    let Some(batch) = site.batch(candidate, ctx.evaluation) else {
         return Vec::new();
     };
-    let node = &candidate.outputs()[output];
-    let trace = BatchTrace::collect(node, &batches[output]);
+    let node = site.node(candidate);
+    let trace = BatchTrace::collect(node, &batch);
     let Ok(directions) = redundant_directions(&trace, &RedundancyOptions::default()) else {
         return Vec::new();
     };
@@ -58,6 +58,6 @@ pub(super) fn propose(
             *changed.get_mut(path.iter())? = Node::constant(value);
             Some(changed)
         })
-        .map(|changed| vec![Offspring::normal(candidate.with_output(output, changed))])
+        .map(|changed| vec![Offspring::normal(site.replace(candidate, changed))])
         .unwrap_or_default()
 }

@@ -1,0 +1,236 @@
+//! The expression of a candidate that a strategy changes: an output or a
+//! trunk expression.
+
+use std::borrow::Cow;
+
+use minicas::core::ast::Node;
+use minicas::stats::{Batch, Program};
+use rand::RngExt;
+
+use crate::candidate::{Candidate, trunk_name};
+use crate::evaluate::{Evaluation, values};
+use crate::joint_fit::variable_ids;
+use crate::rng::SearchRng;
+
+/// The damping of the targets of a trunk expression, as a fraction of the
+/// mean curvature of the loss.
+const DAMPING: f64 = 1e-3;
+
+/// The position of one expression of a candidate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Site {
+    /// The output at the index.
+    Output(usize),
+    /// The trunk expression at the index.
+    Trunk(usize),
+}
+
+impl Site {
+    /// Returns a random site. Each output and each trunk expression has the
+    /// same probability.
+    pub(super) fn choose(candidate: &Candidate, rng: &mut SearchRng) -> Self {
+        let outputs = candidate.outputs().len();
+        let index = rng.random_range(0..outputs + candidate.trunk().len());
+        if index < outputs {
+            Self::Output(index)
+        } else {
+            Self::Trunk(index - outputs)
+        }
+    }
+
+    /// Returns the expression at the site.
+    pub(super) fn node(self, candidate: &Candidate) -> &Node {
+        match self {
+            Self::Output(index) => &candidate.outputs()[index],
+            Self::Trunk(index) => &candidate.trunk()[index],
+        }
+    }
+
+    /// Returns a copy of the candidate with a different expression at the
+    /// site.
+    pub(super) fn replace(self, candidate: &Candidate, node: Node) -> Candidate {
+        match self {
+            Self::Output(index) => candidate.with_output(index, node),
+            Self::Trunk(index) => candidate.with_trunk(index, node),
+        }
+    }
+
+    /// Returns the batch for the statistics of the expression at the site,
+    /// or `None` if the candidate has no real value for a row or if no
+    /// output depends on the trunk expression.
+    ///
+    /// The batch of an output has the targets of the output. For the batch
+    /// of a trunk expression, see [`trunk_batch`].
+    pub(super) fn batch<'a>(
+        self,
+        candidate: &Candidate,
+        evaluation: &'a Evaluation,
+    ) -> Option<Cow<'a, Batch>> {
+        let batches = evaluation.batches(candidate).ok()?;
+        match self {
+            Self::Output(index) => Some(match batches {
+                Cow::Borrowed(batches) => Cow::Borrowed(&batches[index]),
+                Cow::Owned(mut batches) => Cow::Owned(batches.swap_remove(index)),
+            }),
+            Self::Trunk(index) => {
+                trunk_batch(index, candidate, &batches, evaluation).map(Cow::Owned)
+            }
+        }
+    }
+}
+
+/// The first-order model of the loss as a function of the value of a trunk
+/// expression, for one row.
+#[derive(Debug, Clone, Copy, Default)]
+struct Pull {
+    /// The sum over the outputs of `w * g * r`, where `w` is 1 divided by
+    /// the variance of the output, `g` is the derivative of the output with
+    /// respect to the trunk value, and `r` is the residual of the output.
+    gradient: f64,
+    /// The sum over the outputs of `w * g * g`.
+    curvature: f64,
+}
+
+/// Returns a batch of the input columns with a target for the trunk
+/// expression at `index`, or `None` if no output depends on it.
+///
+/// The table has no targets for a trunk expression, so the errors of the
+/// outputs give them. The backward pass of each output gives the
+/// derivative of the output with respect to the trunk value `t`. To first
+/// order, a change `d` of `t` in one row changes the loss of the row by
+/// `curvature * d^2 - 2 * gradient * d` (see [`Pull`]). With a small
+/// damping `m`, this is `(curvature + m) * (d - gradient / (curvature +
+/// m))^2` plus a constant. The target is thus `t + gradient / (curvature +
+/// m)`, and the row has the weight `curvature + m`.
+///
+/// A batch has no weights, so the function draws the rows in proportion
+/// to their weights. The squared error over the batch is then in
+/// proportion to the first-order model of the loss of the candidate.
+fn trunk_batch(
+    index: usize,
+    candidate: &Candidate,
+    batches: &[Batch],
+    evaluation: &Evaluation,
+) -> Option<Batch> {
+    let rows = evaluation.inputs().sample_count();
+    let name = trunk_name(index);
+    let pulls = candidate
+        .outputs()
+        .iter()
+        .zip(batches)
+        .zip(evaluation.variances())
+        .try_fold(
+            vec![Pull::default(); rows],
+            |mut pulls, ((node, batch), variance)| {
+                let program = Program::new(node);
+                let ids = variable_ids(program.index(), node, &name);
+                if ids.is_empty() {
+                    return Some(pulls);
+                }
+                let constants: Vec<f64> = program
+                    .constants(node)
+                    .expect("the program is the program of the expression");
+                let mut evaluator = program.evaluator::<f64>(batch);
+                for (row, pull) in pulls.iter_mut().enumerate() {
+                    let backward = evaluator.forward(row, &constants)?.backward();
+                    let residual = backward.residual()?;
+                    let slope: f64 = ids.iter().filter_map(|id| backward.sensitivity(*id)).sum();
+                    let gradient = slope * residual / variance;
+                    let curvature = slope * slope / variance;
+                    // A root or a quotient can have an infinite derivative.
+                    // Such a row gives no information.
+                    if gradient.is_finite() && curvature.is_finite() {
+                        pull.gradient += gradient;
+                        pull.curvature += curvature;
+                    }
+                }
+                Some(pulls)
+            },
+        )?;
+    let mean = pulls.iter().map(|p| p.curvature).sum::<f64>() / rows as f64;
+    if !(mean > 0.0 && mean.is_finite()) {
+        return None;
+    }
+    let weights: Vec<f64> = pulls.iter().map(|p| p.curvature + DAMPING * mean).collect();
+    let targets = values(&candidate.trunk()[index], evaluation.inputs())
+        .into_iter()
+        .zip(pulls.iter().zip(&weights))
+        .map(|(value, (pull, weight))| value.map(|v| v + pull.gradient / weight))
+        .collect::<Option<Vec<_>>>()?;
+    // An overflow can make a target or the sum of the weights infinite.
+    // The trunk expression then has no batch.
+    evaluation
+        .inputs()
+        .clone()
+        .with_targets(targets)
+        .and_then(|batch| batch.resample(&weights, rows))
+        .ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::csv::{CsvOptions, read_csv};
+    use crate::table::Table;
+
+    /// Returns a table with the inputs `x` and `z` and the outputs `a` and
+    /// `b`, calculated by `f`.
+    fn table(f: impl Fn(f64, f64) -> (f64, f64)) -> Table {
+        let rows: Vec<String> = (0..40)
+            .map(|i| {
+                let (x, z) = (f64::from(i % 8) - 3.5, f64::from(i / 8) - 2.0);
+                let (a, b) = f(x, z);
+                format!("{x},{z},{a},{b}")
+            })
+            .collect();
+        let options = CsvOptions {
+            outputs: vec!["a".to_string(), "b".to_string()],
+            ..CsvOptions::default()
+        };
+        read_csv(format!("x,z,a,b\n{}", rows.join("\n")).as_bytes(), &options).unwrap()
+    }
+
+    fn batch(table: &Table, text: &str) -> Option<Batch> {
+        let candidate = Candidate::parse(text, table).unwrap();
+        Site::Trunk(0)
+            .batch(&candidate, &Evaluation::new(table))
+            .map(Cow::into_owned)
+    }
+
+    #[test]
+    fn trunk_targets_are_the_values_that_the_outputs_need() {
+        // The outputs are linear in the trunk value, so the first-order
+        // model is exact, and the targets are close to `x * z`.
+        let table = table(|x, z| (2.0 * x * z, 1.0 - x * z));
+        let batch = batch(&table, "t0 = x\na = 2 * t0\nb = 1 - t0").unwrap();
+        let (x, z) = (batch.column("x").unwrap(), batch.column("z").unwrap());
+        batch
+            .targets()
+            .unwrap()
+            .iter()
+            .zip(x.iter().zip(z))
+            .for_each(|(target, (x, z))| {
+                assert!((target - x * z).abs() < 0.02, "{target} for {x} * {z}");
+            });
+    }
+
+    #[test]
+    fn rows_that_no_output_depends_on_have_almost_no_weight() {
+        // The output uses the trunk only where `x` is positive.
+        let table = table(|x, z| (if x > 0.0 { z } else { 0.0 }, 0.0));
+        let batch = batch(&table, "t0 = x\na = {t0 if x > 0; otherwise 0}\nb = 0").unwrap();
+        let ignored = batch
+            .column("x")
+            .unwrap()
+            .iter()
+            .filter(|x| **x < 0.0)
+            .count();
+        assert!(ignored <= 1, "{ignored} rows");
+    }
+
+    #[test]
+    fn a_trunk_with_no_effect_has_no_batch() {
+        let table = table(|x, z| (x, z));
+        assert!(batch(&table, "t0 = x\na = 0 * t0\nb = z").is_none());
+    }
+}

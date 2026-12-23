@@ -7,7 +7,7 @@
 //! constants of a candidate together, with the Levenberg-Marquardt method,
 //! to minimise the loss of the candidate.
 
-use minicas::core::ast::{Node, NodeId};
+use minicas::core::ast::{Node, NodeId, NodeIndex};
 use minicas::stats::{Batch, Program, fittable_constants};
 
 use crate::candidate::{Candidate, trunk_name};
@@ -30,6 +30,20 @@ pub(crate) enum JointFitError {
     /// The candidate has no real value for a row with its first constants.
     #[error("the candidate has no real value for a row")]
     NoValue,
+}
+
+/// Returns the identifiers of the nodes of the expression that are the
+/// variable with the name. `index` is the index of the expression.
+pub(crate) fn variable_ids(index: &NodeIndex, node: &Node, name: &str) -> Vec<NodeId> {
+    index
+        .ids()
+        .filter(|id| {
+            index
+                .node(node, *id)
+                .and_then(Node::as_var)
+                .is_some_and(|var| var.ident() == name)
+        })
+        .collect()
 }
 
 /// One expression of the candidate, with the positions of its fittable
@@ -139,20 +153,9 @@ impl<'a> Problem<'a> {
             .iter()
             .zip(candidate.outputs())
             .map(|(part, node)| {
-                let index = part.program.index();
                 names
                     .iter()
-                    .map(|name| {
-                        index
-                            .ids()
-                            .filter(|id| {
-                                index
-                                    .node(node, *id)
-                                    .and_then(Node::as_var)
-                                    .is_some_and(|var| var.ident() == name)
-                            })
-                            .collect()
-                    })
+                    .map(|name| variable_ids(part.program.index(), node, name))
                     .collect()
             })
             .collect();

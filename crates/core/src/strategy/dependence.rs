@@ -3,24 +3,24 @@
 
 use minicas::stats::{DependenceOptions, dependences};
 
-use super::{Context, Offspring, pick_weighted};
+use super::{Context, Offspring, Site, pick_weighted};
 use crate::candidate::Candidate;
 use crate::rng::SearchRng;
 
-/// Returns candidates with a new dependence of one output on a column.
+/// Returns candidates with a new dependence of one expression on a column.
 /// The dependences with a positive advantage are chosen at random, with a
 /// probability in proportion to the advantage.
 pub(super) fn propose(
     candidate: &Candidate,
-    output: usize,
+    site: Site,
     ctx: &Context<'_>,
     rng: &mut SearchRng,
 ) -> Vec<Offspring> {
-    let Ok(batches) = ctx.evaluation.batches(candidate) else {
+    let Some(batch) = site.batch(candidate, ctx.evaluation) else {
         return Vec::new();
     };
-    let node = &candidate.outputs()[output];
-    let Ok(found) = dependences(node, &batches[output], &DependenceOptions::default()) else {
+    let node = site.node(candidate);
+    let Ok(found) = dependences(node, &batch, &DependenceOptions::default()) else {
         return Vec::new();
     };
     let useful: Vec<_> = found.into_iter().filter(|d| d.advantage() > 0.0).collect();
@@ -32,6 +32,6 @@ pub(super) fn propose(
     )
     .iter()
     .filter_map(|d| d.proposal.apply(node))
-    .map(|changed| Offspring::normal(candidate.with_output(output, changed)))
+    .map(|changed| Offspring::normal(site.replace(candidate, changed)))
     .collect()
 }

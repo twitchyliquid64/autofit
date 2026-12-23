@@ -2,18 +2,18 @@
 
 use minicas::stats::{BatchTrace, Loss, tune_thresholds};
 
-use super::{Context, Offspring};
+use super::{Context, Offspring, Site};
 use crate::candidate::Candidate;
 
-/// Returns the candidate with the best threshold proposal of one output
-/// applied, or nothing if the output has no comparison or no proposal
-/// decreases the loss.
-pub(super) fn propose(candidate: &Candidate, output: usize, ctx: &Context<'_>) -> Vec<Offspring> {
-    let Ok(batches) = ctx.evaluation.batches(candidate) else {
+/// Returns the candidate with the best threshold proposal of one
+/// expression applied, or nothing if the expression has no comparison or
+/// no proposal decreases the loss.
+pub(super) fn propose(candidate: &Candidate, site: Site, ctx: &Context<'_>) -> Vec<Offspring> {
+    let Some(batch) = site.batch(candidate, ctx.evaluation) else {
         return Vec::new();
     };
-    let node = &candidate.outputs()[output];
-    let trace = BatchTrace::collect(node, &batches[output]);
+    let node = site.node(candidate);
+    let trace = BatchTrace::collect(node, &batch);
     let Ok(proposals) = tune_thresholds(&trace, Loss::SquaredError) else {
         return Vec::new();
     };
@@ -22,6 +22,6 @@ pub(super) fn propose(candidate: &Candidate, output: usize, ctx: &Context<'_>) -
         .first()
         .filter(|best| best.gain().is_some_and(|gain| gain > 0.0))
         .and_then(|best| best.apply(node))
-        .map(|tuned| vec![Offspring::normal(candidate.with_output(output, tuned))])
+        .map(|tuned| vec![Offspring::normal(site.replace(candidate, tuned))])
         .unwrap_or_default()
 }

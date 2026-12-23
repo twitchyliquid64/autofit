@@ -301,6 +301,18 @@ impl Candidate {
         }
     }
 
+    /// Returns a copy of the candidate with a different trunk expression at
+    /// `index`.
+    pub(crate) fn with_trunk(&self, index: usize, node: Node) -> Self {
+        let mut trunk = self.trunk.clone();
+        trunk[index] = node;
+        Self {
+            trunk,
+            outputs: self.outputs.clone(),
+            names: Arc::clone(&self.names),
+        }
+    }
+
     /// Returns the candidate with `f` applied to each trunk expression and
     /// each output, or `None` if `f` returns `None` for an expression.
     pub(crate) fn try_map(&self, mut f: impl FnMut(&Node) -> Option<Node>) -> Option<Self> {

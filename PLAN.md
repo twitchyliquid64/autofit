@@ -339,7 +339,7 @@ probability in proportion to the gain, and return one candidate for each.
 | `Snap` | `snap_constants` with the defaults and `max_increase = 1e-9`. |
 | `Mutation` | One random edit from `mutate.rs`. |
 | `Crossover` | Replace a random subtree with a random subtree of the same output of another member, chosen at random from the snapshot. |
-| `Trunk` | Milestone 6. |
+| `Trunk` | Section 9. |
 
 ### Random edits (`mutate.rs`)
 
@@ -612,6 +612,26 @@ autofit completions <shell>
   (`ab + 7/10 c` and `3ba + k (c - m)`), so the full shared part does not
   become a trunk expression in 60 rounds. Members with a smaller trunk
   (`t0 = 0.7c`) do occur.
+
+*(Added after milestone 7.)* The strategies also change trunk expressions.
+
+- `Fit`, `Thresholds`, `Prune`, `Redundancy`, `Affine`, `Split`,
+  `Dependence` and `Snap` change a random `Site` (`strategy/site.rs`): an
+  output or a trunk expression, with equal probability. `Mutation` and
+  `Crossover` still change an output, and the `Trunk` move **Mutate** makes
+  the random edits of a trunk expression.
+- The table has no targets for a trunk expression, so the backward passes
+  of the outputs give them. For one row, `G = sum_k g_k r_k / variance_k`
+  and `H = sum_k g_k^2 / variance_k`, where `g_k` is the derivative of
+  output `k` with respect to the trunk value and `r_k` is its residual. The
+  target is `t + G / (H + m)` with the weight `H + m`, where `m` is 0.001
+  of the mean of `H`. This is one damped Gauss-Newton step.
+- A minicas `Batch` has no weights, so `Batch::resample` draws the rows in
+  proportion to the weights. Every minicas function then works on a trunk
+  expression without change.
+- The targets are exact for an output that is linear in the trunk value,
+  and first-order for other outputs. `finish` calculates the true loss, so
+  a wrong target costs time but does not give a wrong score.
 
 ## 10. Milestones
 

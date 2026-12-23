@@ -8,6 +8,7 @@ mod fit;
 mod mutation;
 mod prune;
 mod redundancy;
+mod site;
 mod snap;
 mod split;
 mod thresholds;
@@ -24,6 +25,7 @@ use crate::finish::FitEffort;
 use crate::mutate::Variables;
 use crate::objective::Objective;
 use crate::rng::SearchRng;
+use site::Site;
 
 /// The kind of a strategy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -40,7 +42,7 @@ pub enum StrategyKind {
     Redundancy,
     /// Add an offset and a scale to a subexpression.
     Affine,
-    /// Make an output a piecewise function where the residual changes
+    /// Make an expression a piecewise function where the residual changes
     /// sign.
     Split,
     /// Make a subexpression depend on a column of the table.
@@ -293,8 +295,10 @@ impl Offspring {
 }
 
 /// Returns the new candidates of the strategy for the member, or none if
-/// the strategy does not apply to the member. A strategy other than
-/// `Trunk` changes one output, which it selects at random.
+/// the strategy does not apply to the member. `Mutation` and `Crossover`
+/// change a random output. `Trunk` selects the expressions that it
+/// changes. Each other strategy changes a random output or trunk
+/// expression.
 pub(crate) fn propose(
     kind: StrategyKind,
     member: &Scored,
@@ -302,18 +306,19 @@ pub(crate) fn propose(
     rng: &mut SearchRng,
 ) -> Vec<Offspring> {
     let candidate = member.candidate();
-    let output = rng.random_range(0..candidate.outputs().len());
+    let output = |rng: &mut SearchRng| rng.random_range(0..candidate.outputs().len());
+    let site = |rng: &mut SearchRng| Site::choose(candidate, rng);
     match kind {
-        StrategyKind::Fit => fit::propose(candidate, output, rng),
-        StrategyKind::Thresholds => thresholds::propose(candidate, output, ctx),
-        StrategyKind::Prune => prune::propose(candidate, output, ctx),
-        StrategyKind::Redundancy => redundancy::propose(candidate, output, ctx, rng),
-        StrategyKind::Affine => affine::propose(candidate, output, ctx, rng),
-        StrategyKind::Split => split::propose(candidate, output, ctx, rng),
-        StrategyKind::Dependence => dependence::propose(candidate, output, ctx, rng),
-        StrategyKind::Snap => snap::propose(candidate, output, ctx),
-        StrategyKind::Mutation => mutation::propose(candidate, output, ctx, rng),
-        StrategyKind::Crossover => crossover::propose(candidate, output, ctx, rng),
+        StrategyKind::Fit => fit::propose(candidate, site(rng), rng),
+        StrategyKind::Thresholds => thresholds::propose(candidate, site(rng), ctx),
+        StrategyKind::Prune => prune::propose(candidate, site(rng), ctx),
+        StrategyKind::Redundancy => redundancy::propose(candidate, site(rng), ctx, rng),
+        StrategyKind::Affine => affine::propose(candidate, site(rng), ctx, rng),
+        StrategyKind::Split => split::propose(candidate, site(rng), ctx, rng),
+        StrategyKind::Dependence => dependence::propose(candidate, site(rng), ctx, rng),
+        StrategyKind::Snap => snap::propose(candidate, site(rng), ctx),
+        StrategyKind::Mutation => mutation::propose(candidate, output(rng), ctx, rng),
+        StrategyKind::Crossover => crossover::propose(candidate, output(rng), ctx, rng),
         StrategyKind::Trunk => trunk::propose(candidate, ctx, rng),
     }
 }
@@ -367,6 +372,28 @@ mod tests {
         donors: &[&str],
         seeds: std::ops::Range<u64>,
     ) -> (Scored, Vec<Scored>) {
+        run_where(kind, table, text, donors, seeds, |_, _| true)
+    }
+
+    /// Runs the strategy as [`run`] does, and keeps only the candidates
+    /// that change the trunk and no output.
+    fn run_on_trunk(kind: StrategyKind, table: &Table, text: &str) -> (Scored, Vec<Scored>) {
+        run_where(kind, table, text, &[], 0..8, |member, changed| {
+            member.outputs() == changed.outputs() && member.trunk() != changed.trunk()
+        })
+    }
+
+    /// Runs the strategy as [`run`] does, and keeps only the candidates for
+    /// which `keep` returns true. `keep` gets the member and the new
+    /// candidate before the post-processing.
+    fn run_where(
+        kind: StrategyKind,
+        table: &Table,
+        text: &str,
+        donors: &[&str],
+        seeds: std::ops::Range<u64>,
+        keep: impl Fn(&Candidate, &Candidate) -> bool,
+    ) -> (Scored, Vec<Scored>) {
         let evaluation = Evaluation::new(table);
         let objective = NodeCountPenalty::default();
         let member = member(text, &evaluation, &objective);
@@ -389,6 +416,7 @@ mod tests {
                 let mut rng = SearchRng::seed_from_u64(seed);
                 propose(kind, &member, &ctx, &mut rng)
             })
+            .filter(|o| keep(member.candidate(), &o.candidate))
             .filter_map(|o| {
                 let mut events = Events::default();
                 finish(
@@ -512,6 +540,97 @@ mod tests {
         );
         assert!(member.loss().total() > 0.1);
         assert!(best_loss(&results) < 1e-9, "{}", best_loss(&results));
+    }
+
+    /// Returns a table with the inputs `x` and `z` and the output `y`,
+    /// calculated by `f`.
+    fn table_of(f: impl Fn(f64, f64) -> f64) -> Table {
+        let rows = (0..40).map(|i| {
+            let (x, z) = (f64::from(i % 8) - 3.5, f64::from(i / 8) - 2.0);
+            vec![x, z, f(x, z)]
+        });
+        table("x,z,y", rows)
+    }
+
+    /// Asserts that the strategy decreases the loss to almost zero with a
+    /// change of the trunk only.
+    fn assert_improves_trunk(kind: StrategyKind, table: &Table, text: &str) {
+        let (member, results) = run_on_trunk(kind, table, text);
+        assert!(member.loss().total() > 1e-3, "{}", member.loss().total());
+        assert!(best_loss(&results) < 1e-9, "{kind}: {results:?}");
+    }
+
+    #[test]
+    fn dependence_changes_a_trunk_expression() {
+        let table = table_of(|x, z| (x + z + 5.0).powi(2));
+        assert_improves_trunk(
+            StrategyKind::Dependence,
+            &table,
+            "t0 = x + 5\ny = pow(t0, 2)",
+        );
+    }
+
+    #[test]
+    fn affine_changes_a_trunk_expression() {
+        let table = table_of(|x, _| (x + 6.0).powi(2));
+        assert_improves_trunk(StrategyKind::Affine, &table, "t0 = x\ny = pow(t0, 2)");
+    }
+
+    #[test]
+    fn split_changes_a_trunk_expression() {
+        let table = table_of(|x, z| if x < 0.0 { z - 3.0 } else { z + 3.0 });
+        assert_improves_trunk(StrategyKind::Split, &table, "t0 = 0 * x\ny = 3 * t0 + z");
+    }
+
+    #[test]
+    fn thresholds_changes_a_trunk_expression() {
+        let table = table_of(|x, z| if x < 2.0 { z } else { z + 20.0 });
+        assert_improves_trunk(
+            StrategyKind::Thresholds,
+            &table,
+            "t0 = {0 if x < 0; otherwise 10}\ny = 2 * t0 + z",
+        );
+    }
+
+    #[test]
+    fn fit_perturbs_a_trunk_expression() {
+        let table = table_of(|x, z| (3.0 * x + 1.0) * z);
+        assert_improves_trunk(StrategyKind::Fit, &table, "t0 = 2 * x + 2\ny = t0 * z");
+    }
+
+    #[test]
+    fn snap_changes_a_trunk_expression() {
+        let table = table_of(|x, z| 3.0 * x * z);
+        let (_, results) = run_on_trunk(StrategyKind::Snap, &table, "t0 = 2.9999 * x\ny = t0 * z");
+        assert!(
+            results
+                .iter()
+                .any(|r| r.candidate().trunk()[0].to_string() == "3x"),
+            "{results:?}"
+        );
+    }
+
+    #[test]
+    fn prune_and_redundancy_make_a_trunk_expression_smaller() {
+        let table = table_of(|x, z| (2.0 * x + 1.0) * z);
+        [
+            (StrategyKind::Prune, "t0 = max(2 * x + 1, -100)\ny = t0 * z"),
+            (
+                StrategyKind::Redundancy,
+                "t0 = 3/4 * x * (8/3) + 1\ny = t0 * z",
+            ),
+        ]
+        .into_iter()
+        .for_each(|(kind, text)| {
+            let (member, results) = run_on_trunk(kind, &table, text);
+            assert!(
+                results.iter().any(|r| {
+                    r.candidate().node_count() < member.candidate().node_count()
+                        && r.loss().total() < 1e-9
+                }),
+                "{kind}: {results:?}"
+            );
+        });
     }
 
     #[test]

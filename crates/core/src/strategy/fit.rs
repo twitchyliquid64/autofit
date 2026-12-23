@@ -5,7 +5,7 @@ use minicas::core::ast::Node;
 use minicas::stats::{Program, fittable_constants};
 use rand::RngExt;
 
-use super::Offspring;
+use super::{Offspring, Site};
 use crate::candidate::Candidate;
 use crate::finish::FitEffort;
 use crate::rng::SearchRng;
@@ -39,13 +39,13 @@ fn perturb(node: &Node, rng: &mut SearchRng) -> Option<Node> {
 }
 
 /// Returns the candidate unchanged, for a fit with more iterations, and
-/// copies with random starting values for the constants of one output.
-/// Returns nothing if the output has no fittable constant.
+/// copies with random starting values for the constants of one
+/// expression. Returns nothing if the expression has no fittable constant.
 ///
 /// A copy that reaches the same minimum has the same structure and a
 /// score that is not better, so the population rejects it.
-pub(super) fn propose(candidate: &Candidate, output: usize, rng: &mut SearchRng) -> Vec<Offspring> {
-    let node = &candidate.outputs()[output];
+pub(super) fn propose(candidate: &Candidate, site: Site, rng: &mut SearchRng) -> Vec<Offspring> {
+    let node = site.node(candidate);
     if fittable_constants(node).is_empty() {
         return Vec::new();
     }
@@ -54,7 +54,7 @@ pub(super) fn propose(candidate: &Candidate, output: usize, rng: &mut SearchRng)
         effort: FitEffort::Long,
     };
     let restarts = (0..RESTARTS).filter_map(|_| {
-        perturb(node, rng).map(|start| Offspring::normal(candidate.with_output(output, start)))
+        perturb(node, rng).map(|start| Offspring::normal(site.replace(candidate, start)))
     });
     std::iter::once(long).chain(restarts).collect()
 }
