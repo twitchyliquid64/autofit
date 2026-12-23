@@ -269,11 +269,12 @@ impl Edit {
         match self {
             // The only edit that adds each kind of operation.
             Self::ReplaceSubtree => 3.0,
+            // No strategy adds a minimum or a maximum.
+            Self::WrapLimit => 4.0,
             // These edits make the expression smaller.
             Self::Hoist => 2.0,
             Self::HoistDeep | Self::Collapse => 1.5,
             Self::MultiplyEmbedding
-            | Self::WrapLimit
             | Self::ReplaceVariable
             | Self::ChangeOperator
             | Self::WrapNonlinear

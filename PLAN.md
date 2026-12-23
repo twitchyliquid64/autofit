@@ -409,7 +409,19 @@ probability in proportion to the gain, and return one candidate for each.
   limit, and no test was faster. Over 8 difficult problems, 16 seeds and 40
   rounds: constant 80 of 128, `Slowing` from 48 72, `Slowing` from 32 66.
   Over 40 seeds, 1 node every 4 rounds from 40 recovered 185 of 320, and
-  the constant limit 195. Open: a comparison with runs of about 150 rounds.
+  the constant limit 195.
+  In runs of 150 rounds there is no clear difference. Over the same 8
+  problems and 32 seeds: constant 206 of 256 in 4953 s of CPU time,
+  `Slowing` from 52 209 in 4393 s, `Slowing` from 40 210 in 4707 s.
+- *(Test of the weights.)* 15 changes of the strategy weights and the edit
+  weights, over 13 difficult problems and 16 seeds. The defaults recovered
+  151 of 208 runs. 14 of the changes recovered 142 to 157, so most weights
+  have little effect. The increase of
+  `WrapLimit` was the only one with a clear effect on new seeds. Over 40 new
+  seeds: a weight of 1 recovered 385 of 520, 2.5 recovered 399, and 4
+  recovered 408. Over all problems and 20 more seeds, 1 recovered 1129 of
+  1260 and 4 recovered 1142. The default is 4. `Mutation` 2 (382 of 520)
+  and `Ratio` 1.2 (381 of 520) had no effect.
 
 ### Common post-processing
 
@@ -757,9 +769,9 @@ one passes its tests.
    `product_with_a_ratio` went from 6 to 48 of 48. Not recovered with a
    useful rate: `root_plus_variable`, `quadratic_formula`,
    `sum_of_two_ratios` and `three_outputs_with_a_shared_condition`.)*
-   *(Open: the weight of `Ratio`. The default is 0.5. A weight of 0.1 also
-   recovered `rational` with 24 of 24 seeds and `hypotenuse` with 23 of 24.
-   The comparison of the weights 0, 0.1, 0.25 and 0.5 is not complete.)*
+   *(The weight of `Ratio` stays 0.5. Over 13 difficult problems, 0.15
+   recovered 148 of 208 runs, 0.5 recovered 151 and 1.2 recovered 156. On
+   new seeds 1.2 was not better than 0.5.)*
 
 ## 11. Rules for whoever implements this
 
