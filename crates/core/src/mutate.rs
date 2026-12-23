@@ -268,26 +268,30 @@ impl Edit {
     fn weight(self) -> f64 {
         match self {
             // The only edit that adds each kind of operation.
-            Self::ReplaceSubtree => 3.0,
+            Self::ReplaceSubtree => 1.5,
             // No strategy adds a minimum or a maximum.
             Self::WrapLimit => 4.0,
-            // These edits make the expression smaller.
+            // This edit makes the expression smaller.
             Self::Hoist => 2.0,
-            Self::HoistDeep | Self::Collapse => 1.5,
+            // These edits make the expression smaller, but few of the
+            // solutions of the test problems come from them.
+            Self::HoistDeep | Self::Collapse => 0.7,
+            // Many of the solutions of the test problems come from these
+            // edits.
+            Self::AddProduct | Self::ChangeExponent => 1.5,
             Self::MultiplyEmbedding
             | Self::ReplaceVariable
             | Self::ChangeOperator
             | Self::WrapNonlinear
             | Self::CombineVariable
-            | Self::ChangeExponent
             | Self::WrapEmbedding
-            | Self::AddProduct
             | Self::MultiplyLinear
+            | Self::AddPolynomial
             | Self::AddEmbedding => 1.0,
             // The fit and the affine strategy do most of this work.
             Self::WrapAffine => 0.5,
-            // These edits add many nodes.
-            Self::AddPolynomial | Self::WrapPolynomial => 0.5,
+            // This edit adds many nodes.
+            Self::WrapPolynomial => 0.8,
         }
     }
 

@@ -422,6 +422,23 @@ probability in proportion to the gain, and return one candidate for each.
   recovered 408. Over all problems and 20 more seeds, 1 recovered 1129 of
   1260 and 4 recovered 1142. The default is 4. `Mutation` 2 (382 of 520)
   and `Ratio` 1.2 (381 of 520) had no effect.
+- *(Weights from the solutions.)* A trace of the ancestors of 894 solutions
+  gives the part of each edit in the solutions. The new weights are nearer
+  to these parts: `ReplaceSubtree` 1.5 (was 3), `HoistDeep` and `Collapse`
+  0.7 (1.5), `AddProduct` and `ChangeExponent` 1.5 (1), `AddPolynomial` 1
+  (0.5), `WrapPolynomial` 0.8 (0.5). Over 13 difficult problems and 96 new
+  seeds, they recovered 1016 of 1248 runs, and the old weights 980. Over all
+  problems and 16 more seeds: 966 and 953 of 1024. `limited_polynomial` has
+  the largest increase, from 24 to 42 of 96. New strategy weights from the
+  same trace gave no clear increase (493 and 486 of 624), and none together
+  with the edit weights.
+- *(Test of a bias for stagnation.)* When the moving average of the score
+  improvement was near 0, the test increased the weights of the strategies
+  that make new structures and decreased the weights of the strategies that
+  refine. Over 12 difficult problems, 48 seeds and 60 rounds: no bias 493 of
+  576, factor 2 498, factor 4 490, the reverse bias 484, and factor 3 with
+  the average of the ancestors of each candidate 502. These differences are
+  not larger than the noise, so the search does not have this bias.
 
 ### Common post-processing
 
