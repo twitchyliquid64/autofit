@@ -7,8 +7,8 @@
 //! constants of a candidate together, with the Levenberg-Marquardt method,
 //! to minimise the loss of the candidate.
 
-use minicas::core::ast::{Node, NodeId, NodeIndex};
-use minicas::stats::{Batch, Program, fittable_constants};
+use minicas::core::ast::{Node, NodeId};
+use minicas::stats::{Block, BlockEvaluator, Pass, Program, fittable_constants};
 
 use crate::candidate::{Candidate, trunk_name};
 use crate::evaluate::Evaluation;
@@ -29,20 +29,6 @@ pub(crate) enum JointFitError {
     NoValue,
 }
 
-/// Returns the identifiers of the nodes of the expression that are the
-/// variable with the name. `index` is the index of the expression.
-pub(crate) fn variable_ids(index: &NodeIndex, node: &Node, name: &str) -> Vec<NodeId> {
-    index
-        .ids()
-        .filter(|id| {
-            index
-                .node(node, *id)
-                .and_then(Node::as_var)
-                .is_some_and(|var| var.ident() == name)
-        })
-        .collect()
-}
-
 /// One expression of the candidate, with the positions of its fittable
 /// constants in the parameter vector.
 struct Part {
@@ -50,9 +36,11 @@ struct Part {
     /// The value of each constant of the program, in the order of
     /// `program.constant_ids()`.
     constants: Vec<f64>,
-    /// For each fittable constant: its position in `constants` and its
-    /// identifier.
-    fittable: Vec<(usize, NodeId)>,
+    /// The position in `constants` of each fittable constant.
+    fittable: Vec<usize>,
+    /// For each constant, its position in `fittable`, or `None` if the fit
+    /// does not change it.
+    parameter_of: Vec<Option<usize>>,
     /// The position of the first parameter of this part in the parameter
     /// vector.
     offset: usize,
@@ -66,17 +54,18 @@ impl Part {
         let constants: Vec<f64> = program
             .constants(node)
             .expect("the program is the program of the expression");
-        let fittable = fittable_constants(node)
+        let fittable: Vec<usize> = fittable_constants(node)
             .into_iter()
-            .filter_map(|id| {
-                let position = program.constant_ids().iter().position(|c| *c == id)?;
-                Some((position, id))
-            })
+            .filter_map(|id| program.constant_ids().iter().position(|c| *c == id))
+            .collect();
+        let parameter_of = (0..constants.len())
+            .map(|position| fittable.iter().position(|p| *p == position))
             .collect();
         Self {
             program,
             constants,
             fittable,
+            parameter_of,
             offset,
         }
     }
@@ -88,7 +77,7 @@ impl Part {
         self.fittable
             .iter()
             .zip(&parameters[self.offset..])
-            .for_each(|((position, _), value)| constants[*position] = *value);
+            .for_each(|(position, value)| constants[*position] = *value);
         constants
     }
 
@@ -96,8 +85,36 @@ impl Part {
     fn parameters(&self) -> impl Iterator<Item = f64> + '_ {
         self.fittable
             .iter()
-            .map(|(position, _)| self.constants[*position])
+            .map(|position| self.constants[*position])
     }
+}
+
+/// Adds the derivatives with respect to the parameters of the part for the
+/// sample at `row` of the block to `out`, which has one item for each
+/// parameter of the part. `buffer` is a list that the function overwrites.
+fn add_derivatives(
+    part: &Part,
+    block: &Block<'_, f64>,
+    row: usize,
+    buffer: &mut Vec<(usize, f64)>,
+    out: &mut [f64],
+) {
+    buffer.clear();
+    block.derivatives(row, buffer);
+    buffer.iter().for_each(|(position, derivative)| {
+        if let Some(j) = part.parameter_of[*position] {
+            out[j] += derivative;
+        }
+    });
+}
+
+/// The evaluators of the expressions of a [`Problem`]. They keep their
+/// buffers for the whole fit.
+struct Evaluators<'p> {
+    trunk: Vec<BlockEvaluator<'p, f64>>,
+    /// The batch of each evaluator has the targets of the output, and one
+    /// column for each trunk expression.
+    outputs: Vec<BlockEvaluator<'p, f64>>,
 }
 
 /// The loss of the candidate at one parameter vector, with the normal
@@ -105,7 +122,9 @@ impl Part {
 struct Linearisation {
     loss: f64,
     /// `J^T J`, row by row, where `J` is the derivative of the scaled
-    /// values with respect to the parameters.
+    /// values with respect to the parameters. The matrix is symmetric. Only
+    /// the diagonal and the values below it are calculated, and the other
+    /// values are 0.
     jtj: Vec<Vec<f64>>,
     /// `J^T r`, where `r` is the scaled residuals.
     jtr: Vec<f64>,
@@ -148,11 +167,10 @@ impl<'a> Problem<'a> {
         let names: Vec<String> = (0..trunk.len()).map(trunk_name).collect();
         let uses = outputs
             .iter()
-            .zip(candidate.outputs())
-            .map(|(part, node)| {
+            .map(|part| {
                 names
                     .iter()
-                    .map(|name| variable_ids(part.program.index(), node, name))
+                    .map(|name| part.program.variable_ids(name).collect())
                     .collect()
             })
             .collect();
@@ -174,85 +192,147 @@ impl<'a> Problem<'a> {
             .collect()
     }
 
+    /// Returns the evaluators of the expressions. The column of each trunk
+    /// expression is 0 until [`Problem::set_trunk`] sets it.
+    fn evaluators(&self) -> Evaluators<'_> {
+        let rows = self.evaluation.inputs().sample_count();
+        let columns: Vec<(String, Vec<f64>)> = (0..self.trunk.len())
+            .map(|i| (trunk_name(i), vec![0.0; rows]))
+            .collect();
+        Evaluators {
+            trunk: self
+                .trunk
+                .iter()
+                .map(|part| part.program.block_evaluator(self.evaluation.inputs()))
+                .collect(),
+            outputs: self
+                .outputs
+                .iter()
+                .zip(&self.uses)
+                .enumerate()
+                .map(|(k, (part, uses))| {
+                    let batch = self
+                        .evaluation
+                        .table()
+                        .batch_for(Some(k), &columns)
+                        .expect("the values are finite and the trunk names are reserved");
+                    BlockEvaluator::with_sensitivities(&part.program, &batch, &uses.concat())
+                })
+                .collect(),
+        }
+    }
+
+    /// Sets the column of each trunk expression in the evaluator of the
+    /// output `k`, if the output uses the trunk expression.
+    fn set_trunk<'v>(
+        &self,
+        k: usize,
+        evaluator: &mut BlockEvaluator<'_, f64>,
+        trunk: impl Iterator<Item = &'v [f64]>,
+    ) {
+        trunk
+            .zip(&self.uses[k])
+            .enumerate()
+            .filter(|(_, (_, ids))| !ids.is_empty())
+            .for_each(|(i, (values, _))| {
+                evaluator
+                    .set_column(&trunk_name(i), values)
+                    .expect("the output uses the trunk expression and the batch has its column");
+            });
+    }
+
+    /// Returns the factor of the squared residuals of the output `k` in the
+    /// loss.
+    fn scale(&self, k: usize) -> f64 {
+        let rows = self.evaluation.inputs().sample_count();
+        1.0 / (rows as f64 * self.evaluation.variances()[k])
+    }
+
     /// Returns the loss and the normal equations at the parameters, or
     /// `None` if the candidate has no real value for a row.
-    fn linearise(&self, parameters: &[f64]) -> Option<Linearisation> {
-        let inputs: &Batch = self.evaluation.inputs();
-        let rows = inputs.sample_count();
+    fn linearise(
+        &self,
+        evaluators: &mut Evaluators<'_>,
+        parameters: &[f64],
+    ) -> Option<Linearisation> {
+        let rows = self.evaluation.inputs().sample_count();
+        let mut buffer = Vec::new();
         // The value of each trunk expression for each row, and its
-        // derivative with respect to each parameter of the trunk
-        // expression.
-        let trunk: Vec<(Vec<f64>, Vec<Vec<f64>>)> = self
+        // derivatives with respect to the parameters of the trunk
+        // expression, row by row.
+        let trunk: Vec<(Vec<f64>, Vec<f64>)> = self
             .trunk
             .iter()
-            .map(|part| {
-                let constants = part.constants_with(parameters);
-                let mut evaluator = part.program.evaluator::<f64>(inputs);
-                (0..rows)
-                    .map(|row| {
-                        let backward = evaluator.forward(row, &constants)?.backward();
-                        let value = backward.value(part.program.index().root())?.real()?;
-                        let derivatives = part
-                            .fittable
-                            .iter()
-                            .map(|(_, id)| backward.sensitivity(*id).unwrap_or(0.0))
-                            .collect();
-                        value.is_finite().then_some((value, derivatives))
+            .zip(&mut evaluators.trunk)
+            .map(|(part, evaluator)| {
+                let width = part.fittable.len();
+                let mut values = Vec::with_capacity(rows);
+                let mut derivatives = vec![0.0; rows * width];
+                evaluator
+                    .run(&part.constants_with(parameters), Pass::Backward, |block| {
+                        (0..block.len()).for_each(|row| {
+                            let start = (block.first_sample() + row) * width;
+                            let out = &mut derivatives[start..start + width];
+                            add_derivatives(part, block, row, &mut buffer, out);
+                        });
+                        values.extend((0..block.len()).map_while(|row| block.root(row)));
                     })
-                    .collect::<Option<Vec<_>>>()
-                    .map(|rows| rows.into_iter().unzip())
+                    .expect("the part has a value for each constant");
+                (values.len() == rows).then_some((values, derivatives))
             })
             .collect::<Option<Vec<_>>>()?;
-        let extra: Vec<(String, Vec<f64>)> = trunk
-            .iter()
-            .enumerate()
-            .map(|(i, (values, _))| (trunk_name(i), values.clone()))
-            .collect();
         let mut result = Linearisation {
             loss: 0.0,
             jtj: vec![vec![0.0; self.count]; self.count],
             jtr: vec![0.0; self.count],
         };
         let mut gradient = vec![0.0; self.count];
-        for (k, part) in self.outputs.iter().enumerate() {
-            let batch = self
-                .evaluation
-                .table()
-                .batch_for(Some(k), &extra)
-                .expect("the trunk values are finite and the trunk names are reserved");
-            let scale = 1.0 / (rows as f64 * self.evaluation.variances()[k]);
-            let constants = part.constants_with(parameters);
-            let mut evaluator = part.program.evaluator::<f64>(&batch);
-            for row in 0..rows {
-                let backward = evaluator.forward(row, &constants)?.backward();
-                let residual = backward.residual().filter(|r| r.is_finite())?;
-                gradient.iter_mut().for_each(|g| *g = 0.0);
-                part.fittable.iter().enumerate().for_each(|(j, (_, id))| {
-                    gradient[part.offset + j] = backward.sensitivity(*id).unwrap_or(0.0);
-                });
-                self.uses[k].iter().zip(&self.trunk).zip(&trunk).for_each(
-                    |((ids, trunk_part), (_, derivatives))| {
-                        let through: f64 = ids
-                            .iter()
-                            .map(|id| backward.sensitivity(*id).unwrap_or(0.0))
-                            .sum();
-                        derivatives[row]
-                            .iter()
-                            .enumerate()
-                            .for_each(|(j, d)| gradient[trunk_part.offset + j] += through * d);
-                    },
-                );
-                result.loss += scale * residual * residual;
-                gradient.iter().enumerate().for_each(|(a, ga)| {
-                    if *ga != 0.0 {
-                        result.jtr[a] += scale * ga * residual;
-                        result.jtj[a]
-                            .iter_mut()
-                            .zip(&gradient)
-                            .for_each(|(cell, gb)| *cell += scale * ga * gb);
+        for (k, (part, evaluator)) in self.outputs.iter().zip(&mut evaluators.outputs).enumerate() {
+            self.set_trunk(k, evaluator, trunk.iter().map(|(values, _)| &values[..]));
+            let scale = self.scale(k);
+            let own = part.offset..part.offset + part.fittable.len();
+            evaluator
+                .run(&part.constants_with(parameters), Pass::Backward, |block| {
+                    // The derivatives with respect to each use of each trunk
+                    // expression. A use that has an effect only through a
+                    // condition has none.
+                    let uses: Vec<Vec<&[f64]>> = self.uses[k]
+                        .iter()
+                        .map(|ids| {
+                            ids.iter()
+                                .filter_map(|id| block.sensitivities(*id))
+                                .collect()
+                        })
+                        .collect();
+                    for row in 0..block.len() {
+                        // The loss is not a number if a row has no value.
+                        let residual = block.residual(row).unwrap_or(f64::NAN);
+                        gradient.fill(0.0);
+                        add_derivatives(part, block, row, &mut buffer, &mut gradient[own.clone()]);
+                        uses.iter().zip(&self.trunk).zip(&trunk).for_each(
+                            |((columns, trunk_part), (_, derivatives))| {
+                                let through: f64 = columns.iter().map(|column| column[row]).sum();
+                                let width = trunk_part.fittable.len();
+                                let start = (block.first_sample() + row) * width;
+                                gradient[trunk_part.offset..]
+                                    .iter_mut()
+                                    .zip(&derivatives[start..start + width])
+                                    .for_each(|(g, d)| *g += through * d);
+                            },
+                        );
+                        result.loss += scale * residual * residual;
+                        gradient.iter().enumerate().for_each(|(a, ga)| {
+                            if *ga != 0.0 {
+                                result.jtr[a] += scale * ga * residual;
+                                result.jtj[a]
+                                    .iter_mut()
+                                    .zip(&gradient[..=a])
+                                    .for_each(|(cell, gb)| *cell += scale * ga * gb);
+                            }
+                        });
                     }
-                });
-            }
+                })
+                .expect("the part has a value for each constant");
         }
         result.loss.is_finite().then_some(result)
     }
@@ -260,49 +340,42 @@ impl<'a> Problem<'a> {
     /// Returns the loss at the parameters, or `None` if the candidate has
     /// no real value for a row. It is the same value as the loss of
     /// [`Problem::linearise`], without the cost of the derivatives.
-    fn loss(&self, parameters: &[f64]) -> Option<f64> {
-        let inputs = self.evaluation.inputs();
-        let rows = inputs.sample_count();
-        let extra: Vec<(String, Vec<f64>)> = self
+    fn loss(&self, evaluators: &mut Evaluators<'_>, parameters: &[f64]) -> Option<f64> {
+        let rows = self.evaluation.inputs().sample_count();
+        let trunk: Vec<Vec<f64>> = self
             .trunk
             .iter()
-            .enumerate()
-            .map(|(i, part)| {
-                let constants = part.constants_with(parameters);
-                let mut evaluator = part.program.evaluator::<f64>(inputs);
-                (0..rows)
-                    .map(|row| {
-                        evaluator
-                            .forward(row, &constants)?
-                            .root()
-                            .real()
-                            .filter(|v| v.is_finite())
+            .zip(&mut evaluators.trunk)
+            .map(|(part, evaluator)| {
+                let mut values = Vec::with_capacity(rows);
+                evaluator
+                    .run(&part.constants_with(parameters), Pass::Forward, |block| {
+                        values.extend((0..block.len()).map_while(|row| block.root(row)));
                     })
-                    .collect::<Option<Vec<_>>>()
-                    .map(|values| (trunk_name(i), values))
+                    .expect("the part has a value for each constant");
+                (values.len() == rows).then_some(values)
             })
             .collect::<Option<Vec<_>>>()?;
-        self.outputs
+        let loss = self
+            .outputs
             .iter()
+            .zip(&mut evaluators.outputs)
             .enumerate()
-            .try_fold(0.0, |loss, (k, part)| {
-                let batch = self
-                    .evaluation
-                    .table()
-                    .batch_for(Some(k), &extra)
-                    .expect("the trunk values are finite and the trunk names are reserved");
-                let scale = 1.0 / (rows as f64 * self.evaluation.variances()[k]);
-                let constants = part.constants_with(parameters);
-                let mut evaluator = part.program.evaluator::<f64>(&batch);
-                (0..rows).try_fold(loss, |loss, row| {
-                    let residual = evaluator
-                        .forward(row, &constants)?
-                        .residual()
-                        .filter(|r| r.is_finite())?;
-                    Some(loss + scale * residual * residual)
-                })
-            })
-            .filter(|loss: &f64| loss.is_finite())
+            .fold(0.0, |mut loss, (k, (part, evaluator))| {
+                self.set_trunk(k, evaluator, trunk.iter().map(Vec::as_slice));
+                let scale = self.scale(k);
+                evaluator
+                    .run(&part.constants_with(parameters), Pass::Forward, |block| {
+                        loss = (0..block.len()).fold(loss, |loss, row| {
+                            // The loss is not a number if a row has no value.
+                            let residual = block.residual(row).unwrap_or(f64::NAN);
+                            loss + scale * residual * residual
+                        });
+                    })
+                    .expect("the part has a value for each constant");
+                loss
+            });
+        loss.is_finite().then_some(loss)
     }
 
     /// Returns the candidate with the parameters as its constants.
@@ -334,7 +407,8 @@ impl<'a> Problem<'a> {
 
 /// Returns the solution `x` of `a x = b` for a symmetric positive definite
 /// matrix `a`, by the Cholesky decomposition, or `None` if `a` is not
-/// positive definite.
+/// positive definite. The function does not read the values above the
+/// diagonal of `a`.
 pub(crate) fn solve_cholesky(a: &[Vec<f64>], b: &[f64]) -> Option<Vec<f64>> {
     let n = b.len();
     // The lower triangular factor `l` with `a = l l^T`.
@@ -419,8 +493,11 @@ pub(crate) fn joint_fit(
     if problem.count == 0 {
         return Err(JointFitError::NoParameters);
     }
+    let mut evaluators = problem.evaluators();
     let start = problem.parameters();
-    let first = problem.linearise(&start).ok_or(JointFitError::NoValue)?;
+    let first = problem
+        .linearise(&mut evaluators, &start)
+        .ok_or(JointFitError::NoValue)?;
     let mut state = (start, first);
     let mut damping = INITIAL_DAMPING;
     for _ in 0..max_iterations {
@@ -431,13 +508,13 @@ pub(crate) fn joint_fit(
             .find_map(|d| {
                 let delta = step(current, d)?;
                 let next: Vec<f64> = parameters.iter().zip(&delta).map(|(p, s)| p + s).collect();
-                let loss = problem.loss(&next)?;
+                let loss = problem.loss(&mut evaluators, &next)?;
                 (loss < current.loss).then_some((d, next))
             });
         let Some((used, next)) = accepted else {
             break;
         };
-        let Some(linearisation) = problem.linearise(&next) else {
+        let Some(linearisation) = problem.linearise(&mut evaluators, &next) else {
             break;
         };
         let decrease = current.loss - linearisation.loss;
@@ -469,10 +546,13 @@ mod tests {
         let candidate =
             Candidate::parse("t0 = 2x - 3/7\na = t0 * t0\nb = t0 / 3 + x", &table).unwrap();
         let problem = Problem::new(&candidate, &evaluation);
+        let mut evaluators = problem.evaluators();
         let parameters = problem.parameters();
         assert_eq!(
-            problem.loss(&parameters),
-            problem.linearise(&parameters).map(|l| l.loss)
+            problem.loss(&mut evaluators, &parameters),
+            problem
+                .linearise(&mut evaluators, &parameters)
+                .map(|l| l.loss)
         );
     }
 

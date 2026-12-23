@@ -1,7 +1,7 @@
 # autofit plan
 
 autofit reads a table of empirical data and searches for
-[minicas](https://docs.rs/minicas/0.5.5/minicas/) expressions that calculate
+[minicas](https://docs.rs/minicas/0.6.0/minicas/) expressions that calculate
 the output columns from the input columns. The search is a long-running,
 multi-threaded evolutionary search that keeps a population of candidates:
 the best by score (the elite set) and others that are structurally different
@@ -696,6 +696,13 @@ the fit of one output:
 With 16 other seeds, 1e-12 and 1e-4 for the fit of one output recovered 76
 and 79 of 96.
 
+*(Changed with minicas 0.6.0.)* The joint fit uses `BlockEvaluator`, which
+evaluates many rows together. The evaluators live for the whole fit, and
+`set_column` replaces the values of the trunk expressions. The CPU time for
+one round fell from 218 ms to 190 ms over the 6 difficult problems, and from
+233 ms to 189 ms over 3 problems with several outputs. The number of
+recovered seeds of each problem did not change.
+
 *(Added after milestone 7.)*
 
 - After the fit, `finish` tunes the constants of the comparisons with
@@ -886,7 +893,7 @@ one passes its tests.
 - Keep `autofit-core` free of printing, file access (except through
   `io::Read`/`io::Write` arguments) and `clap`.
 - When this plan and the minicas API disagree, the API is right. Read the
-  docs at <https://docs.rs/minicas-stats/0.5.5/minicas_stats/> or the source
+  docs at <https://docs.rs/minicas-stats/0.6.0/minicas_stats/> or the source
   in `~/projects/minicas`, adjust, and note the change in this file.
 - Update this file when a decision changes. Mark a finished milestone with
   "(done)" in its heading line.

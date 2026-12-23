@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 
 use minicas::core::ast::Node;
-use minicas::stats::{Batch, BatchTrace, Program};
+use minicas::stats::{Batch, BatchTrace, Pass, Program};
 
 use crate::candidate::{Candidate, Model, trunk_name};
 use crate::error::ModelError;
@@ -90,14 +90,14 @@ pub(crate) fn values(node: &Node, batch: &Batch) -> Vec<Option<f64>> {
     let constants: Vec<f64> = program
         .constants(node)
         .expect("the program is the program of the expression");
-    let mut evaluator = program.evaluator::<f64>(batch);
-    (0..batch.sample_count())
-        .map(|row| {
-            evaluator
-                .forward(row, &constants)
-                .and_then(|forward| forward.root().real())
+    let mut values = Vec::with_capacity(batch.sample_count());
+    program
+        .block_evaluator::<f64>(batch)
+        .run(&constants, Pass::Forward, |block| {
+            values.extend((0..block.len()).map(|row| block.root(row)));
         })
-        .collect()
+        .expect("the constants are the constants of the program");
+    values
 }
 
 /// The data that the evaluation of every candidate uses: the table, a

@@ -3,13 +3,12 @@
 
 use std::borrow::Cow;
 
-use minicas::core::ast::Node;
+use minicas::core::ast::{Node, NodeId};
 use minicas::stats::{Batch, ExprStats, Loss, Program};
 use rand::RngExt;
 
 use crate::candidate::{Candidate, Scored, trunk_name};
 use crate::evaluate::{Evaluation, values};
-use crate::joint_fit::variable_ids;
 use crate::rng::SearchRng;
 
 /// The damping of the targets of a trunk expression, as a fraction of the
@@ -153,7 +152,7 @@ fn trunk_batch(
             vec![Pull::default(); rows],
             |mut pulls, ((node, batch), variance)| {
                 let program = Program::new(node);
-                let ids = variable_ids(program.index(), node, &name);
+                let ids: Vec<NodeId> = program.variable_ids(&name).collect();
                 if ids.is_empty() {
                     return Some(pulls);
                 }
