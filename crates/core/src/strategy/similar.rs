@@ -38,7 +38,7 @@ const ROUNDING: f64 = 1e-9;
 
 /// The values of an expression over the sampled rows, with the mean 0 and
 /// the norm 1.
-struct Profile {
+pub(super) struct Profile {
     mean: f64,
     norm: f64,
     unit: Vec<f64>,
@@ -47,7 +47,7 @@ struct Profile {
 impl Profile {
     /// Returns the profile of the values, or `None` if a value is not
     /// finite or if the values do not vary by more than rounding error.
-    fn new(values: &[f64]) -> Option<Self> {
+    pub(super) fn new(values: &[f64]) -> Option<Self> {
         let mean = values.iter().sum::<f64>() / values.len() as f64;
         let norm = values
             .iter()
@@ -63,7 +63,7 @@ impl Profile {
     }
 
     /// Returns the correlation of the two columns.
-    fn correlation(&self, other: &Self) -> f64 {
+    pub(super) fn correlation(&self, other: &Self) -> f64 {
         self.unit.iter().zip(&other.unit).map(|(a, b)| a * b).sum()
     }
 
@@ -71,7 +71,7 @@ impl Profile {
     /// squares fit `scale * variable + offset` to its values, or the
     /// variable alone if the two columns are equal up to rounding error.
     /// `self` is the profile of the variable.
-    fn replacement(&self, other: &Self, variable: Node) -> Option<Node> {
+    pub(super) fn replacement(&self, other: &Self, variable: Node) -> Option<Node> {
         let scale = self.correlation(other) * other.norm / self.norm;
         let offset = other.mean - scale * self.mean;
         if (scale - 1.0).abs() < ROUNDING && offset.abs() < ROUNDING * other.norm {

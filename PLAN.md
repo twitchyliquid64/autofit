@@ -338,6 +338,8 @@ probability in proportion to the gain, and return one candidate for each.
 | `Split` | `residual_splits`. For a split at node `v`, value `a`: replace the output `e` with `{e + c1 if v < a; otherwise e + c2}`, with `c1 = below` and `c2 = above` (the mean residuals). |
 | `Dependence` | `dependences` with the default options; keep results with a positive `advantage()`. Trunk columns are in the batch, so trunk variables are proposed too. |
 | `Ratio` | One of four forms, at random. (1) `p / (1 + q)` or its square root replaces the expression. With `z` as the target or its square, `z = p - z * q` is linear in the constants of the sums `p` and `q`. (2) Such a ratio is added to the expression or replaces one term of it, from a fit to the residuals. (3) `l + root(r, 2)`: a regression of `y^2` on terms `t` and `y * t` finds `l`, then a fit of `(y - l)^2` finds `r`. (4) Partial fractions: a regression on 1, `x` and `1 / (x + m)` for a list of values of `m`. A greedy selection picks 2 to 4 terms for each regression. |
+| `Linearize` | For a nonlinear operation whose values have a squared correlation of at least 0.9 with the values of an operand `e`: replace the operation with `scale * e + offset` from the least squares fit. |
+| `Step` | For nested `min` and `max` with an operand `e`: replace them with `{low if e < a; otherwise high}` if that explains at least 90% of the variance of their values. |
 | `Snap` | `snap_constants` with the defaults and `max_increase = 1e-9`. |
 | `Mutation` | One random edit from `mutate.rs`. |
 | `Crossover` | Replace a random subtree with a random subtree of the same output of another member, chosen at random from the snapshot. |
@@ -450,6 +452,14 @@ probability in proportion to the gain, and return one candidate for each.
   and replacement with 8 rounds of protection 72. No solution had a new
   candidate as an ancestor, so the search does not do this. About 70% of the
   worst 40% are at most 1 round old.
+- *(Linearize and Step, added later.)* Many runs that fail have a smooth
+  approximation of the correct structure: a square with a large offset
+  instead of a linear function, or a steep function between two limits
+  instead of a condition. One use of these strategies made 2 of 10 such
+  results exact. The effect on the recovery is not larger than the noise.
+  Over 6 difficult problems and 16 seeds: weight 0 77 of 96, 0.5 75, 1 73.
+  Over `condition_on_a_sum` and `limited_polynomial` and 40 seeds: weight 0
+  47 of 80, 0.3 51. The default is 0.3.
 
 ### Common post-processing
 

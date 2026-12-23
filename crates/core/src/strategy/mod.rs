@@ -9,6 +9,7 @@ mod mutation;
 mod prune;
 mod ratio;
 mod redundancy;
+mod reshape;
 mod similar;
 mod site;
 mod snap;
@@ -54,6 +55,12 @@ pub enum StrategyKind {
     /// square root of such a ratio, or with a sum plus such a root. Or add
     /// a ratio or a root to the expression.
     Ratio,
+    /// Replace a nonlinear operation with a linear function of its operand
+    /// that has almost the same values.
+    Linearize,
+    /// Replace a minimum or a maximum with a condition that has almost the
+    /// same values.
+    Step,
     /// Replace constants with simple fractions.
     Snap,
     /// Make one random edit.
@@ -76,7 +83,7 @@ pub enum StrategyKind {
 
 impl StrategyKind {
     /// Every kind, in a fixed order.
-    pub const ALL: [StrategyKind; 16] = [
+    pub const ALL: [StrategyKind; 18] = [
         Self::Fit,
         Self::Thresholds,
         Self::Prune,
@@ -85,6 +92,8 @@ impl StrategyKind {
         Self::Split,
         Self::Dependence,
         Self::Ratio,
+        Self::Linearize,
+        Self::Step,
         Self::Snap,
         Self::Mutation,
         Self::Crossover,
@@ -106,6 +115,8 @@ impl StrategyKind {
             Self::Split => "split",
             Self::Dependence => "dependence",
             Self::Ratio => "ratio",
+            Self::Linearize => "linearize",
+            Self::Step => "step",
             Self::Snap => "snap",
             Self::Mutation => "mutation",
             Self::Crossover => "crossover",
@@ -132,6 +143,7 @@ impl StrategyKind {
             | Self::Ratio
             | Self::Snap
             | Self::Crossover => 1.0,
+            Self::Linearize | Self::Step => 0.3,
             Self::Hoist | Self::Share | Self::Inline | Self::TrunkNew | Self::TrunkMutation => 0.2,
         }
     }
@@ -452,6 +464,8 @@ pub(crate) fn propose(
         StrategyKind::Split => split::propose(member, site(rng), ctx, rng),
         StrategyKind::Dependence => dependence::propose(candidate, site(rng), ctx, rng),
         StrategyKind::Ratio => ratio::propose(member, site(rng), ctx, rng),
+        StrategyKind::Linearize => reshape::linearize(candidate, site(rng), ctx, rng),
+        StrategyKind::Step => reshape::step(candidate, site(rng), ctx, rng),
         StrategyKind::Snap => snap::propose(candidate, site(rng), ctx),
         StrategyKind::Mutation => mutation::propose(candidate, output(rng), ctx, rng),
         StrategyKind::Crossover => crossover::propose(candidate, output(rng), ctx, rng),
@@ -634,6 +648,58 @@ mod tests {
             r.candidate().node_count() < member.candidate().node_count() && r.loss().total() < 1e-9
         });
         assert!(fewer.is_some(), "{results:?}");
+    }
+
+    #[test]
+    fn linearize_replaces_a_square_that_is_almost_linear() {
+        let rows = (0..40).map(|x| {
+            let x = f64::from(x) / 10.0;
+            vec![x, 3.0 * x + 1.0]
+        });
+        let table = table("x,y", rows);
+        let (member, results) = run(
+            StrategyKind::Linearize,
+            &table,
+            "y = 3/100 * pow(x + 50, 2) - 75",
+            &[],
+            0..1,
+        );
+        assert!(member.loss().total() > 1e-6);
+        assert!(best_loss(&results) < 1e-9, "{}", best_loss(&results));
+    }
+
+    #[test]
+    fn linearize_does_not_replace_a_square_that_is_not_linear() {
+        let rows = (-20..20).map(|x| vec![f64::from(x), f64::from(x * x)]);
+        let table = table("x,y", rows);
+        let (_, results) = run(StrategyKind::Linearize, &table, "y = pow(x, 2)", &[], 0..4);
+        assert!(results.is_empty(), "{results:?}");
+    }
+
+    #[test]
+    fn step_replaces_a_steep_function_with_a_condition() {
+        let rows = (0..60).map(|i| {
+            let (a, b) = (f64::from(i % 8), f64::from((i * 5) % 11));
+            vec![a, b, if a + b < 7.5 { a } else { 2.0 * b }]
+        });
+        let table = table("a,b,y", rows);
+        let (member, results) = run(
+            StrategyKind::Step,
+            &table,
+            "y = a + min(max(a + b - 69/10, 0), 1) * (2 * b - a)",
+            &[],
+            0..2,
+        );
+        assert!(member.loss().total() > 0.0);
+        assert!(best_loss(&results) < 1e-9, "{}", best_loss(&results));
+    }
+
+    #[test]
+    fn step_does_not_replace_a_maximum_that_is_not_steep() {
+        let rows = (-20..20).map(|x| vec![f64::from(x), f64::from(x.max(0))]);
+        let table = table("x,y", rows);
+        let (_, results) = run(StrategyKind::Step, &table, "y = max(x, 0)", &[], 0..4);
+        assert!(results.is_empty(), "{results:?}");
     }
 
     #[test]
