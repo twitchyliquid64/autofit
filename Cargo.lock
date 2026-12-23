@@ -462,9 +462,9 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "minicas"
-version = "0.5.3"
+version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4c00f79a52b9241d0b703d83bc697da49a40d7682557d7a139f07f132041c5b5"
+checksum = "810f5b48f8b88197a02f3ec2f13e92fc351596fdef40b49739d7aa645e7a40b4"
 dependencies = [
  "minicas-core",
  "minicas-crs",
@@ -473,9 +473,9 @@ dependencies = [
 
 [[package]]
 name = "minicas-core"
-version = "0.5.3"
+version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3949dcfdcc908842f49f716b52d72dc202a650d5e1a4ecec8a287d903a5aad87"
+checksum = "2688b5106f0638c993923c3a48993af4a82f998f221f17a14cdbc9061f589bff"
 dependencies = [
  "itertools 0.16.0",
  "nom",
@@ -489,9 +489,9 @@ dependencies = [
 
 [[package]]
 name = "minicas-crs"
-version = "0.5.3"
+version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f8b0dda436785febc9eaafcf03d3675bf135fa630a4b691ec2563d93de45e749"
+checksum = "bd23c3a2fef0decc108d6bdcdbc8c6577f9ecf0313ae4f6d3a9429db25518b11"
 dependencies = [
  "minicas-core",
  "serde",
@@ -501,9 +501,9 @@ dependencies = [
 
 [[package]]
 name = "minicas-stats"
-version = "0.5.3"
+version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2e4da756f085c8c967fa7bbbe90dd8560b0431de3f3ead4fec4df6aaad72e490"
+checksum = "c24d9ab0525cf75480be847ed93508782dccddd8a45c44ac201931e5b9751f0e"
 dependencies = [
  "minicas-core",
  "thiserror",

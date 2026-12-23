@@ -439,6 +439,17 @@ probability in proportion to the gain, and return one candidate for each.
   576, factor 2 498, factor 4 490, the reverse bias 484, and factor 3 with
   the average of the ancestors of each candidate 502. These differences are
   not larger than the noise, so the search does not have this bias.
+- *(Thresholds in minicas 0.5.4.)* `tune_thresholds` of minicas 0.5.3 tried
+  at most 32 thresholds for each comparison, so a threshold could stay one
+  row from the correct position. Version 0.5.4 finds it. `three_slopes` went
+  from 8 to 16 of 16 seeds (40 rounds).
+- *(Test of fresh candidates.)* In each round, the test replaced some members
+  of the worst 40% that were at least 4 rounds old with new random
+  candidates. The worst member had the highest probability. Over 6 difficult
+  problems, 16 seeds and 40 rounds: no replacement 68 of 96, replacement 68,
+  and replacement with 8 rounds of protection 72. No solution had a new
+  candidate as an ancestor, so the search does not do this. About 70% of the
+  worst 40% are at most 1 round old.
 
 ### Common post-processing
 
