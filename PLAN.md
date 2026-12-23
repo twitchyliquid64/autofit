@@ -679,6 +679,23 @@ round fell from 615 ms to 499 ms, and the search recovered 74 of 96 runs
 instead of 68. A `simplify_probability` of 0.1 gave 486 ms and 65 runs, so
 the default stays 0.25.
 
+*(Early stop of the fit, added later.)* The joint fit made about 26
+iterations for each candidate, and 79% of them decreased the loss by less
+than 1e-4 of its value. The usual fit now stops at such an iteration. The
+fit of the `Fit` strategy keeps the limit 1e-12. Over 6 difficult problems,
+16 seeds and 40 rounds, with the limit for the joint fit and the limit for
+the fit of one output:
+
+| Joint fit | Fit of one output | CPU for one round | Recovered of 96 |
+|---|---|---|---|
+| 1e-12 | 1e-12 | 381 ms | 77 |
+| 1e-4 | 1e-12 | 286 ms | 82 |
+| 1e-4 | 1e-4 (selected) | 219 ms | 76 |
+| 1e-3 | 1e-3 | 217 ms | 73 |
+
+With 16 other seeds, 1e-12 and 1e-4 for the fit of one output recovered 76
+and 79 of 96.
+
 *(Added after milestone 7.)*
 
 - After the fit, `finish` tunes the constants of the comparisons with

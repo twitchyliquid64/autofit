@@ -20,12 +20,14 @@ use crate::objective::Objective;
 use crate::rng::SearchRng;
 use crate::strategy::{StrategyOptions, tune_all};
 
-/// The number of iterations of the fit of the constants.
+/// The effort of the fit of the constants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FitEffort {
-    /// The usual fit: 50 iterations of Levenberg-Marquardt.
+    /// The usual fit: at most 50 iterations of Levenberg-Marquardt, and it
+    /// stops early when the loss decreases slowly.
     Normal,
-    /// A longer fit: 200 iterations. The `Fit` strategy uses it when the
+    /// A longer fit: at most 200 iterations, until the loss is almost
+    /// constant. The `Fit` strategy uses it when the
     /// usual fit did not converge.
     Long,
 }
@@ -36,6 +38,20 @@ impl FitEffort {
         match self {
             Self::Normal => 50,
             Self::Long => 200,
+        }
+    }
+
+    /// Returns the smallest relative decrease of the loss for which the fit
+    /// continues.
+    ///
+    /// Most iterations of a strict fit decrease the loss by less than
+    /// 1e-4 of its value, and most new candidates do not enter the
+    /// population. The `Fit` strategy fits the members with the strict
+    /// limit.
+    fn tolerance(self) -> f64 {
+        match self {
+            Self::Normal => 1e-4,
+            Self::Long => 1e-12,
         }
     }
 }
@@ -252,6 +268,7 @@ fn fit_output(
     let options = FitOptions {
         parameters: Parameters::with_log_scale(node, &log),
         max_iterations: effort.iterations(),
+        tolerance: effort.tolerance(),
         ..FitOptions::default()
     };
     match fit_constants(&BatchTrace::collect(node, batch), &options) {
@@ -327,7 +344,12 @@ fn fit(
     events: &mut Events,
 ) -> Option<Candidate> {
     if !candidate.trunk().is_empty() {
-        return match joint_fit(candidate, evaluation, effort.iterations()) {
+        return match joint_fit(
+            candidate,
+            evaluation,
+            effort.iterations(),
+            effort.tolerance(),
+        ) {
             Ok(fitted) => Some(fitted),
             Err(JointFitError::NoParameters) => Some(candidate.clone()),
             Err(JointFitError::NoValue) => None,

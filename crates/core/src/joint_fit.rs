@@ -17,9 +17,6 @@ use crate::evaluate::Evaluation;
 const INITIAL_DAMPING: f64 = 1e-3;
 /// The fit stops when the damping is larger than this value.
 const MAX_DAMPING: f64 = 1e10;
-/// The fit stops when an iteration decreases the loss by less than this
-/// fraction.
-const TOLERANCE: f64 = 1e-12;
 
 /// An error from [`joint_fit`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -404,7 +401,8 @@ fn step(linearisation: &Linearisation, damping: f64) -> Option<Vec<f64>> {
 /// candidate. The derivative of the residual of output `k` with respect to
 /// a constant `c` of trunk expression `t_i` is the sum over the uses `v` of
 /// `t_i` in output `k` of `d(output)/dv * d(t_i)/dc`. A step is accepted
-/// only if the loss decreases.
+/// only if the loss decreases. The fit stops when an iteration decreases
+/// the loss by less than the fraction `tolerance`.
 ///
 /// # Errors
 ///
@@ -415,6 +413,7 @@ pub(crate) fn joint_fit(
     candidate: &Candidate,
     evaluation: &Evaluation,
     max_iterations: usize,
+    tolerance: f64,
 ) -> Result<Candidate, JointFitError> {
     let problem = Problem::new(candidate, evaluation);
     if problem.count == 0 {
@@ -442,7 +441,7 @@ pub(crate) fn joint_fit(
             break;
         };
         let decrease = current.loss - linearisation.loss;
-        let done = decrease <= TOLERANCE * current.loss;
+        let done = decrease <= tolerance * current.loss;
         damping = (used / 10.0).max(1e-12);
         state = (next, linearisation);
         if done {
@@ -502,7 +501,7 @@ mod tests {
                 minicas::core::ast::fold(&mut node).ok().map(|()| node)
             })
             .unwrap();
-        let fitted = joint_fit(&start, &evaluation, 100).unwrap();
+        let fitted = joint_fit(&start, &evaluation, 100, 1e-12).unwrap();
         let loss = evaluation.loss(&fitted).unwrap().total();
         assert!(loss < 1e-12, "{fitted} has the loss {loss}");
     }
