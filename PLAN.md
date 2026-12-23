@@ -659,6 +659,16 @@ autofit completions <shell>
   8.1 s. The next costs are the fit itself (about 35%) and the big-integer
   arithmetic of `fold` and `simplify` on fitted constants.
 
+*(Changed later.)* A profile showed 42% of the time in the simplification,
+and 26% in the arithmetic of its exact fractions. The simplification before
+the fit and the simplification of the identity now get constants of 20
+significant bits, which makes them about 40% faster. The simplification
+after the fit keeps the exact constants. The sample batch now has 32 rows
+instead of 128. Over 6 difficult problems and 16 seeds, the CPU time for one
+round fell from 615 ms to 499 ms, and the search recovered 74 of 96 runs
+instead of 68. A `simplify_probability` of 0.1 gave 486 ms and 65 runs, so
+the default stays 0.25.
+
 *(Added after milestone 7.)*
 
 - After the fit, `finish` tunes the constants of the comparisons with

@@ -9,7 +9,7 @@ use minicas::core::ast::{Node, Order};
 use minicas::stats::{StructureKey, StructureSignature};
 
 use crate::candidate::{Candidate, trunk_name};
-use crate::finish::simplify;
+use crate::finish::{shorten_constants, simplify};
 
 /// The largest number of nodes of an inlined output that the identity
 /// simplifies.
@@ -31,9 +31,21 @@ fn node_count(node: &Node) -> usize {
 /// simplification fails or the output has more than 100 nodes, the output
 /// keeps the form before the simplification. A candidate with no trunk
 /// gives its outputs.
+///
+/// All constants are short (see [`shorten_constants`]). The key contains
+/// the constants of comparisons and exponents, so a candidate with no
+/// trunk also gets short constants.
 fn inlined_outputs(candidate: &Candidate) -> Vec<Node> {
     if candidate.trunk().is_empty() {
-        return candidate.outputs().to_vec();
+        return candidate
+            .outputs()
+            .iter()
+            .cloned()
+            .map(|mut output| {
+                shorten_constants(&mut output);
+                output
+            })
+            .collect();
     }
     let names: Vec<String> = (0..candidate.trunk().len()).map(trunk_name).collect();
     candidate
@@ -49,6 +61,7 @@ fn inlined_outputs(candidate: &Candidate) -> Vec<Node> {
                     *n = candidate.trunk()[i].clone();
                 }
             });
+            shorten_constants(&mut node);
             if node_count(&node) > MAX_SIMPLIFIED_NODES {
                 return node;
             }
@@ -130,6 +143,13 @@ mod tests {
 
     fn signature(text: &str) -> CandidateSignature {
         CandidateSignature::of(&Candidate::parse(text, &table()).unwrap())
+    }
+
+    #[test]
+    fn a_long_threshold_in_the_trunk_does_not_change_the_key() {
+        let inline = "a = {x * y if x < 1.23456789012345; otherwise y}\nb = x";
+        let trunk = "t0 = {x * y if x < 1.23456789012345; otherwise y}\na = t0\nb = x";
+        assert_eq!(signature(inline).key(), signature(trunk).key());
     }
 
     #[test]

@@ -117,7 +117,7 @@ pub struct Evaluation {
 }
 
 /// The largest number of rows of a sample batch.
-const SAMPLE_ROWS: usize = 128;
+const SAMPLE_ROWS: usize = 32;
 
 impl Evaluation {
     /// Returns the evaluation for the table.
@@ -169,7 +169,7 @@ impl Evaluation {
         &self.inputs
     }
 
-    /// Returns one batch for each output with at most 128 rows of the
+    /// Returns one batch for each output with at most 32 rows of the
     /// table, at equal distances, and no trunk values. The statistics that
     /// only select a method, such as the constants to fit on a log scale,
     /// use these batches, because the statistics of each node are costly.
