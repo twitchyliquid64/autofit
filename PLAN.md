@@ -225,8 +225,12 @@ pub struct NodeCountPenalty { pub per_node: f64 }   // default 0.001
 ```
 
 `NodeCountPenalty`: `score = loss + per_node * nodes`, where `nodes` is the
-total `NodeIndex::node_count()` of the outputs plus the trunk (each trunk
-expression counted once). The loss is relative to the variance, so the
+total node count of the outputs plus the trunk (each trunk expression
+counted once). An embedding counts as 4 nodes, and an entry of an
+embedding with no variable counts as 0 nodes, so a table of constants over
+a category costs 4 for any number of categories. Every other node counts 1.
+`max_nodes` and the `nodes` of the printed model still use
+`NodeIndex::node_count()`. The loss is relative to the variance, so the
 default means "a node must explain 0.1% of the variance of an output".
 Everything that compares candidates uses `score`. The raw loss is kept for
 reports. `Search` holds a `Box<dyn Objective>`.
