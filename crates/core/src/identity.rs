@@ -6,6 +6,7 @@
 //! the trunk does not change the identity.
 
 use minicas::core::ast::{Node, Order};
+use minicas::rules::Cancellation;
 use minicas::stats::{StructureKey, StructureSignature};
 
 use crate::candidate::{Candidate, trunk_name};
@@ -15,8 +16,8 @@ use crate::finish::{shorten_constants, simplify};
 /// simplifies.
 ///
 /// A trunk expression with several uses can make an inlined output with
-/// hundreds of nodes. The simplification expands its products, which can
-/// take minutes. The limit is larger than the usual limit of 60 nodes for
+/// hundreds of nodes. The limit prevents a long simplification of such an
+/// output. The limit is larger than the usual limit of 60 nodes for
 /// one expression, so a candidate with no trunk rarely has the same
 /// structure as such an output.
 const MAX_SIMPLIFIED_NODES: usize = 100;
@@ -31,6 +32,10 @@ fn node_count(node: &Node) -> usize {
 /// simplification fails or the output has more than 100 nodes, the output
 /// keeps the form before the simplification. A candidate with no trunk
 /// gives its outputs.
+///
+/// The simplification never has the cancellation step, which is slow. Two
+/// equal candidates must get the same simplification, so a random choice
+/// is not possible here.
 ///
 /// All constants are short (see [`shorten_constants`]). The key contains
 /// the constants of comparisons and exponents, so a candidate with no
@@ -68,7 +73,7 @@ fn inlined_outputs(candidate: &Candidate) -> Vec<Node> {
             let inlined = node.clone();
             // A failed simplification leaves a valid expression. The
             // identity then uses the expression before the simplification.
-            simplify(&mut node).map_or(inlined, |()| node)
+            simplify(&mut node, Cancellation::Skip).map_or(inlined, |()| node)
         })
         .collect()
 }

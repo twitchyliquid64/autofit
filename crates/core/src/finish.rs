@@ -5,7 +5,7 @@ use std::ops::AddAssign;
 
 use minicas::core::TyValue;
 use minicas::core::ast::{Coefficients, Node, NodeIndex, Order, fold};
-use minicas::rules::{RuleSet, SimplifyError, SimplifyOptions, simplify_with};
+use minicas::rules::{Cancellation, RuleSet, SimplifyError, SimplifyOptions, simplify_with};
 use minicas::stats::{
     Batch, BatchTrace, ExprStats, FitOptions, Loss, Parameters, fit_constants, fittable_constants,
     log_space_candidates,
@@ -59,8 +59,8 @@ impl FitEffort {
 /// Whether a step of the post-processing simplifies the expressions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Simplification {
-    /// Simplify each expression.
-    Run,
+    /// Simplify each expression, with or without the cancellation step.
+    Run(Cancellation),
     /// Keep the expressions as they are.
     Skip,
 }
@@ -73,11 +73,19 @@ impl Simplification {
     /// Returns the error of the simplification.
     fn apply(self, node: &mut Node) -> Result<(), SimplifyError> {
         match self {
-            Self::Run => simplify(node),
+            Self::Run(cancellation) => simplify(node, cancellation),
             Self::Skip => Ok(()),
         }
     }
 }
+
+/// The probability that a simplification of [`Simplifications::choose`]
+/// has the cancellation step.
+///
+/// The step multiplies out the products of a sum to find terms that
+/// cancel. It takes about 40% of the time of the simplification, and it
+/// rarely changes the expression.
+const CANCELLATION_PROBABILITY: f64 = 0.1;
 
 /// The simplifications of the post-processing of one candidate. They take
 /// more than half of the time of a search if each candidate gets both.
@@ -90,19 +98,23 @@ pub(crate) struct Simplifications {
 }
 
 impl Simplifications {
-    /// Both simplifications.
+    /// Both simplifications, with the cancellation step.
     pub(crate) const ALL: Self = Self {
-        before_fit: Simplification::Run,
-        after_fit: Simplification::Run,
+        before_fit: Simplification::Run(Cancellation::Apply),
+        after_fit: Simplification::Run(Cancellation::Apply),
     };
 
-    /// Returns simplifications that each run with the probability.
+    /// Returns simplifications that each run with the probability. Each
+    /// one that runs has the cancellation step with the probability
+    /// [`CANCELLATION_PROBABILITY`].
     pub(crate) fn choose(probability: f64, rng: &mut SearchRng) -> Self {
         let mut step = || {
-            if rng.random_bool(probability) {
-                Simplification::Run
-            } else {
+            if !rng.random_bool(probability) {
                 Simplification::Skip
+            } else if rng.random_bool(CANCELLATION_PROBABILITY) {
+                Simplification::Run(Cancellation::Apply)
+            } else {
+                Simplification::Run(Cancellation::Skip)
             }
         };
         Self {
@@ -138,7 +150,8 @@ impl AddAssign for Events {
     }
 }
 
-/// Simplifies the expression with the default rules. Each constant
+/// Simplifies the expression with the default rules. `cancellation`
+/// selects whether each pass has the cancellation step. Each constant
 /// coefficient of a product stays one constant in front of the product:
 /// `1/2 * x` does not become `x / 2`. The fit then changes a factor and
 /// not a divisor, because the fit of a divisor can diverge.
@@ -146,10 +159,12 @@ impl AddAssign for Events {
 /// # Errors
 ///
 /// Returns the error of the simplification.
-pub(crate) fn simplify(node: &mut Node) -> Result<(), SimplifyError> {
+pub(crate) fn simplify(node: &mut Node, cancellation: Cancellation) -> Result<(), SimplifyError> {
     simplify_with(
         node,
-        SimplifyOptions::new(RuleSet::Default).coefficients(Coefficients::Whole),
+        SimplifyOptions::new(RuleSet::Default)
+            .coefficients(Coefficients::Whole)
+            .cancellation(cancellation),
     )
 }
 
@@ -224,7 +239,7 @@ pub(crate) fn shorten_constants(node: &mut Node) {
 }
 
 /// Returns the expression with each constant subexpression replaced by
-/// its value, then simplified if `simplification` is `Run`. Returns `None`
+/// its value, then simplified unless `simplification` is `Skip`. Returns `None`
 /// if either step fails.
 ///
 /// The simplification gets short constants (see [`shorten_constants`]),
@@ -237,7 +252,7 @@ fn prepare(node: &Node, simplification: Simplification) -> Option<Node> {
     let mut node = node.clone();
     fold(&mut node).ok()?;
     round_large_constants(&mut node)?;
-    if simplification == Simplification::Run {
+    if simplification != Simplification::Skip {
         shorten_constants(&mut node);
     }
     simplification.apply(&mut node).ok()?;
@@ -527,7 +542,9 @@ mod tests {
         };
         (0..20).for_each(|_| {
             assert_eq!(Simplifications::choose(0.0, &mut rng), none);
-            assert_eq!(Simplifications::choose(1.0, &mut rng), Simplifications::ALL);
+            let all = Simplifications::choose(1.0, &mut rng);
+            assert_ne!(all.before_fit, Simplification::Skip);
+            assert_ne!(all.after_fit, Simplification::Skip);
         });
     }
 

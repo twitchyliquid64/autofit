@@ -1,7 +1,7 @@
 # autofit plan
 
 autofit reads a table of empirical data and searches for
-[minicas](https://docs.rs/minicas/0.6.0/minicas/) expressions that calculate
+[minicas](https://docs.rs/minicas/0.6.1/minicas/) expressions that calculate
 the output columns from the input columns. The search is a long-running,
 multi-threaded evolutionary search that keeps a population of candidates:
 the best by score (the elite set) and others that are structurally different
@@ -703,6 +703,23 @@ one round fell from 218 ms to 190 ms over the 6 difficult problems, and from
 233 ms to 189 ms over 3 problems with several outputs. The number of
 recovered seeds of each problem did not change.
 
+*(Changed with minicas 0.6.1.)* The cancellation step of the simplification
+(`cancel_by_expansion`) took about 40% of its time and changed the
+expression in 0.06% of the passes. A simplification of the post-processing
+now has this step with a probability of 0.1. The identity never has it,
+because two equal candidates must get the same simplification. Over the 6
+difficult problems, 16 seeds and 40 rounds:
+
+| Version | Cycles for one round | CPU for one round | Recovered of 96 |
+|---|---|---|---|
+| minicas 0.6.0 | 0.691 G | 188 ms | 76 |
+| minicas 0.6.1, always cancel | 0.621 G | 178 ms | 76 |
+| minicas 0.6.1, probability 0.1 (selected) | 0.561 G | 157 ms | 80 |
+
+The first two versions gave the same results. The number of cycles is a
+better measure than the CPU time, which changes with the load of the
+computer.
+
 *(Added after milestone 7.)*
 
 - After the fit, `finish` tunes the constants of the comparisons with
@@ -893,7 +910,7 @@ one passes its tests.
 - Keep `autofit-core` free of printing, file access (except through
   `io::Read`/`io::Write` arguments) and `clap`.
 - When this plan and the minicas API disagree, the API is right. Read the
-  docs at <https://docs.rs/minicas-stats/0.6.0/minicas_stats/> or the source
+  docs at <https://docs.rs/minicas-stats/0.6.1/minicas_stats/> or the source
   in `~/projects/minicas`, adjust, and note the change in this file.
 - Update this file when a decision changes. Mark a finished milestone with
   "(done)" in its heading line.
