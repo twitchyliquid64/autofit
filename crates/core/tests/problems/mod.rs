@@ -1,0 +1,617 @@
+//! Synthetic problems with a known formula. The recovery tests and the
+//! `recovery_report` example use them.
+
+use std::f64::consts::{PI, TAU};
+
+use autofit_core::{
+    Candidate, CsvOptions, Evaluation, NodeCountPenalty, Objective, PopulationOptions, Search,
+    SearchOptions, SearchRng, Table, read_csv,
+};
+use rand::{RngExt, SeedableRng};
+
+/// The loss below which a model with no noise is exact.
+const EXACT: f64 = 1e-9;
+
+/// An input column of a problem.
+#[derive(Debug, Clone, Copy)]
+enum Column {
+    /// Uniform random numbers in `[low, high)`.
+    Real(&'static str, f64, f64),
+    /// Random variants. The formula gets the position of the variant.
+    Category(&'static str, &'static [&'static str]),
+}
+
+/// The best model that is possible for a problem.
+#[derive(Debug, Clone, Copy)]
+pub enum Truth {
+    /// The text of a model with a loss below the target.
+    Model(&'static str),
+    /// No expression of minicas is equal to the formula. The search can
+    /// only find an approximation.
+    Approximate,
+}
+
+/// A table to make and the loss that a good model of it has.
+pub struct Problem {
+    /// The name, which is unique.
+    pub name: &'static str,
+    /// The best model that is possible.
+    pub truth: Truth,
+    /// A model that recovers the problem has a loss below this value.
+    pub target: f64,
+    columns: Vec<Column>,
+    outputs: &'static [&'static str],
+    rows: usize,
+    /// The standard deviation of the noise that the table adds to each
+    /// output.
+    noise: f64,
+    formula: fn(&[f64]) -> Vec<f64>,
+}
+
+impl Problem {
+    /// Returns a problem with the output `y`, 100 rows and no noise.
+    fn new(
+        name: &'static str,
+        columns: &[Column],
+        model: &'static str,
+        formula: fn(&[f64]) -> Vec<f64>,
+    ) -> Self {
+        Self {
+            name,
+            truth: Truth::Model(model),
+            target: EXACT,
+            columns: columns.to_vec(),
+            outputs: &["y"],
+            rows: 100,
+            noise: 0.0,
+            formula,
+        }
+    }
+
+    /// Returns a problem that no expression of minicas is equal to.
+    fn approximate(
+        name: &'static str,
+        columns: &[Column],
+        target: f64,
+        formula: fn(&[f64]) -> Vec<f64>,
+    ) -> Self {
+        Self {
+            truth: Truth::Approximate,
+            target,
+            ..Self::new(name, columns, "", formula)
+        }
+    }
+
+    fn rows(self, rows: usize) -> Self {
+        Self { rows, ..self }
+    }
+
+    fn outputs(self, outputs: &'static [&'static str]) -> Self {
+        Self { outputs, ..self }
+    }
+
+    /// Adds noise with the standard deviation `noise`. The noise limits
+    /// the loss, so the problem has its own target.
+    fn noise(self, noise: f64, target: f64) -> Self {
+        Self {
+            noise,
+            target,
+            ..self
+        }
+    }
+
+    /// Returns the loss and the score of the true model, or `None` if the
+    /// problem has no true model.
+    pub fn true_loss_and_score(&self) -> Option<(f64, f64)> {
+        let Truth::Model(text) = self.truth else {
+            return None;
+        };
+        let table = self.table();
+        let candidate =
+            Candidate::parse(text, &table).expect("the true model agrees with the table");
+        let loss = Evaluation::new(&table)
+            .loss(&candidate)
+            .expect("the true model has a value for each row")
+            .total();
+        let score = NodeCountPenalty::default().score(loss, &candidate);
+        Some((loss, score))
+    }
+
+    /// Returns true if the outcome is a model with a loss below the target.
+    pub fn is_recovered(&self, outcome: &Outcome) -> bool {
+        outcome.loss < self.target
+    }
+
+    /// Returns the table of the problem. It is the same for each call.
+    pub fn table(&self) -> Table {
+        let mut rng = SearchRng::seed_from_u64(42);
+        let names = self.columns.iter().map(|column| match column {
+            Column::Real(name, ..) | Column::Category(name, _) => *name,
+        });
+        let header: Vec<&str> = names.chain(self.outputs.iter().copied()).collect();
+        let lines = (0..self.rows).map(|row| {
+            let (cells, values): (Vec<String>, Vec<f64>) = self
+                .columns
+                .iter()
+                .map(|column| match column {
+                    Column::Real(_, low, high) => {
+                        let value = rng.random_range(*low..*high);
+                        (value.to_string(), value)
+                    }
+                    Column::Category(_, variants) => {
+                        // A table has the variants in the order of their
+                        // first rows. The first rows have each variant in
+                        // turn, so this is the order of the column.
+                        let random = rng.random_range(0..variants.len());
+                        let index = if row < variants.len() { row } else { random };
+                        (variants[index].to_string(), index as f64)
+                    }
+                })
+                .unzip();
+            let outputs = (self.formula)(&values).into_iter().map(|value| {
+                if self.noise == 0.0 {
+                    return value.to_string();
+                }
+                // A sum of 12 uniform values has the variance 1.
+                let sum: f64 = (0..12).map(|_| rng.random_range(0.0..1.0)).sum();
+                (value + self.noise * (sum - 6.0)).to_string()
+            });
+            cells
+                .into_iter()
+                .chain(outputs)
+                .collect::<Vec<_>>()
+                .join(",")
+        });
+        let text = std::iter::once(header.join(","))
+            .chain(lines)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let options = CsvOptions {
+            outputs: self.outputs.iter().map(|name| name.to_string()).collect(),
+            ..CsvOptions::default()
+        };
+        read_csv(text.as_bytes(), &options).expect("the generated table is valid")
+    }
+
+    /// Runs the search with the seed for at most `rounds` rounds, and stops
+    /// early when the loss is below the target. `threads` is the number of
+    /// threads, where 0 means one for each core.
+    pub fn search(&self, seed: u64, rounds: u64, threads: usize) -> Outcome {
+        let options = SearchOptions {
+            population: PopulationOptions {
+                capacity: 100,
+                ..PopulationOptions::default()
+            },
+            seed,
+            threads,
+            ..SearchOptions::default()
+        };
+        let objective = Box::new(NodeCountPenalty::default());
+        let mut search = Search::new(&self.table(), objective, options).expect("the search starts");
+        // The best member has the best score. A different member can have a
+        // lower loss.
+        let loss = (0..rounds)
+            .map(|_| search.round().best_loss)
+            .find(|loss| *loss < self.target)
+            .unwrap_or_else(|| search.best().loss().total());
+        Outcome {
+            loss,
+            score: search.best().score(),
+            rounds: search.rounds(),
+        }
+    }
+}
+
+/// The result of one search.
+#[derive(Debug, Clone)]
+pub struct Outcome {
+    /// The loss of the best model.
+    pub loss: f64,
+    /// The score of the best model.
+    pub score: f64,
+    /// The number of rounds that the search ran.
+    pub rounds: u64,
+}
+
+/// Returns every problem.
+pub fn all() -> Vec<Problem> {
+    [
+        polynomials(),
+        rationals_and_roots(),
+        conditions(),
+        categories(),
+        several_outputs(),
+        difficult_data(),
+        approximations(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+use Column::{Category, Real};
+
+/// The input columns `a`, `b` and `c` in `[-2, 2)`.
+const ABC: [Column; 3] = [
+    Real("a", -2.0, 2.0),
+    Real("b", -2.0, 2.0),
+    Real("c", -2.0, 2.0),
+];
+
+/// The input columns `a` and `b` in `[-2, 2)`.
+const AB: [Column; 2] = [Real("a", -2.0, 2.0), Real("b", -2.0, 2.0)];
+
+fn polynomials() -> Vec<Problem> {
+    let x = [Real("x", -2.0, 2.0)];
+    vec![
+        Problem::new("linear", &[Real("x", -3.0, 3.0)], "y = 3x + 2", |v| {
+            vec![3.0 * v[0] + 2.0]
+        })
+        .rows(50),
+        Problem::new("product_plus_variable", &ABC, "y = a * b + c", |v| {
+            vec![v[0] * v[1] + v[2]]
+        }),
+        Problem::new("polynomial", &x, "y = pow(x, 3) - 2x + 1", |v| {
+            vec![v[0].powi(3) - 2.0 * v[0] + 1.0]
+        }),
+        Problem::new(
+            "quintic",
+            &[Real("x", -1.5, 1.5)],
+            "y = pow(x, 5) - 2 * pow(x, 3) + x",
+            |v| vec![v[0].powi(5) - 2.0 * v[0].powi(3) + v[0]],
+        ),
+        Problem::new(
+            "square_of_a_difference",
+            &AB,
+            "y = pow(a - 2b + 1, 2)",
+            |v| vec![(v[0] - 2.0 * v[1] + 1.0).powi(2)],
+        ),
+        Problem::new("triple_product", &ABC, "y = 2 * a * b * c - 1", |v| {
+            vec![2.0 * v[0] * v[1] * v[2] - 1.0]
+        }),
+        Problem::new(
+            "kinetic_energy",
+            &[Real("m", 1.0, 10.0), Real("v", 0.0, 20.0)],
+            "y = 1/2 * m * pow(v, 2)",
+            |v| vec![0.5 * v[0] * v[1] * v[1]],
+        ),
+        Problem::new(
+            "falling_body",
+            &[
+                Real("h", 0.0, 100.0),
+                Real("v", -10.0, 10.0),
+                Real("s", 0.0, 5.0),
+            ],
+            "y = h + v * s - 981/200 * pow(s, 2)",
+            |v| vec![v[0] + v[1] * v[2] - 4.905 * v[2] * v[2]],
+        ),
+    ]
+}
+
+fn rationals_and_roots() -> Vec<Problem> {
+    vec![
+        Problem::new("rational", &AB, "y = (a + 1) / (pow(b, 2) + 1)", |v| {
+            vec![(v[0] + 1.0) / (v[1] * v[1] + 1.0)]
+        })
+        .rows(200),
+        Problem::new(
+            "square_root",
+            &[Real("x", 0.0, 5.0)],
+            "y = 3 * root(x + 2, 2)",
+            |v| vec![3.0 * (v[0] + 2.0).sqrt()],
+        ),
+        Problem::new(
+            "hypotenuse",
+            &[Real("a", 0.5, 5.0), Real("b", 0.5, 5.0)],
+            "y = root(pow(a, 2) + pow(b, 2), 2)",
+            |v| vec![v[0].hypot(v[1])],
+        ),
+        Problem::new(
+            "parallel_resistors",
+            &[Real("a", 1.0, 10.0), Real("b", 1.0, 10.0)],
+            "y = a * b / (a + b)",
+            |v| vec![v[0] * v[1] / (v[0] + v[1])],
+        ),
+        Problem::new(
+            "ideal_gas",
+            &[
+                Real("n", 0.5, 5.0),
+                Real("k", 250.0, 400.0),
+                Real("v", 0.01, 0.1),
+            ],
+            "y = 8314/1000 * n * k / v",
+            |v| vec![8.314 * v[0] * v[1] / v[2]],
+        ),
+        Problem::new(
+            "gravity",
+            &[
+                Real("m", 1.0, 10.0),
+                Real("n", 1.0, 10.0),
+                Real("r", 1.0, 5.0),
+            ],
+            "y = 667/100 * m * n / pow(r, 2)",
+            |v| vec![6.67 * v[0] * v[1] / (v[2] * v[2])],
+        ),
+        Problem::new(
+            "enzyme_rate",
+            &[Real("s", 0.1, 20.0)],
+            "y = 5s / (s + 3)",
+            |v| vec![5.0 * v[0] / (v[0] + 3.0)],
+        ),
+        Problem::new(
+            "hill_curve",
+            &[Real("s", 0.0, 8.0)],
+            "y = pow(s, 2) / (pow(s, 2) + 4)",
+            |v| vec![v[0] * v[0] / (v[0] * v[0] + 4.0)],
+        ),
+        Problem::new(
+            "pendulum",
+            &[Real("l", 0.1, 3.0), Real("g", 1.0, 25.0)],
+            "y = 6283185307/1000000000 * root(l / g, 2)",
+            |v| vec![TAU * (v[0] / v[1]).sqrt()],
+        ),
+        Problem::new(
+            "lorentz_factor",
+            &[Real("v", 0.0, 0.95)],
+            "y = 1 / root(1 - pow(v, 2), 2)",
+            |v| vec![1.0 / (1.0 - v[0] * v[0]).sqrt()],
+        ),
+    ]
+}
+
+fn conditions() -> Vec<Problem> {
+    let x = [Real("x", -3.0, 3.0)];
+    vec![
+        Problem::new("piecewise", &x, "y = {2x if x < 1; otherwise 3 - x}", |v| {
+            vec![if v[0] < 1.0 { 2.0 * v[0] } else { 3.0 - v[0] }]
+        }),
+        Problem::new("absolute_value", &x, "y = |x - 1| + 1/2 * x", |v| {
+            vec![(v[0] - 1.0).abs() + 0.5 * v[0]]
+        }),
+        Problem::new("limits", &x, "y = max(min(2x, 3), -1)", |v| {
+            vec![(2.0 * v[0]).clamp(-1.0, 3.0)]
+        }),
+        Problem::new("larger_of_two", &AB, "y = max(a, 2b) + 1", |v| {
+            vec![v[0].max(2.0 * v[1]) + 1.0]
+        }),
+        Problem::new(
+            "three_slopes",
+            &[Real("x", 0.0, 100.0)],
+            "y = {x if x < 30; 60 - x if x < 70; otherwise x - 80}",
+            |v| {
+                vec![match v[0] {
+                    x if x < 30.0 => x,
+                    x if x < 70.0 => 60.0 - x,
+                    x => x - 80.0,
+                }]
+            },
+        ),
+        Problem::new(
+            "condition_on_another_column",
+            &ABC,
+            "y = {2a + b if c < 2/5; otherwise a * b - 1}",
+            |v| {
+                vec![if v[2] < 0.4 {
+                    2.0 * v[0] + v[1]
+                } else {
+                    v[0] * v[1] - 1.0
+                }]
+            },
+        ),
+        Problem::new(
+            "band",
+            &ABC,
+            "y = a * c + {0 if b < -7/10; 3 if b < 9/10; otherwise 0}",
+            |v| {
+                let inside = (-0.7..0.9).contains(&v[1]);
+                vec![v[0] * v[2] + if inside { 3.0 } else { 0.0 }]
+            },
+        ),
+        Problem::new(
+            "condition_on_a_sum",
+            &ABC,
+            "y = {a if a + b < 3/5; otherwise 2c}",
+            |v| vec![if v[0] + v[1] < 0.6 { v[0] } else { 2.0 * v[2] }],
+        )
+        .rows(200),
+    ]
+}
+
+fn categories() -> Vec<Problem> {
+    let x = Real("x", -2.0, 2.0);
+    vec![
+        Problem::new(
+            "category_scale",
+            &[x, Category("colour", &["Red", "Green", "Blue"])],
+            "y = colour[Red: 1, Green: 2, Blue: -3] * x + 1",
+            |v| vec![[1.0, 2.0, -3.0][v[1] as usize] * v[0] + 1.0],
+        )
+        .rows(90),
+        Problem::new(
+            "category_scale_and_offset",
+            &[x, Category("colour", &["Red", "Green", "Blue"])],
+            "y = colour[Red: x + 4, Green: 2x - 1, Blue: -3x]",
+            |v| {
+                let i = v[1] as usize;
+                vec![[1.0, 2.0, -3.0][i] * v[0] + [4.0, -1.0, 0.0][i]]
+            },
+        ),
+        Problem::new(
+            "two_categories",
+            &[
+                x,
+                Category("size", &["Small", "Large"]),
+                Category("metal", &["Iron", "Gold", "Zinc"]),
+            ],
+            "y = size[Small: 1, Large: 3] * x + metal[Iron: 0, Gold: 5, Zinc: 2]",
+            |v| vec![[1.0, 3.0][v[1] as usize] * v[0] + [0.0, 5.0, 2.0][v[2] as usize]],
+        ),
+        Problem::new(
+            "many_variants",
+            &[
+                x,
+                Category("day", &["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]),
+            ],
+            "y = pow(x, 2) + day[Mo: 1, Tu: 3, We: 2, Th: 5, Fr: 4, Sa: 9, Su: 8]",
+            |v| vec![v[0] * v[0] + [1.0, 3.0, 2.0, 5.0, 4.0, 9.0, 8.0][v[1] as usize]],
+        )
+        .rows(150),
+        Problem::new(
+            "different_formula_for_each_variant",
+            &[
+                Real("a", 0.5, 4.0),
+                Real("b", 0.5, 4.0),
+                Category("shape", &["Square", "Triangle", "Ellipse"]),
+            ],
+            "y = shape[Square: a * a, Triangle: 1/2 * a * b, Ellipse: 3141592654/1000000000 * a * b]",
+            |v| {
+                vec![match v[2] as usize {
+                    0 => v[0] * v[0],
+                    1 => 0.5 * v[0] * v[1],
+                    _ => PI * v[0] * v[1],
+                }]
+            },
+        )
+        .rows(150),
+    ]
+}
+
+fn several_outputs() -> Vec<Problem> {
+    vec![
+        Problem::new(
+            "two_outputs_with_a_shared_subexpression",
+            &[
+                Real("a", -2.0, 2.0),
+                Real("b", -2.0, 2.0),
+                Real("c", -1.0, 1.0),
+            ],
+            "t0 = a * b + 7/10 * c\ny1 = pow(t0, 2)\ny2 = 3 * t0 - 1",
+            |v| {
+                let shared = v[0] * v[1] + 0.7 * v[2];
+                vec![shared * shared, 3.0 * shared - 1.0]
+            },
+        )
+        .outputs(&["y1", "y2"])
+        .rows(200),
+        Problem::new(
+            "outputs_with_nothing_in_common",
+            &ABC,
+            "y1 = 2a - 1\ny2 = b * c",
+            |v| vec![2.0 * v[0] - 1.0, v[1] * v[2]],
+        )
+        .outputs(&["y1", "y2"]),
+        Problem::new(
+            "cylinder",
+            &[Real("r", 0.5, 3.0), Real("h", 0.5, 5.0)],
+            "t0 = 3141592654/1000000000 * r\nside = 2 * t0 * h\nvolume = t0 * r * h\nbase = t0 * r",
+            |v| {
+                let area = PI * v[0] * v[0];
+                vec![TAU * v[0] * v[1], area * v[1], area]
+            },
+        )
+        .outputs(&["side", "volume", "base"]),
+        Problem::new(
+            "three_outputs_with_a_shared_condition",
+            &ABC,
+            "t0 = |a - 1/2| * b + c\ny1 = pow(t0, 2)\ny2 = t0 * a + 1\ny3 = 3 * t0",
+            |v| {
+                let shared = (v[0] - 0.5).abs() * v[1] + v[2];
+                vec![shared * shared, shared * v[0] + 1.0, 3.0 * shared]
+            },
+        )
+        .outputs(&["y1", "y2", "y3"]),
+    ]
+}
+
+fn difficult_data() -> Vec<Problem> {
+    vec![
+        // The output has a standard deviation of about 2.6. The noise has a
+        // standard deviation of 0.026, which is 1% of it, so the best loss
+        // is about 1e-4.
+        Problem::new("noisy_quadratic", &AB, "y = 2a - pow(b, 2)", |v| {
+            vec![2.0 * v[0] - v[1] * v[1]]
+        })
+        .rows(400)
+        .noise(0.026, 1e-3),
+        // The noise is about 10% of the output, so the best loss is about
+        // 0.01.
+        Problem::new("very_noisy_line", &AB, "y = 2a + 1", |v| {
+            vec![2.0 * v[0] + 1.0]
+        })
+        .rows(400)
+        .noise(0.23, 0.015),
+        Problem::new(
+            "noisy_step",
+            &[Real("x", -3.0, 3.0)],
+            "y = {-1 if x < 1/2; otherwise 2}",
+            |v| vec![if v[0] < 0.5 { -1.0 } else { 2.0 }],
+        )
+        .rows(200)
+        .noise(0.05, 5e-3),
+        Problem::new("constant_output", &AB, "y = 21/5", |_| vec![4.2]).rows(30),
+        Problem::new(
+            "columns_with_no_effect",
+            &[
+                Real("a", -2.0, 2.0),
+                Real("b", -2.0, 2.0),
+                Real("c", -2.0, 2.0),
+                Real("d", -2.0, 2.0),
+                Real("f", -2.0, 2.0),
+                Real("g", -2.0, 2.0),
+                Real("h", -2.0, 2.0),
+                Real("k", -2.0, 2.0),
+            ],
+            "y = a * k + 2d",
+            |v| vec![v[0] * v[7] + 2.0 * v[3]],
+        ),
+        Problem::new("few_rows", &AB, "y = a * b + 1", |v| {
+            vec![v[0] * v[1] + 1.0]
+        })
+        .rows(8),
+        Problem::new(
+            "large_values",
+            &[Real("x", 1e5, 1e6), Real("z", 1e3, 1e4)],
+            "y = x * z + 5000 * x",
+            |v| vec![v[0] * v[1] + 5e3 * v[0]],
+        ),
+        Problem::new(
+            "small_values",
+            &[Real("x", 1e-6, 1e-5), Real("z", 1e-3, 1e-2)],
+            "y = 3 * x / z",
+            |v| vec![3.0 * v[0] / v[1]],
+        ),
+        Problem::new(
+            "large_offset",
+            &[Real("x", 0.0, 1.0)],
+            "y = pow(x, 2) + 100000",
+            |v| vec![v[0] * v[0] + 1e5],
+        ),
+        Problem::new(
+            "inputs_far_from_zero",
+            &[Real("year", 1990.0, 2020.0)],
+            "y = 1/2 * pow(year - 2005, 2) + 3",
+            |v| vec![0.5 * (v[0] - 2005.0).powi(2) + 3.0],
+        ),
+    ]
+}
+
+/// The targets are not lower than the penalty for about 5 nodes. The
+/// objective does not prefer a model with more nodes and a loss far below
+/// that.
+fn approximations() -> Vec<Problem> {
+    vec![
+        Problem::approximate("exponential", &[Real("x", -1.0, 2.0)], 1e-3, |v| {
+            vec![v[0].exp()]
+        }),
+        Problem::approximate("sine", &[Real("x", -3.0, 3.0)], 5e-3, |v| vec![v[0].sin()]),
+        Problem::approximate("bell_curve", &[Real("x", -3.0, 3.0)], 5e-3, |v| {
+            vec![(-v[0] * v[0]).exp()]
+        }),
+        Problem::approximate("logarithm", &[Real("x", 0.2, 10.0)], 5e-3, |v| {
+            vec![v[0].ln()]
+        }),
+        Problem::approximate("damped_wave", &[Real("x", 0.0, 6.0)], 1e-2, |v| {
+            vec![(-0.5 * v[0]).exp() * (2.0 * v[0]).cos()]
+        }),
+    ]
+}

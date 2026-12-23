@@ -711,6 +711,17 @@ one passes its tests.
    `two_outputs_with_a_shared_subexpression`. All 10 pass in about 8 s on
    18 cores. `cargo bench -p autofit-core --bench round` measures about
    0.1 s per round with all cores.)*
+   *(Extended later: 50 problems in `tests/problems/mod.rs`, each with its
+   true model or a target for an approximation. 46 have a recovery test.
+   The example `recovery_report` gives the recovery rate of each problem.
+   Its `gap` column compares the score of the best model with the score of
+   the true model. A new problem needs a gap that is not clearly negative.
+   With a negative gap the objective prefers a different model, so the
+   problem does not test the search.)*
+   *(Not recovered with a useful rate, and the gap is positive:
+   `hypotenuse`, `pendulum`, `lorentz_factor` and
+   `three_outputs_with_a_shared_condition`. `rational` is recovered with
+   about a quarter of the seeds. Three of the first four have a root.)*
 
 ## 11. Rules for whoever implements this
 

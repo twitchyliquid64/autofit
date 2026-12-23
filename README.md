@@ -53,4 +53,14 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace
 ```
 
+The slow recovery tests need `cargo test --workspace -- --include-ignored`.
+
+To see how often the search recovers each of the synthetic problems in
+`crates/core/tests/problems`, run the report. This example uses 8 seeds and
+60 rounds, and only the problems with `square` in their name:
+
+```sh
+cargo run --release --example recovery_report -- 8 60 square
+```
+
 `CLAUDE.md` has the conventions for the code and the commits.

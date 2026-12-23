@@ -1,0 +1,117 @@
+//! Prints how often the search recovers each synthetic problem.
+//!
+//! ```sh
+//! cargo run --release --example recovery_report -- [SEEDS] [ROUNDS] [NAME...]
+//! ```
+//!
+//! The defaults are 8 seeds, 60 rounds and every problem. A `NAME` selects
+//! the problems with that text in their name. The seeds run at the same
+//! time, with one thread for each search. The number of recovered seeds and
+//! the losses are the same for each run. The times are not.
+//!
+//! `gap` is the median score of the best model minus the score of the true
+//! model. If a problem is not recovered, a positive gap shows that the
+//! search did not find the best model. A negative gap shows that the
+//! objective prefers a different model.
+
+use std::num::NonZero;
+use std::process::ExitCode;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+use std::time::Instant;
+
+#[path = "../tests/problems/mod.rs"]
+mod problems;
+
+use problems::{Outcome, Problem};
+
+/// Returns the middle value of a list that is not empty.
+fn median(mut values: Vec<f64>) -> f64 {
+    values.sort_by(f64::total_cmp);
+    values[values.len() / 2]
+}
+
+/// Runs the search of each job, a problem and a seed, with one thread for
+/// each core. Returns the position of the problem, the outcome and the time
+/// in seconds of each job.
+///
+/// The threads are not rayon threads. A search waits for its own rayon
+/// pool, and a rayon thread that waits can start a different job, so the
+/// time of a search would include other searches.
+fn run(problems: &[Problem], jobs: &[(usize, u64)], rounds: u64) -> Vec<(usize, Outcome, f64)> {
+    let next = AtomicUsize::new(0);
+    let work = || {
+        std::iter::from_fn(|| jobs.get(next.fetch_add(1, Ordering::Relaxed)))
+            .map(|&(problem, seed)| {
+                let start = Instant::now();
+                let outcome = problems[problem].search(seed, rounds, 1);
+                (problem, outcome, start.elapsed().as_secs_f64())
+            })
+            .collect::<Vec<_>>()
+    };
+    let threads = thread::available_parallelism().map_or(1, NonZero::get);
+    thread::scope(|scope| {
+        let handles: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
+        handles
+            .into_iter()
+            .flat_map(|handle| handle.join().expect("a search does not panic"))
+            .collect()
+    })
+}
+
+fn main() -> ExitCode {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let number = |index: usize, default: u64| {
+        arguments
+            .get(index)
+            .map_or(Ok(default), |text| text.parse::<u64>())
+    };
+    let (Ok(seeds @ 1..), Ok(rounds)) = (number(0, 8), number(1, 60)) else {
+        eprintln!("usage: recovery_report [SEEDS] [ROUNDS] [NAME...]");
+        return ExitCode::FAILURE;
+    };
+    let names = arguments.get(2..).unwrap_or_default();
+    let selected: Vec<_> = problems::all()
+        .into_iter()
+        .filter(|p| names.is_empty() || names.iter().any(|name| p.name.contains(name.as_str())))
+        .collect();
+    let jobs: Vec<(usize, u64)> = (0..selected.len())
+        .flat_map(|problem| (1..=seeds).map(move |seed| (problem, seed)))
+        .collect();
+    let results = run(&selected, &jobs, rounds);
+    println!(
+        "{:<42} {:>9} {:>7} {:>10} {:>8} {:>8}",
+        "problem", "recovered", "rounds", "loss", "gap", "seconds"
+    );
+    let recovered: usize = selected
+        .iter()
+        .enumerate()
+        .map(|(index, problem)| {
+            let runs: Vec<_> = results.iter().filter(|(p, ..)| *p == index).collect();
+            let recovered = runs
+                .iter()
+                .filter(|(_, outcome, _)| problem.is_recovered(outcome))
+                .count();
+            let column = |f: fn(&(usize, Outcome, f64)) -> f64| {
+                median(runs.iter().map(|run| f(run)).collect())
+            };
+            let gap = problem
+                .true_loss_and_score()
+                .map_or("-".to_string(), |(_, score)| {
+                    format!("{:.4}", column(|(_, outcome, _)| outcome.score) - score)
+                });
+            println!(
+                "{:<42} {:>9} {:>7} {:>10.1e} {:>8} {:>8.1}",
+                problem.name,
+                format!("{recovered}/{seeds}"),
+                column(|(_, outcome, _)| outcome.rounds as f64),
+                column(|(_, outcome, _)| outcome.loss),
+                gap,
+                column(|(_, _, seconds)| *seconds),
+            );
+            recovered
+        })
+        .sum();
+    println!("total {recovered}/{}", results.len());
+    ExitCode::SUCCESS
+}
