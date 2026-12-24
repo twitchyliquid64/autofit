@@ -1,11 +1,14 @@
 //! Prints how often the search recovers each synthetic problem.
 //!
 //! ```sh
-//! cargo run --release --example recovery_report -- [SEEDS] [ROUNDS] [NAME...]
+//! cargo run --release --example recovery_report -- [SEEDS] [ROUNDS] [NAME | SETTING...]
 //! ```
 //!
 //! The defaults are 8 seeds, 60 rounds and every problem. A `NAME` selects
-//! the problems with that text in their name. The seeds run at the same
+//! the problems with that text in their name. A `SETTING` changes an option
+//! of the strategies: `KIND=WEIGHT` sets the weight of a strategy, for
+//! example `pieces=0.5`, and `simplify=P` sets the probability of the
+//! simplification. The seeds run at the same
 //! time, with one thread for each search. The number of recovered seeds and
 //! the losses are the same for each run. The times are not.
 //!
@@ -23,6 +26,7 @@ use std::time::Instant;
 #[path = "../tests/problems/mod.rs"]
 mod problems;
 
+use autofit_core::{StrategyKind, StrategyOptions};
 use problems::{Outcome, Problem};
 
 /// Returns the middle value of a list that is not empty.
@@ -38,13 +42,18 @@ fn median(mut values: Vec<f64>) -> f64 {
 /// The threads are not rayon threads. A search waits for its own rayon
 /// pool, and a rayon thread that waits can start a different job, so the
 /// time of a search would include other searches.
-fn run(problems: &[Problem], jobs: &[(usize, u64)], rounds: u64) -> Vec<(usize, Outcome, f64)> {
+fn run(
+    problems: &[Problem],
+    jobs: &[(usize, u64)],
+    rounds: u64,
+    strategy: &StrategyOptions,
+) -> Vec<(usize, Outcome, f64)> {
     let next = AtomicUsize::new(0);
     let work = || {
         std::iter::from_fn(|| jobs.get(next.fetch_add(1, Ordering::Relaxed)))
             .map(|&(problem, seed)| {
                 let start = Instant::now();
-                let outcome = problems[problem].search(seed, rounds, 1);
+                let outcome = problems[problem].search(seed, rounds, 1, strategy);
                 (problem, outcome, start.elapsed().as_secs_f64())
             })
             .collect::<Vec<_>>()
@@ -59,6 +68,24 @@ fn run(problems: &[Problem], jobs: &[(usize, u64)], rounds: u64) -> Vec<(usize, 
     })
 }
 
+/// Returns the options with the setting `KEY=VALUE` applied, or a message
+/// for the user if the setting is not valid.
+fn apply(mut options: StrategyOptions, setting: &str) -> Result<StrategyOptions, String> {
+    let (key, value) = setting
+        .split_once('=')
+        .ok_or_else(|| format!("`{setting}` is not KEY=VALUE"))?;
+    let value: f64 = value
+        .parse()
+        .map_err(|error| format!("`{setting}`: {error}"))?;
+    if key == "simplify" {
+        options.simplify_probability = value;
+    } else {
+        let kind: StrategyKind = key.parse().map_err(|error| format!("{error}"))?;
+        options.weights.set(kind, value);
+    }
+    Ok(options)
+}
+
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let number = |index: usize, default: u64| {
@@ -67,10 +94,25 @@ fn main() -> ExitCode {
             .map_or(Ok(default), |text| text.parse::<u64>())
     };
     let (Ok(seeds @ 1..), Ok(rounds)) = (number(0, 8), number(1, 60)) else {
-        eprintln!("usage: recovery_report [SEEDS] [ROUNDS] [NAME...]");
+        eprintln!("usage: recovery_report [SEEDS] [ROUNDS] [NAME | SETTING...]");
         return ExitCode::FAILURE;
     };
-    let names = arguments.get(2..).unwrap_or_default();
+    let (settings, names): (Vec<&String>, Vec<&String>) = arguments
+        .get(2..)
+        .unwrap_or_default()
+        .iter()
+        .partition(|argument| argument.contains('='));
+    let strategy = match settings
+        .iter()
+        .try_fold(StrategyOptions::default(), |options, setting| {
+            apply(options, setting)
+        }) {
+        Ok(strategy) => strategy,
+        Err(message) => {
+            eprintln!("recovery_report: {message}");
+            return ExitCode::FAILURE;
+        }
+    };
     let selected: Vec<_> = problems::all()
         .into_iter()
         .filter(|p| names.is_empty() || names.iter().any(|name| p.name.contains(name.as_str())))
@@ -78,7 +120,7 @@ fn main() -> ExitCode {
     let jobs: Vec<(usize, u64)> = (0..selected.len())
         .flat_map(|problem| (1..=seeds).map(move |seed| (problem, seed)))
         .collect();
-    let results = run(&selected, &jobs, rounds);
+    let results = run(&selected, &jobs, rounds, &strategy);
     println!(
         "{:<42} {:>9} {:>7} {:>10} {:>8} {:>8}",
         "problem", "recovered", "rounds", "loss", "gap", "seconds"

@@ -5,7 +5,7 @@ use std::f64::consts::{PI, TAU};
 
 use autofit_core::{
     Candidate, CsvOptions, Evaluation, NodeCountPenalty, Objective, PopulationOptions, Search,
-    SearchOptions, SearchRng, Table, read_csv,
+    SearchOptions, SearchRng, StrategyOptions, Table, read_csv,
 };
 use rand::{RngExt, SeedableRng};
 
@@ -189,18 +189,25 @@ impl Problem {
             .unzip()
     }
 
-    /// Runs the search with the seed for at most `rounds` rounds, and stops
-    /// early when the loss is below the target. `threads` is the number of
-    /// threads, where 0 means one for each core.
-    pub fn search(&self, seed: u64, rounds: u64, threads: usize) -> Outcome {
+    /// Runs the search with the seed and the options of the strategies for
+    /// at most `rounds` rounds, and stops early when the loss is below the
+    /// target. `threads` is the number of threads, where 0 means one for
+    /// each core.
+    pub fn search(
+        &self,
+        seed: u64,
+        rounds: u64,
+        threads: usize,
+        strategy: &StrategyOptions,
+    ) -> Outcome {
         let options = SearchOptions {
             population: PopulationOptions {
                 capacity: 100,
                 ..PopulationOptions::default()
             },
+            strategy: strategy.clone(),
             seed,
             threads,
-            ..SearchOptions::default()
         };
         let objective = Box::new(NodeCountPenalty::default());
         let mut search = Search::new(&self.table(), objective, options).expect("the search starts");

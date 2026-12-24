@@ -14,6 +14,7 @@ mod problems;
 
 use std::collections::HashSet;
 
+use autofit_core::StrategyOptions;
 use problems::Problem;
 
 /// Asserts that the search with one of the seeds recovers the problem.
@@ -24,7 +25,7 @@ fn assert_recovers(name: &str, seeds: &[u64], rounds: u64) {
         .expect("the problem is in the list");
     let failed: Vec<String> = seeds
         .iter()
-        .map(|seed| problem.search(*seed, rounds, 0))
+        .map(|seed| problem.search(*seed, rounds, 0, &StrategyOptions::default()))
         .take_while(|outcome| !problem.is_recovered(outcome))
         .map(|outcome| {
             format!(
