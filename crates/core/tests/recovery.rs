@@ -14,7 +14,7 @@ mod problems;
 
 use std::collections::HashSet;
 
-use autofit_core::StrategyOptions;
+use autofit_core::{NodeCountPenalty, StrategyOptions};
 use problems::Problem;
 
 /// Asserts that the search with one of the seeds recovers the problem.
@@ -25,7 +25,10 @@ fn assert_recovers(name: &str, seeds: &[u64], rounds: u64) {
         .expect("the problem is in the list");
     let failed: Vec<String> = seeds
         .iter()
-        .map(|seed| problem.search(*seed, rounds, 0, &StrategyOptions::default()))
+        .map(|seed| {
+            let objective = NodeCountPenalty::default();
+            problem.search(*seed, rounds, 0, &StrategyOptions::default(), objective)
+        })
         .take_while(|outcome| !problem.is_recovered(outcome))
         .map(|outcome| {
             format!(
@@ -167,7 +170,7 @@ fn each_problem_has_a_different_name() {
 fn each_true_model_reaches_the_target() {
     problems::all()
         .iter()
-        .filter_map(|p: &Problem| Some((p, p.true_loss_and_score()?)))
+        .filter_map(|p: &Problem| Some((p, p.true_loss_and_score(NodeCountPenalty::default())?)))
         .for_each(|(problem, (loss, _))| {
             assert!(
                 loss < problem.target,

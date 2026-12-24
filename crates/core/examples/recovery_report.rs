@@ -8,8 +8,9 @@
 //! the problems with that text in their name. A `SETTING` changes an option
 //! of the strategies: `KIND=WEIGHT` sets the weight of a strategy, for
 //! example `pieces=0.5`, `simplify=P` sets the probability of the
-//! simplification, and `first-seed=N` makes the seeds `N` to
-//! `N + SEEDS - 1` instead of 1 to `SEEDS`. The seeds run at the same
+//! simplification, `complexity=P` sets the penalty of the objective for
+//! each node, and `first-seed=N` makes the seeds `N` to `N + SEEDS - 1`
+//! instead of 1 to `SEEDS`. The seeds run at the same
 //! time, with one thread for each search. The number of recovered seeds and
 //! the losses are the same for each run. The times are not.
 //!
@@ -27,7 +28,7 @@ use std::time::Instant;
 #[path = "../tests/problems/mod.rs"]
 mod problems;
 
-use autofit_core::{StrategyKind, StrategyOptions};
+use autofit_core::{NodeCountPenalty, StrategyKind, StrategyOptions};
 use problems::{Outcome, Problem};
 
 /// Returns the middle value of a list that is not empty.
@@ -48,13 +49,14 @@ fn run(
     jobs: &[(usize, u64)],
     rounds: u64,
     strategy: &StrategyOptions,
+    objective: NodeCountPenalty,
 ) -> Vec<(usize, Outcome, f64)> {
     let next = AtomicUsize::new(0);
     let work = || {
         std::iter::from_fn(|| jobs.get(next.fetch_add(1, Ordering::Relaxed)))
             .map(|&(problem, seed)| {
                 let start = Instant::now();
-                let outcome = problems[problem].search(seed, rounds, 1, strategy);
+                let outcome = problems[problem].search(seed, rounds, 1, strategy, objective);
                 (problem, outcome, start.elapsed().as_secs_f64())
             })
             .collect::<Vec<_>>()
@@ -73,6 +75,8 @@ fn run(
 struct Settings {
     /// The options of the strategies.
     strategy: StrategyOptions,
+    /// The objective of the search.
+    objective: NodeCountPenalty,
     /// The first seed.
     first_seed: u64,
 }
@@ -86,6 +90,7 @@ fn apply(mut settings: Settings, setting: &str) -> Result<Settings, String> {
     let invalid = |error: &dyn std::fmt::Display| format!("`{setting}`: {error}");
     match key {
         "first-seed" => settings.first_seed = value.parse().map_err(|e| invalid(&e))?,
+        "complexity" => settings.objective.per_node = value.parse().map_err(|e| invalid(&e))?,
         "simplify" => {
             settings.strategy.simplify_probability = value.parse().map_err(|e| invalid(&e))?;
         }
@@ -116,6 +121,7 @@ fn main() -> ExitCode {
         .partition(|argument| argument.contains('='));
     let start = Settings {
         strategy: StrategyOptions::default(),
+        objective: NodeCountPenalty::default(),
         first_seed: 1,
     };
     let settings = match settings
@@ -136,7 +142,13 @@ fn main() -> ExitCode {
     let jobs: Vec<(usize, u64)> = (0..selected.len())
         .flat_map(|problem| (first..first + seeds).map(move |seed| (problem, seed)))
         .collect();
-    let results = run(&selected, &jobs, rounds, &settings.strategy);
+    let results = run(
+        &selected,
+        &jobs,
+        rounds,
+        &settings.strategy,
+        settings.objective,
+    );
     println!(
         "{:<42} {:>9} {:>7} {:>10} {:>8} {:>8}",
         "problem", "recovered", "rounds", "loss", "gap", "seconds"
@@ -154,7 +166,7 @@ fn main() -> ExitCode {
                 median(runs.iter().map(|run| f(run)).collect())
             };
             let gap = problem
-                .true_loss_and_score()
+                .true_loss_and_score(settings.objective)
                 .map_or("-".to_string(), |(_, score)| {
                     format!("{:.4}", column(|(_, outcome, _)| outcome.score) - score)
                 });

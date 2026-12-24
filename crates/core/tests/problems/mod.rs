@@ -109,9 +109,9 @@ impl Problem {
         }
     }
 
-    /// Returns the loss and the score of the true model, or `None` if the
-    /// problem has no true model.
-    pub fn true_loss_and_score(&self) -> Option<(f64, f64)> {
+    /// Returns the loss and the score of the true model with the objective,
+    /// or `None` if the problem has no true model.
+    pub fn true_loss_and_score(&self, objective: NodeCountPenalty) -> Option<(f64, f64)> {
         let Truth::Model(text) = self.truth else {
             return None;
         };
@@ -122,7 +122,7 @@ impl Problem {
             .loss(&candidate)
             .expect("the true model has a value for each row")
             .total();
-        let score = NodeCountPenalty::default().score(loss, &candidate);
+        let score = objective.score(loss, &candidate);
         Some((loss, score))
     }
 
@@ -189,16 +189,17 @@ impl Problem {
             .unzip()
     }
 
-    /// Runs the search with the seed and the options of the strategies for
-    /// at most `rounds` rounds, and stops early when the loss is below the
-    /// target. `threads` is the number of threads, where 0 means one for
-    /// each core.
+    /// Runs the search with the seed, the options of the strategies and the
+    /// objective for at most `rounds` rounds, and stops early when the loss
+    /// is below the target. `threads` is the number of threads, where 0
+    /// means one for each core.
     pub fn search(
         &self,
         seed: u64,
         rounds: u64,
         threads: usize,
         strategy: &StrategyOptions,
+        objective: NodeCountPenalty,
     ) -> Outcome {
         let options = SearchOptions {
             population: PopulationOptions {
@@ -209,7 +210,7 @@ impl Problem {
             seed,
             threads,
         };
-        let objective = Box::new(NodeCountPenalty::default());
+        let objective = Box::new(objective);
         let mut search = Search::new(&self.table(), objective, options).expect("the search starts");
         // The best member has the best score. A different member can have a
         // lower loss.
