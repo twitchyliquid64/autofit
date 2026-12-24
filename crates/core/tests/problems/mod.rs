@@ -248,6 +248,7 @@ pub fn all() -> Vec<Problem> {
         difficult_data(),
         approximations(),
         forcefields(),
+        applications(),
     ]
     .into_iter()
     .flatten()
@@ -1020,5 +1021,147 @@ fn forcefields() -> Vec<Problem> {
             |v| vec![lennard_jones(&on_axis(v)) + coulomb(&on_axis(v))],
         )
         .rows(300),
+    ]
+}
+
+/// The coordinates of two points in `[0, 6)`, then the columns `m1` and `m2`
+/// in `[1, 5)`.
+const BODIES: [Column; 8] = [
+    Real("x1", 0.0, 6.0),
+    Real("y1", 0.0, 6.0),
+    Real("z1", 0.0, 6.0),
+    Real("x2", 0.0, 6.0),
+    Real("y2", 0.0, 6.0),
+    Real("z2", 0.0, 6.0),
+    Real("m1", 1.0, 5.0),
+    Real("m2", 1.0, 5.0),
+];
+
+/// The coordinates of two atoms of a bond in `[0, 1.5)`.
+const BOND: [Column; 6] = [
+    Real("x1", 0.0, 1.5),
+    Real("y1", 0.0, 1.5),
+    Real("z1", 0.0, 1.5),
+    Real("x2", 0.0, 1.5),
+    Real("y2", 0.0, 1.5),
+    Real("z2", 0.0, 1.5),
+];
+
+/// The columns `m` in `[1, 10)` and the components `vx`, `vy` and `vz` of a
+/// velocity in `[-3, 3)`.
+const VELOCITY: [Column; 4] = [
+    Real("m", 1.0, 10.0),
+    Real("vx", -3.0, 3.0),
+    Real("vy", -3.0, 3.0),
+    Real("vz", -3.0, 3.0),
+];
+
+/// Returns true if the distance between the two points of a row of
+/// [`BODIES`] is between 2 and 6. A small distance makes outliers.
+fn bodies_apart(v: &[f64]) -> bool {
+    (4.0..=36.0).contains(&squared_distance(v))
+}
+
+/// Returns true if the distance between the two atoms of a row of [`BOND`]
+/// is between 0.9 and 1.6, near the length of the bond.
+fn bond_length(v: &[f64]) -> bool {
+    (0.81..=2.56).contains(&squared_distance(v))
+}
+
+/// Returns true if neither vector of a row of `ax, ay, bx, by` is near zero,
+/// so that the angle has a value.
+fn vectors_not_small(v: &[f64]) -> bool {
+    v[0].hypot(v[1]) > 0.3 && v[2].hypot(v[3]) > 0.3
+}
+
+/// Problems from physics, engineering, biochemistry and finance.
+fn applications() -> Vec<Problem> {
+    vec![
+        Problem::new(
+            "gravity_from_coordinates",
+            &BODIES,
+            "y = 6674/1000 * m1 * m2 / (pow(x2 - x1, 2) + pow(y2 - y1, 2) + pow(z2 - z1, 2))",
+            |v| vec![6.674 * v[6] * v[7] / squared_distance(v)],
+        )
+        .rows(300)
+        .accept(bodies_apart),
+        Problem::new(
+            "harmonic_bond",
+            &BOND,
+            "y = 300 * pow(root(pow(x2 - x1, 2) + pow(y2 - y1, 2) + pow(z2 - z1, 2), 2) - 6/5, 2)",
+            |v| vec![300.0 * (squared_distance(v).sqrt() - 1.2).powi(2)],
+        )
+        .rows(300)
+        .accept(bond_length),
+        Problem::new(
+            "kinetic_energy_from_velocity",
+            &VELOCITY,
+            "y = 1/2 * m * (pow(vx, 2) + pow(vy, 2) + pow(vz, 2))",
+            |v| vec![0.5 * v[0] * (v[1] * v[1] + v[2] * v[2] + v[3] * v[3])],
+        ),
+        Problem::new(
+            "speed_from_velocity",
+            &VELOCITY,
+            "y = root(pow(vx, 2) + pow(vy, 2) + pow(vz, 2), 2)",
+            |v| vec![(v[1] * v[1] + v[2] * v[2] + v[3] * v[3]).sqrt()],
+        ),
+        Problem::new(
+            "cosine_of_angle",
+            &[
+                Real("ax", -2.0, 2.0),
+                Real("ay", -2.0, 2.0),
+                Real("bx", -2.0, 2.0),
+                Real("by", -2.0, 2.0),
+            ],
+            "y = (ax * bx + ay * by) / (root(pow(ax, 2) + pow(ay, 2), 2) * root(pow(bx, 2) + pow(by, 2), 2))",
+            |v| vec![(v[0] * v[2] + v[1] * v[3]) / (v[0].hypot(v[1]) * v[2].hypot(v[3]))],
+        )
+        .rows(200)
+        .accept(vectors_not_small),
+        // A contribution with a floor at 40 and a rate of 0.1 above 100. A
+        // polynomial does not fit the sharp changes of the rate. With
+        // smooth changes, a parabola has a better score than the true
+        // model.
+        Problem::new(
+            "contribution_with_floor_and_cap",
+            &[Real("income", 0.0, 200.0)],
+            "y = 1/2 * max(income - 40, 0) - 2/5 * max(income - 100, 0)",
+            |v| vec![0.5 * (v[0] - 40.0).max(0.0) - 0.4 * (v[0] - 100.0).max(0.0)],
+        )
+        .rows(200),
+        Problem::new(
+            "thin_lens",
+            &[Real("u", 2.0, 10.0), Real("f", 0.5, 1.5)],
+            "y = u * f / (u - f)",
+            |v| vec![v[0] * v[1] / (v[0] - v[1])],
+        ),
+        Problem::new(
+            "competitive_inhibition",
+            &[Real("s", 0.1, 10.0), Real("i", 0.0, 2.0)],
+            "y = 10 * s / (2 * (1 + 2 * i) + s)",
+            |v| vec![10.0 * v[0] / (2.0 * (1.0 + 2.0 * v[1]) + v[0])],
+        )
+        .rows(150),
+        Problem::new(
+            "doppler",
+            &[
+                Real("f", 200.0, 1000.0),
+                Real("vo", -30.0, 30.0),
+                Real("vs", -30.0, 30.0),
+            ],
+            "y = f * (343 + vo) / (343 - vs)",
+            |v| vec![v[0] * (343.0 + v[1]) / (343.0 - v[2])],
+        ),
+        Problem::new(
+            "drag_force",
+            &[
+                Real("v", 1.0, 30.0),
+                Real("area", 0.1, 2.0),
+                Category("shape", &["Sphere", "Cube", "Streamlined"]),
+            ],
+            "y = 49/80 * pow(v, 2) * area * shape[Sphere: 47/100, Cube: 21/20, Streamlined: 1/25]",
+            |v| vec![0.6125 * v[0] * v[0] * v[1] * [0.47, 1.05, 0.04][v[2] as usize]],
+        )
+        .rows(150),
     ]
 }

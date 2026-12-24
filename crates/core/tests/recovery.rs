@@ -100,6 +100,13 @@ recovery_tests! {
     inputs_far_from_zero
     coulomb_pair
     product_with_a_limit
+    gravity_from_coordinates
+    kinetic_energy_from_velocity
+    speed_from_velocity
+    thin_lens
+    competitive_inhibition
+    doppler
+    drag_force
 }
 
 slow_recovery_tests! {
@@ -144,6 +151,9 @@ slow_recovery_tests! {
     ratio_plus_a_product_with_a_difference
     limit_plus_ratio_of_other_columns
     coulomb_of_distance
+    harmonic_bond
+    cosine_of_angle
+    contribution_with_floor_and_cap
 }
 
 #[test]
