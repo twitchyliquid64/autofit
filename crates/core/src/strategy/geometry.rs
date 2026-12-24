@@ -4,11 +4,12 @@
 //! the dot product of two points.
 //!
 //! The strategy can also add a shared power `u = pow(c / q, m)` of a
-//! quantity `q` to the trunk, and add `a0 + a * u + b * u^2` to the output. The
-//! Lennard-Jones potential `4 * e * (pow(s / r, 12) - pow(s / r, 6))` has
-//! this form with `u = pow(s / r, 6)`. The constant `c` occurs one time, so
-//! the `Dependence` strategy can make it depend on a category, for example
-//! as a sum of one embedding for each of two atom types.
+//! quantity `q` to the trunk, and add `a0 + b * (u^2 + p * u)` to the
+//! output. The Lennard-Jones potential `4 * e * (pow(s / r, 12) -
+//! pow(s / r, 6))` has this form with `u = pow(s / r, 6)`. The constants `c`
+//! and `b` each occur one time, so the `Dependence` strategy can make each
+//! of them depend on a category, for example as a sum or a product of one
+//! embedding for each of two atom types.
 //!
 //! A point is a group of real input columns whose names differ only in the
 //! axis letter, for example `x1`, `y1` and `z1`. These quantities are common
@@ -331,8 +332,8 @@ fn quadratic_fit(u: &[f64], r: &[f64]) -> Option<(f64, f64, f64, f64)> {
 }
 
 /// Returns the choices with a shared power `u = pow(c / q, m)` of the
-/// quantity `q` in the trunk and `a0 + a * u + b * u^2` added to the output at
-/// `output`, for each exponent of [`SHARED_EXPONENTS`]. `c` is the mean of
+/// quantity `q` in the trunk and `a0 + b * (u^2 + p * u)` added to the
+/// output at `output`, for each exponent of [`SHARED_EXPONENTS`]. `c` is the mean of
 /// the absolute value of `q`, so `u` is near 1. Each choice has the trunk of
 /// its new candidate.
 fn shared_choices(
@@ -376,9 +377,15 @@ fn shared_choices(
             let name = trunk_name(index);
             let variable = || Node::var(name.as_str());
             let square = Binary::pow(variable(), Node::constant(2));
-            // The offset is outside the bracket, so that a scale of the
-            // bracket does not scale it.
-            let bracket = constant(a) * variable() + constant(b) * Node::from(square);
+            // The bracket is `b * (u^2 + p * u)` with `p = a / b`. The factor
+            // `b` occurs one time, so the `Dependence` strategy can make the
+            // scale of both terms depend on a category. The offset is outside
+            // the bracket, so that a scale of the bracket does not scale it.
+            if b == 0.0 {
+                return None;
+            }
+            let inner = Node::from(square) + constant(a / b) * variable();
+            let bracket = constant(b) * inner;
             let node = &candidate.outputs()[output];
             let choice = Choice {
                 output: Binary::add(node.clone() + constant(a0), bracket).into(),
