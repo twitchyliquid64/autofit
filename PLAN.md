@@ -338,6 +338,8 @@ probability in proportion to the gain, and return one candidate for each.
 | `Split` | `residual_splits`. For a split at node `v`, value `a`: replace the output `e` with `{e + c1 if v < a; otherwise e + c2}`, with `c1 = below` and `c2 = above` (the mean residuals). |
 | `Dependence` | `dependences` with the default options; keep results with a positive `advantage()`. Trunk columns are in the batch, so trunk variables are proposed too. |
 | `Ratio` | One of four forms, at random. (1) `p / (1 + q)` or its square root replaces the expression. With `z` as the target or its square, `z = p - z * q` is linear in the constants of the sums `p` and `q`. (2) Such a ratio is added to the expression or replaces one term of it, from a fit to the residuals. (3) `l + root(r, 2)`: a regression of `y^2` on terms `t` and `y * t` finds `l`, then a fit of `(y - l)^2` finds `r`. (4) Partial fractions: a regression on 1, `x` and `1 / (x + m)` for a list of values of `m`. A greedy selection picks 2 to 4 terms for each regression. |
+| `Pieces` | Fits `q + max(d, 0)`, `q + min(d, 0)` or `q + {d if v < a; otherwise 0}`, where `q` and `d` are short polynomials of at most 3 columns. For a limit, it fits one polynomial to each of two sets of rows and moves the rows between the sets until no row moves. For a condition, it tries 15 positions on each column. One regression then gives `q` and `d`, and the strategy removes the terms that explain little. |
+| `Reuse` | Only for tables with several outputs. Makes one output a trunk expression, or takes one that the trunk has. Replaces each other output with a sum of 2 to 4 terms of its values and the input columns, if the sum has a better score. |
 | `Linearize` | For a nonlinear operation whose values have a squared correlation of at least 0.9 with the values of an operand `e`: replace the operation with `scale * e + offset` from the least squares fit. |
 | `Step` | For nested `min` and `max` with an operand `e`: replace them with `{low if e < a; otherwise high}` if that explains at least 90% of the variance of their values. |
 | `Snap` | `snap_constants` with the defaults and `max_increase = 1e-9`. |
@@ -460,6 +462,25 @@ probability in proportion to the gain, and return one candidate for each.
   Over 6 difficult problems and 16 seeds: weight 0 77 of 96, 0.5 75, 1 73.
   Over `condition_on_a_sum` and `limited_polynomial` and 40 seeds: weight 0
   47 of 80, 0.3 51. The default is 0.3.
+- *(Pieces and Reuse, added later.)* The failed runs of `limited_polynomial`
+  had smooth polynomials, and only 1 of 10 had a limit of a cubic
+  polynomial. A smooth polynomial has a loss of about 0.01, so a limit with
+  an operand that is not correct makes the loss worse. The failed runs of
+  `three_outputs_with_a_shared_condition` often had one correct output that
+  the other outputs did not use. `Pieces` and `Reuse` make these structures
+  from the data. Recovered runs with 40 rounds:
+
+  | Problems | Without | `Pieces` 0.2, `Reuse` 0.5 (selected) | Both 0.5 |
+  |---|---|---|---|
+  | `limited_polynomial` | 6 of 16 | 16 of 16 | 16 of 16 |
+  | `three_outputs_with_a_shared_condition` | 1 of 12 | 15 of 16 | 12 of 12 |
+  | `condition_on_a_sum` | 38 of 48 | 40 of 48 | 30 of 48 |
+  | 6 new problems, not in the suite | 31 of 72 | 32 of 72 | 30 of 72 |
+
+  The strategies thus help where the solution has their structure, and have
+  no clear effect on other problems. A larger weight of `Pieces` decreases
+  the recovery of a condition on a sum, because `Pieces` has only conditions
+  on one column.
 
 ### Common post-processing
 

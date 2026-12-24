@@ -27,6 +27,22 @@ fn node_count(node: &Node) -> usize {
     1 + node.children().map(node_count).sum::<usize>()
 }
 
+/// Returns the expression with each use of a trunk expression replaced by
+/// the expression.
+pub(crate) fn inline_trunk(node: &Node, trunk: &[Node]) -> Node {
+    let names: Vec<String> = (0..trunk.len()).map(trunk_name).collect();
+    let mut node = node.clone();
+    node.walk_mut(Order::Pre, &mut |n| {
+        let position = n
+            .as_var()
+            .and_then(|var| names.iter().position(|name| name == var.ident()));
+        if let Some(i) = position {
+            *n = trunk[i].clone();
+        }
+    });
+    node
+}
+
 /// Returns the outputs of the candidate with each use of a trunk
 /// expression replaced by the expression, then simplified. If the
 /// simplification fails or the output has more than 100 nodes, the output
@@ -52,20 +68,11 @@ fn inlined_outputs(candidate: &Candidate) -> Vec<Node> {
             })
             .collect();
     }
-    let names: Vec<String> = (0..candidate.trunk().len()).map(trunk_name).collect();
     candidate
         .outputs()
         .iter()
         .map(|output| {
-            let mut node = output.clone();
-            node.walk_mut(Order::Pre, &mut |n| {
-                let trunk = n
-                    .as_var()
-                    .and_then(|var| names.iter().position(|name| name == var.ident()));
-                if let Some(i) = trunk {
-                    *n = candidate.trunk()[i].clone();
-                }
-            });
+            let mut node = inline_trunk(output, candidate.trunk());
             shorten_constants(&mut node);
             if node_count(&node) > MAX_SIMPLIFIED_NODES {
                 return node;

@@ -25,11 +25,10 @@ use minicas::stats::Batch;
 use rand::RngExt;
 use rand::seq::SliceRandom;
 
+use super::regression::{Feature, Regression, Term, Use, all_values, terms};
 use super::similar::sampled_rows;
 use super::{Context, Offspring, Site};
 use crate::candidate::Scored;
-use crate::evaluate::values;
-use crate::joint_fit::solve_cholesky;
 use crate::mutate::constant;
 use crate::rng::SearchRng;
 
@@ -39,18 +38,6 @@ const MAX_COLUMNS: usize = 5;
 /// The probability that a proposal can use a term. The selection of the
 /// terms is greedy, so a different set of terms can give a better result.
 const KEEP_TERM: f64 = 0.8;
-
-/// The number of terms after the forward selection.
-const FORWARD_TERMS: usize = 6;
-
-/// The smallest and the largest number of terms of a proposal.
-const MIN_TERMS: usize = 2;
-const MAX_TERMS: usize = 4;
-
-/// A small term on the diagonal of the normal equations. The columns have
-/// the norm 1. It keeps the matrix positive definite if two terms are
-/// almost equal.
-const RIDGE: f64 = 1e-13;
 
 /// The part of the expression that the ratio is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,23 +103,6 @@ impl Form {
     }
 }
 
-/// A term of a sum, without its constant.
-#[derive(Clone)]
-struct Term {
-    node: Node,
-    values: Vec<f64>,
-}
-
-impl Term {
-    /// Returns the term 1.
-    fn one(rows: usize) -> Self {
-        Self {
-            node: Node::constant(1),
-            values: vec![1.0; rows],
-        }
-    }
-}
-
 /// The distances of the poles of the fractions from the smallest and the
 /// largest value of a column, as a part of the range of the column.
 const POLE_DISTANCES: [f64; 5] = [0.05, 0.2, 0.5, 1.0, 2.0];
@@ -159,203 +129,6 @@ fn fractions(name: &str, x: &[f64]) -> Vec<Term> {
         values: x.iter().map(|v| 1.0 / (v + m)).collect(),
     }))
     .collect()
-}
-
-/// Returns the terms of the columns: 1, each `x`, `x^2` and `1 / x`, and
-/// each `x * z` and `x / z`. A term with a value that is not finite is not
-/// in the list.
-fn terms(columns: &[(&str, Vec<f64>)], rows: usize) -> Vec<Term> {
-    let single = columns.iter().flat_map(|(name, x)| {
-        let variable = || Node::var(*name);
-        [
-            Term {
-                node: variable(),
-                values: x.clone(),
-            },
-            Term {
-                node: Binary::pow(variable(), Node::constant(2)).into(),
-                values: x.iter().map(|v| v * v).collect(),
-            },
-            Term {
-                node: Binary::div(Node::constant(1), variable()).into(),
-                values: x.iter().map(|v| 1.0 / v).collect(),
-            },
-        ]
-    });
-    let pairs = columns.iter().enumerate().flat_map(|(i, (name, x))| {
-        columns
-            .iter()
-            .enumerate()
-            .filter(move |(j, _)| *j != i)
-            .flat_map(move |(j, (other, z))| {
-                let zip =
-                    |f: fn(f64, f64) -> f64| x.iter().zip(z).map(|(a, b)| f(*a, *b)).collect();
-                let product = (i < j).then(|| Term {
-                    node: Binary::mul(Node::var(*name), Node::var(*other)).into(),
-                    values: zip(|a, b| a * b),
-                });
-                let quotient = Term {
-                    node: Binary::div(Node::var(*name), Node::var(*other)).into(),
-                    values: zip(|a, b| a / b),
-                };
-                product.into_iter().chain([quotient])
-            })
-    });
-    std::iter::once(Term::one(rows))
-        .chain(single)
-        .chain(pairs)
-        .filter(|term| term.values.iter().all(|v| v.is_finite()))
-        .collect()
-}
-
-/// How a regression uses a term.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Use {
-    /// The column is the term. For a ratio, the term is in the numerator.
-    Alone,
-    /// The column is the term times the multiplier of the regression. For a
-    /// ratio, the multiplier is `-z` and the term is in the denominator. For
-    /// a sum plus a root, the multiplier is `y` and the term is in the sum.
-    Multiplied,
-}
-
-/// A column of the regression: a term, its use, and the norm of the column
-/// before the division by the norm.
-struct Feature {
-    term: Node,
-    kind: Use,
-    norm: f64,
-    column: Vec<f64>,
-}
-
-impl Feature {
-    /// Returns the feature, or `None` if the column is zero or not finite.
-    fn new(term: &Term, kind: Use, multiplier: &[f64]) -> Option<Self> {
-        let column: Vec<f64> = match kind {
-            Use::Alone => term.values.clone(),
-            Use::Multiplied => term
-                .values
-                .iter()
-                .zip(multiplier)
-                .map(|(t, m)| t * m)
-                .collect(),
-        };
-        let norm = column.iter().map(|v| v * v).sum::<f64>().sqrt();
-        (norm > 0.0 && norm.is_finite()).then(|| Self {
-            term: term.node.clone(),
-            kind,
-            norm,
-            column: column.iter().map(|v| v / norm).collect(),
-        })
-    }
-}
-
-fn dot(a: &[f64], b: &[f64]) -> f64 {
-    a.iter().zip(b).map(|(x, y)| x * y).sum()
-}
-
-/// The regression of `z` on the features.
-struct Regression {
-    features: Vec<Feature>,
-    /// The products of each pair of columns.
-    gram: Vec<Vec<f64>>,
-    /// The product of each column with `z`.
-    moments: Vec<f64>,
-}
-
-impl Regression {
-    fn new(features: Vec<Feature>, z: &[f64]) -> Self {
-        let gram = features
-            .iter()
-            .map(|a| features.iter().map(|b| dot(&a.column, &b.column)).collect())
-            .collect();
-        let moments = features.iter().map(|f| dot(&f.column, z)).collect();
-        Self {
-            features,
-            gram,
-            moments,
-        }
-    }
-
-    /// Returns the constants of the selected features and the part of the
-    /// sum of squares of `z` that they explain.
-    fn solve(&self, selected: &[usize]) -> Option<(Vec<f64>, f64)> {
-        let matrix: Vec<Vec<f64>> = selected
-            .iter()
-            .map(|&i| {
-                selected
-                    .iter()
-                    .map(|&j| self.gram[i][j] + if i == j { RIDGE } else { 0.0 })
-                    .collect()
-            })
-            .collect();
-        let right: Vec<f64> = selected.iter().map(|&i| self.moments[i]).collect();
-        let solution = solve_cholesky(&matrix, &right)?;
-        let explained = dot(&solution, &right);
-        explained.is_finite().then_some((solution, explained))
-    }
-
-    /// Returns the selection from the list that explains the most.
-    fn best(&self, selections: impl Iterator<Item = Vec<usize>>) -> Option<Vec<usize>> {
-        selections
-            .filter_map(|s| self.solve(&s).map(|(_, explained)| (s, explained)))
-            .reduce(|best, s| if s.1 > best.1 { s } else { best })
-            .map(|(selection, _)| selection)
-    }
-
-    /// Returns selections with 4, 3 and 2 features. The function adds the
-    /// best feature until there are 6, then removes the worst feature
-    /// until there are 2.
-    fn selections(&self) -> Vec<Vec<usize>> {
-        let forward = (0..FORWARD_TERMS).try_fold(Vec::new(), |selected: Vec<usize>, _| {
-            self.best(
-                (0..self.features.len())
-                    .filter(|i| !selected.contains(i))
-                    .map(|i| selected.iter().copied().chain([i]).collect()),
-            )
-        });
-        std::iter::successors(forward, |selected| {
-            (selected.len() > MIN_TERMS)
-                .then(|| {
-                    self.best(
-                        selected
-                            .iter()
-                            .map(|out| selected.iter().copied().filter(|i| i != out).collect()),
-                    )
-                })
-                .flatten()
-        })
-        .filter(|selected| selected.len() <= MAX_TERMS)
-        .collect()
-    }
-
-    /// Returns the sum of the terms with their constants, for the terms with
-    /// this use. Each constant is multiplied by `scale`. Returns `None` if
-    /// there is no such term or if a constant is not finite.
-    fn sum(&self, selected: &[usize], kind: Use, scale: f64) -> Option<Node> {
-        let (solution, _) = self.solve(selected)?;
-        selected
-            .iter()
-            .zip(solution)
-            .map(|(&i, c)| (&self.features[i], scale * c / self.features[i].norm))
-            .filter(|(feature, _)| feature.kind == kind)
-            .map(|(feature, c)| {
-                c.is_finite().then(|| {
-                    if feature.term.as_const().is_some() {
-                        constant(c)
-                    } else {
-                        constant(c) * feature.term.clone()
-                    }
-                })
-            })
-            .reduce(|sum, term| Some(sum? + term?))?
-    }
-}
-
-/// Returns the value of the expression for each row, or `None` if a row has
-/// no real value.
-fn all_values(node: &Node, batch: &Batch) -> Option<Vec<f64>> {
-    values(node, batch).into_iter().collect()
 }
 
 /// The rows that the regressions use.
@@ -470,7 +243,7 @@ fn addends(node: &Node) -> Vec<&Node> {
 
 /// Returns the expression without one random term, if it is a sum. With the
 /// same probability as each term, returns the expression unchanged.
-fn without_a_term(node: &Node, rng: &mut SearchRng) -> Node {
+pub(super) fn without_a_term(node: &Node, rng: &mut SearchRng) -> Node {
     let terms = addends(node);
     let removed = rng.random_range(0..=terms.len());
     if terms.len() == 1 || removed == terms.len() {

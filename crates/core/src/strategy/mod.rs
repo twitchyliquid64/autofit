@@ -6,10 +6,13 @@ mod crossover;
 mod dependence;
 mod fit;
 mod mutation;
+mod pieces;
 mod prune;
 mod ratio;
 mod redundancy;
+mod regression;
 mod reshape;
+mod reuse;
 mod similar;
 mod site;
 mod snap;
@@ -55,6 +58,9 @@ pub enum StrategyKind {
     /// square root of such a ratio, or with a sum plus such a root. Or add
     /// a ratio or a root to the expression.
     Ratio,
+    /// Replace an expression with two short polynomials that a limit or a
+    /// condition joins, or add such an expression to it.
+    Pieces,
     /// Replace a nonlinear operation with a linear function of its operand
     /// that has almost the same values.
     Linearize,
@@ -73,6 +79,9 @@ pub enum StrategyKind {
     /// Replace subexpressions with similar values with one trunk
     /// expression.
     Share,
+    /// Make one output a trunk expression, and write the other outputs as
+    /// short sums of terms of it.
+    Reuse,
     /// Replace each use of a trunk expression with the expression.
     Inline,
     /// Add a random trunk expression.
@@ -83,7 +92,7 @@ pub enum StrategyKind {
 
 impl StrategyKind {
     /// Every kind, in a fixed order.
-    pub const ALL: [StrategyKind; 18] = [
+    pub const ALL: [StrategyKind; 20] = [
         Self::Fit,
         Self::Thresholds,
         Self::Prune,
@@ -92,6 +101,7 @@ impl StrategyKind {
         Self::Split,
         Self::Dependence,
         Self::Ratio,
+        Self::Pieces,
         Self::Linearize,
         Self::Step,
         Self::Snap,
@@ -99,6 +109,7 @@ impl StrategyKind {
         Self::Crossover,
         Self::Hoist,
         Self::Share,
+        Self::Reuse,
         Self::Inline,
         Self::TrunkNew,
         Self::TrunkMutation,
@@ -115,6 +126,7 @@ impl StrategyKind {
             Self::Split => "split",
             Self::Dependence => "dependence",
             Self::Ratio => "ratio",
+            Self::Pieces => "pieces",
             Self::Linearize => "linearize",
             Self::Step => "step",
             Self::Snap => "snap",
@@ -122,6 +134,7 @@ impl StrategyKind {
             Self::Crossover => "crossover",
             Self::Hoist => "hoist",
             Self::Share => "share",
+            Self::Reuse => "reuse",
             Self::Inline => "inline",
             Self::TrunkNew => "trunk-new",
             Self::TrunkMutation => "trunk-mutation",
@@ -144,6 +157,10 @@ impl StrategyKind {
             | Self::Snap
             | Self::Crossover => 1.0,
             Self::Linearize | Self::Step => 0.3,
+            Self::Reuse => 0.5,
+            // A larger weight fills the population with conditions on one
+            // column. The search then finds fewer conditions on a sum.
+            Self::Pieces => 0.2,
             Self::Hoist | Self::Share | Self::Inline | Self::TrunkNew | Self::TrunkMutation => 0.2,
         }
     }
@@ -442,8 +459,8 @@ impl Offspring {
 
 /// Returns the new candidates of the strategy for the member, or none if
 /// the strategy does not apply to the member. `Mutation` and `Crossover`
-/// change a random output. `Hoist`, `Share`, `Inline`, `TrunkNew` and
-/// `TrunkMutation` change the trunk. Each other strategy changes a random
+/// change a random output. `Hoist`, `Share`, `Reuse`, `Inline`,
+/// `TrunkNew` and `TrunkMutation` change the trunk. Each other strategy changes a random
 /// output or trunk expression.
 pub(crate) fn propose(
     kind: StrategyKind,
@@ -464,6 +481,7 @@ pub(crate) fn propose(
         StrategyKind::Split => split::propose(member, site(rng), ctx, rng),
         StrategyKind::Dependence => dependence::propose(candidate, site(rng), ctx, rng),
         StrategyKind::Ratio => ratio::propose(member, site(rng), ctx, rng),
+        StrategyKind::Pieces => pieces::propose(member, site(rng), ctx, rng),
         StrategyKind::Linearize => reshape::linearize(candidate, site(rng), ctx, rng),
         StrategyKind::Step => reshape::step(candidate, site(rng), ctx, rng),
         StrategyKind::Snap => snap::propose(candidate, site(rng), ctx),
@@ -471,6 +489,7 @@ pub(crate) fn propose(
         StrategyKind::Crossover => crossover::propose(candidate, output(rng), ctx, rng),
         StrategyKind::Hoist => one(trunk::hoist(candidate, ctx, rng)),
         StrategyKind::Share => one(similar::share(candidate, ctx, rng)),
+        StrategyKind::Reuse => one(reuse::propose(member, ctx, rng)),
         StrategyKind::Inline => one(trunk::inline(candidate, rng)),
         StrategyKind::TrunkNew => one(trunk::new(candidate, ctx, rng)),
         StrategyKind::TrunkMutation => one(trunk::mutate_trunk(candidate, ctx, rng)),
@@ -844,6 +863,49 @@ mod tests {
         });
         let table = table("x,z,y", rows);
         let (_, results) = run(StrategyKind::Ratio, &table, "y = 1", &[], 0..20);
+        assert!(best_loss(&results) < 1e-9, "{}", best_loss(&results));
+    }
+
+    /// Asserts that the pieces strategy finds the formula `f` of `x` and `z`
+    /// from a constant.
+    fn assert_pieces_finds(f: impl Fn(f64, f64) -> f64) {
+        let rows = (0..100).map(|i| {
+            let x = f64::from(i * 37 % 100) / 25.0 - 1.97;
+            let z = f64::from(i) / 25.0 - 1.93;
+            vec![x, z, f(x, z)]
+        });
+        let table = table("x,z,y", rows);
+        let (_, results) = run(StrategyKind::Pieces, &table, "y = 1", &[], 0..20);
+        assert!(best_loss(&results) < 1e-9, "{}", best_loss(&results));
+    }
+
+    #[test]
+    fn pieces_finds_a_limit_of_a_polynomial() {
+        assert_pieces_finds(|x, z| (x.powi(3) - 2.0 * x + z).max(0.0) + z * z);
+    }
+
+    #[test]
+    fn pieces_finds_a_condition_with_two_polynomials() {
+        assert_pieces_finds(|x, z| if x < 0.41 { x * z } else { 2.0 * z - 1.0 });
+    }
+
+    #[test]
+    fn reuse_writes_an_output_as_a_function_of_a_different_output() {
+        let options = CsvOptions {
+            outputs: vec!["u".to_string(), "v".to_string()],
+            ..CsvOptions::default()
+        };
+        let rows: String = (0..40)
+            .map(|i| {
+                let (a, b) = (f64::from(i % 7) - 2.5, f64::from(i % 5) - 1.5);
+                let u = (a * b).abs() + b;
+                format!("{a},{b},{u},{}\n", u * a + 1.0)
+            })
+            .collect();
+        let table = read_csv(format!("a,b,u,v\n{rows}").as_bytes(), &options).unwrap();
+        let start = "u = |a * b| + b\nv = a";
+        let (member, results) = run(StrategyKind::Reuse, &table, start, &[], 0..10);
+        assert!(member.loss().total() > 0.1);
         assert!(best_loss(&results) < 1e-9, "{}", best_loss(&results));
     }
 
