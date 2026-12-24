@@ -232,6 +232,12 @@ impl Sample {
     }
 }
 
+/// Returns ratios `p / (1 + q)` of two sums of the terms that approximate
+/// the targets. Each term has one value for each target.
+pub(super) fn ratios_of(terms: Vec<Term>, targets: Vec<f64>, rng: &mut SearchRng) -> Vec<Node> {
+    Sample { terms, targets }.ratios(Form::Plain, rng)
+}
+
 /// Returns the terms of the sum. An expression that is not an addition is
 /// one term.
 fn addends(node: &Node) -> Vec<&Node> {

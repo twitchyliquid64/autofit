@@ -1,18 +1,22 @@
 //! The `Reuse` strategy: make one output a shared expression, and write the
-//! other outputs as short sums of terms of its values.
+//! other outputs as short sums of terms of its values, or as ratios of two
+//! such sums.
 //!
 //! A search finds the outputs of a table one at a time. If one output is
 //! correct, a different output can be a simple function of it, such as its
-//! square or its product with a variable. This strategy tests that
-//! directly with a linear regression.
+//! square, its product with a variable or its ratio to a sum. This strategy
+//! tests that directly with linear regressions. The regression of a ratio
+//! is the regression of the `Ratio` strategy.
 
 use minicas::core::ast::{Node, NodeIndex};
 use rand::seq::SliceRandom;
 
+use super::ratio::ratios_of;
 use super::regression::{Feature, Regression, Use, all_values, terms};
 use super::similar::sampled_rows;
 use super::{Context, pick_index};
 use crate::candidate::{Candidate, Scored, trunk_name};
+use crate::evaluate::values;
 use crate::finish::drop_unused_trunk;
 use crate::identity::inline_trunk;
 use crate::rng::SearchRng;
@@ -33,7 +37,8 @@ fn node_count(node: &Node) -> usize {
 
 /// Returns the candidate with one output or one trunk expression as the
 /// shared expression, and with each other output replaced by a sum of terms
-/// of the shared values if the sum is better. An output with a small loss
+/// of the shared values, or by a ratio of two such sums, if the result is
+/// better. An output with a small loss
 /// has a larger probability. Returns `None` if no output changes.
 pub(super) fn propose(
     member: &Scored,
@@ -78,14 +83,22 @@ pub(super) fn propose(
     let inputs = ctx.evaluation.inputs();
     let rows: Vec<usize> = sampled_rows(inputs.sample_count()).collect();
     let sample = |values: &[f64]| rows.iter().map(|row| values[*row]).collect::<Vec<f64>>();
-    let values = sample(&all_values(&trunk[shared], inputs)?);
+    let shared_values = all_values(&trunk[shared], inputs)?;
+    // A batch of the inputs and the shared values gives the values of a
+    // ratio.
+    let with_shared = ctx
+        .evaluation
+        .table()
+        .batch_for(None, &[(name.clone(), shared_values.clone())])
+        .ok()?;
+    let sampled = sample(&shared_values);
     let mut columns: Vec<(&str, Vec<f64>)> = inputs
         .names()
         .filter_map(|column| Some((column, sample(inputs.column(column)?))))
         .collect();
     columns.shuffle(rng);
     columns.truncate(MAX_COLUMNS);
-    columns.push((&name, values));
+    columns.push((&name, sampled));
     let terms = terms(&columns, rows.len());
     let batches = ctx.evaluation.batches(candidate).ok()?;
     let changes: Vec<(usize, Node)> = (0..outputs.len())
@@ -100,17 +113,31 @@ pub(super) fn propose(
             let squares: f64 = targets.iter().map(|y| y * y).sum();
             let scale = 1.0 / (rows.len() as f64 * ctx.evaluation.variances()[k]);
             let old = losses[k] + NODE_COST * node_count(&outputs[k]) as f64;
-            regression
-                .selections()
-                .iter()
-                .filter_map(|selected| {
-                    let (_, explained) = regression.solve(selected)?;
-                    let node = regression.sum(selected, Use::Alone, 1.0)?;
-                    let score =
-                        (squares - explained) * scale + NODE_COST * node_count(&node) as f64;
-                    (score < old && node.variables().any(|v| v.ident() == name))
-                        .then_some((node, score))
+            let sums = regression.selections().into_iter().filter_map(|selected| {
+                let (_, explained) = regression.solve(&selected)?;
+                let node = regression.sum(&selected, Use::Alone, 1.0)?;
+                Some((node, (squares - explained) * scale))
+            });
+            // The regression of a ratio does not give its loss, so the
+            // values of the ratio give it.
+            let ratios = ratios_of(terms.clone(), targets.clone(), rng)
+                .into_iter()
+                .filter_map(|node| {
+                    let all = values(&node, &with_shared);
+                    let error = rows
+                        .iter()
+                        .zip(&targets)
+                        .try_fold(0.0, |sum, (row, y)| Some(sum + (all[*row]? - y).powi(2)))?;
+                    let loss = error * scale;
+                    loss.is_finite().then_some((node, loss))
                 })
+                .collect::<Vec<_>>();
+            sums.chain(ratios)
+                .map(|(node, loss)| {
+                    let score = loss + NODE_COST * node_count(&node) as f64;
+                    (node, score)
+                })
+                .filter(|(node, score)| *score < old && node.variables().any(|v| v.ident() == name))
                 .min_by(|a, b| a.1.total_cmp(&b.1))
                 .map(|(node, _)| (k, node))
         })

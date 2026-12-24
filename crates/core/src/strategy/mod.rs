@@ -918,6 +918,30 @@ mod tests {
     }
 
     #[test]
+    fn reuse_writes_an_output_as_a_ratio_of_a_different_output() {
+        let options = CsvOptions {
+            outputs: vec!["u".to_string(), "v".to_string()],
+            ..CsvOptions::default()
+        };
+        let rows: String = (0..40)
+            .map(|i| {
+                let (a, b, c) = (
+                    f64::from(i % 7) / 3.0 + 0.2,
+                    f64::from(i % 5) / 2.0,
+                    f64::from(i % 3),
+                );
+                let u = a * b + c * c;
+                format!("{a},{b},{c},{u},{}\n", u / (a + 1.0))
+            })
+            .collect();
+        let table = read_csv(format!("a,b,c,u,v\n{rows}").as_bytes(), &options).unwrap();
+        let start = "u = a * b + pow(c, 2)\nv = a";
+        let (member, results) = run(StrategyKind::Reuse, &table, start, &[], 0..10);
+        assert!(member.loss().total() > 0.1);
+        assert!(best_loss(&results) < 1e-9, "{}", best_loss(&results));
+    }
+
+    #[test]
     fn shapes_finds_a_part_below_a_quotient() {
         let rows = (0..100).map(|i| {
             let a = f64::from(i * 37 % 100) / 50.0 + 0.3;
