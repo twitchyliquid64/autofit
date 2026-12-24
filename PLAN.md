@@ -348,6 +348,7 @@ probability in proportion to the gain, and return one candidate for each.
 | `Snap` | `snap_constants` with the defaults and `max_increase = 1e-9`. |
 | `Mutation` | One random edit from `mutate.rs`. |
 | `Crossover` | Replace a random subtree with a random subtree of the same output of another member, chosen at random from the snapshot. |
+| `Distance` | Only for tables with points: groups of real columns whose names differ only in the axis letter, such as `x1`, `y1`, `z1`. Adds the distance `root(sum of pow(b - a, 2), 2)` between two random points with the same number of coordinates to the trunk as `t`, or uses the trunk expression that is equal to it. For each exponent `k` in `{1, -1, -2, -3, -6, -12}`, tries `e * pow(s * t, k)` and `e + c * pow(t / mean, k)` for a random output `e`, with `s` and `c` from a least squares fit. Keeps the options with the lowest loss, if it is lower than the loss of `e`. |
 | `Hoist`, `Share`, `Inline`, `TrunkNew`, `TrunkMutation` | Section 9. |
 
 ### Random edits (`mutate.rs`)

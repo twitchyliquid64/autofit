@@ -97,6 +97,7 @@ recovery_tests! {
     small_values
     large_offset
     inputs_far_from_zero
+    coulomb_pair
 }
 
 slow_recovery_tests! {

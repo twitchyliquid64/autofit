@@ -4,6 +4,7 @@
 mod affine;
 mod crossover;
 mod dependence;
+mod distance;
 mod fit;
 mod mutation;
 mod pieces;
@@ -33,6 +34,7 @@ use crate::finish::FitEffort;
 use crate::mutate::Variables;
 use crate::objective::Objective;
 use crate::rng::SearchRng;
+pub(crate) use distance::{Point, points};
 pub(crate) use scan::scan;
 use site::Site;
 pub(crate) use thresholds::tune_all;
@@ -88,6 +90,10 @@ pub enum StrategyKind {
     /// Make one output a trunk expression, and write the other outputs as
     /// short sums of terms of it.
     Reuse,
+    /// Add the distance between two points of the table to the trunk, and
+    /// use a power of it in an output. A point is a group of columns such
+    /// as `x1`, `y1` and `z1`.
+    Distance,
     /// Replace each use of a trunk expression with the expression.
     Inline,
     /// Add a random trunk expression.
@@ -98,7 +104,7 @@ pub enum StrategyKind {
 
 impl StrategyKind {
     /// Every kind, in a fixed order.
-    pub const ALL: [StrategyKind; 21] = [
+    pub const ALL: [StrategyKind; 22] = [
         Self::Fit,
         Self::Thresholds,
         Self::Prune,
@@ -117,6 +123,7 @@ impl StrategyKind {
         Self::Hoist,
         Self::Share,
         Self::Reuse,
+        Self::Distance,
         Self::Inline,
         Self::TrunkNew,
         Self::TrunkMutation,
@@ -143,6 +150,7 @@ impl StrategyKind {
             Self::Hoist => "hoist",
             Self::Share => "share",
             Self::Reuse => "reuse",
+            Self::Distance => "distance",
             Self::Inline => "inline",
             Self::TrunkNew => "trunk-new",
             Self::TrunkMutation => "trunk-mutation",
@@ -169,6 +177,8 @@ impl StrategyKind {
             // of the other strategies.
             Self::Shapes => 0.3,
             Self::Reuse => 0.5,
+            // The strategy applies only to a table with points.
+            Self::Distance => 0.5,
             // With a larger weight, approximations with two pieces can fill
             // the population.
             Self::Pieces => 0.2,
@@ -470,8 +480,8 @@ impl Offspring {
 
 /// Returns the new candidates of the strategy for the member, or none if
 /// the strategy does not apply to the member. `Shapes`, `Mutation` and
-/// `Crossover` change a random output. `Hoist`, `Share`, `Reuse`, `Inline`,
-/// `TrunkNew` and `TrunkMutation` change the trunk. Each other strategy
+/// `Crossover` change a random output. `Hoist`, `Share`, `Reuse`, `Distance`,
+/// `Inline`, `TrunkNew` and `TrunkMutation` change the trunk. Each other strategy
 /// changes a random output or trunk expression.
 pub(crate) fn propose(
     kind: StrategyKind,
@@ -502,6 +512,7 @@ pub(crate) fn propose(
         StrategyKind::Hoist => one(trunk::hoist(candidate, ctx, rng)),
         StrategyKind::Share => one(similar::share(candidate, ctx, rng)),
         StrategyKind::Reuse => one(reuse::propose(member, ctx, rng)),
+        StrategyKind::Distance => distance::propose(member, ctx, rng),
         StrategyKind::Inline => one(trunk::inline(candidate, rng)),
         StrategyKind::TrunkNew => one(trunk::new(candidate, ctx, rng)),
         StrategyKind::TrunkMutation => one(trunk::mutate_trunk(candidate, ctx, rng)),
@@ -1329,6 +1340,74 @@ mod tests {
             let second = proposals(kind, &table, text, &[text], &options, 0..3);
             assert_eq!(first, second, "{kind}");
         });
+    }
+
+    /// Returns a table with two points `(x1, y1, z1)` and `(x2, y2, z2)`, a
+    /// category `kind` and the output `f(r, kind)`, where `r` is the
+    /// distance between the points.
+    fn table_of_distance(f: impl Fn(f64, usize) -> f64) -> Table {
+        let options = CsvOptions {
+            outputs: vec!["y".to_string()],
+            ..CsvOptions::default()
+        };
+        let rows: String = (0..60)
+            .map(|i| {
+                let a = [i % 5, i % 7, i % 3].map(|v| f64::from(v) / 2.0);
+                let b = [i % 4, i % 6, 3].map(|v| f64::from(v) + 1.5);
+                let r = a
+                    .iter()
+                    .zip(&b)
+                    .map(|(a, b)| (b - a).powi(2))
+                    .sum::<f64>()
+                    .sqrt();
+                let kind = (i % 3) as usize;
+                let [x1, y1, z1] = a;
+                let [x2, y2, z2] = b;
+                let name = ["A", "B", "C"][kind];
+                format!("{x1},{y1},{z1},{x2},{y2},{z2},{name},{}\n", f(r, kind))
+            })
+            .collect();
+        read_csv(
+            format!("x1,y1,z1,x2,y2,z2,kind,y\n{rows}").as_bytes(),
+            &options,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn distance_divides_an_output_by_the_distance_between_two_points() {
+        let charges = [2.0, -1.0, 3.0];
+        let table = table_of_distance(|r, kind| charges[kind] / r);
+        let (member, results) = run(
+            StrategyKind::Distance,
+            &table,
+            "y = kind[A: 1, B: -1/2, C: 3/2]",
+            &[],
+            0..1,
+        );
+        assert!(member.loss().total() > 1e-2);
+        assert!(best_loss(&results) < 1e-9, "{results:?}");
+    }
+
+    #[test]
+    fn distance_adds_a_power_of_the_distance_as_a_term() {
+        let table = table_of_distance(|r, kind| f64::from(kind as u8) + 5000.0 / r.powi(6));
+        let (member, results) = run(
+            StrategyKind::Distance,
+            &table,
+            "y = kind[A: 0, B: 1, C: 2]",
+            &[],
+            0..1,
+        );
+        assert!(member.loss().total() > 1e-2);
+        assert!(best_loss(&results) < 1e-9, "{results:?}");
+    }
+
+    #[test]
+    fn distance_does_not_apply_to_a_table_with_no_points() {
+        let table = table_of(|x, z| x * z);
+        let (_, results) = run(StrategyKind::Distance, &table, "y = x", &[], 0..4);
+        assert!(results.is_empty(), "{results:?}");
     }
 
     #[test]

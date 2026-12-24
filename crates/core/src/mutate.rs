@@ -9,7 +9,7 @@ use rand::seq::IndexedRandom;
 
 use crate::candidate::trunk_name;
 use crate::rng::SearchRng;
-use crate::strategy::pick_index;
+use crate::strategy::{Point, pick_index, points};
 use crate::table::{Table, Values};
 
 /// The variables that a random expression can use.
@@ -19,18 +19,22 @@ pub(crate) struct Variables {
     pub(crate) reals: Vec<String>,
     /// The name and the enumeration type of each category variable.
     pub(crate) categories: Vec<(String, EnumTy)>,
+    /// The points of the real variables. See [`points`].
+    pub(crate) points: Vec<Point>,
 }
 
 impl Variables {
     /// Returns the input columns of the table.
     pub(crate) fn of(table: &Table) -> Self {
+        let reals: Vec<String> = table
+            .inputs()
+            .iter()
+            .filter(|input| matches!(input.values(), Values::Real(_)))
+            .map(|input| input.name().to_string())
+            .collect();
         Self {
-            reals: table
-                .inputs()
-                .iter()
-                .filter(|input| matches!(input.values(), Values::Real(_)))
-                .map(|input| input.name().to_string())
-                .collect(),
+            points: points(&reals),
+            reals,
             categories: table
                 .inputs()
                 .iter()
