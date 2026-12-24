@@ -729,6 +729,10 @@ mod tests {
     fn keeps_a_candidate_with_no_constants() {
         let (scored, events) = run("y = x");
         assert!(scored.is_some());
-        assert_eq!(events, Events::default());
+        let counts = Events {
+            times: FinishTimes::default(),
+            ..events
+        };
+        assert_eq!(counts, Events::default());
     }
 }
