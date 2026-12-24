@@ -422,7 +422,7 @@ impl Default for StrategyOptions {
             max_nodes: None,
             node_growth: NodeGrowth::default(),
             max_trunk: 4,
-            simplify_probability: 0.25,
+            simplify_probability: 0.35,
         }
     }
 }
