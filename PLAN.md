@@ -1,7 +1,7 @@
 # autofit plan
 
 autofit reads a table of empirical data and searches for
-[minicas](https://docs.rs/minicas/0.6.1/minicas/) expressions that calculate
+[minicas](https://docs.rs/minicas/0.6.2/minicas/) expressions that calculate
 the output columns from the input columns. The search is a long-running,
 multi-threaded evolutionary search that keeps a population of candidates:
 the best by score (the elite set) and others that are structurally different
@@ -517,8 +517,9 @@ probability in proportion to the gain, and return one candidate for each.
   and 65 with a weight of 0 and 64 rounds, which has a similar cost. But the
   losses of the 3 problems were then 0.031, 0.043 and 0.041, and 0.009, 0.017
   and 0.035 without the strategy. A limit that accepts only a large decrease
-  of the loss did not help. `make_subject` of minicas 0.6.1 gives incorrect
-  results for `y = a - x` and `y = a / x`, so the strategy does not use it.
+  of the loss did not help. The strategy does not use `make_subject` of
+  minicas, because Newton's method also works for a part below `max`, `abs`
+  or an even power.
 
 ### Common post-processing
 
@@ -972,7 +973,7 @@ one passes its tests.
 - Keep `autofit-core` free of printing, file access (except through
   `io::Read`/`io::Write` arguments) and `clap`.
 - When this plan and the minicas API disagree, the API is right. Read the
-  docs at <https://docs.rs/minicas-stats/0.6.1/minicas_stats/> or the source
+  docs at <https://docs.rs/minicas-stats/0.6.2/minicas_stats/> or the source
   in `~/projects/minicas`, adjust, and note the change in this file.
 - Update this file when a decision changes. Mark a finished milestone with
   "(done)" in its heading line.
