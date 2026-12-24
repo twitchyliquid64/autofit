@@ -7,8 +7,9 @@
 //! The defaults are 8 seeds, 60 rounds and every problem. A `NAME` selects
 //! the problems with that text in their name. A `SETTING` changes an option
 //! of the strategies: `KIND=WEIGHT` sets the weight of a strategy, for
-//! example `pieces=0.5`, and `simplify=P` sets the probability of the
-//! simplification. The seeds run at the same
+//! example `pieces=0.5`, `simplify=P` sets the probability of the
+//! simplification, and `first-seed=N` makes the seeds `N` to
+//! `N + SEEDS - 1` instead of 1 to `SEEDS`. The seeds run at the same
 //! time, with one thread for each search. The number of recovered seeds and
 //! the losses are the same for each run. The times are not.
 //!
@@ -68,22 +69,33 @@ fn run(
     })
 }
 
-/// Returns the options with the setting `KEY=VALUE` applied, or a message
+/// The settings of a run.
+struct Settings {
+    /// The options of the strategies.
+    strategy: StrategyOptions,
+    /// The first seed.
+    first_seed: u64,
+}
+
+/// Returns the settings with the setting `KEY=VALUE` applied, or a message
 /// for the user if the setting is not valid.
-fn apply(mut options: StrategyOptions, setting: &str) -> Result<StrategyOptions, String> {
+fn apply(mut settings: Settings, setting: &str) -> Result<Settings, String> {
     let (key, value) = setting
         .split_once('=')
         .ok_or_else(|| format!("`{setting}` is not KEY=VALUE"))?;
-    let value: f64 = value
-        .parse()
-        .map_err(|error| format!("`{setting}`: {error}"))?;
-    if key == "simplify" {
-        options.simplify_probability = value;
-    } else {
-        let kind: StrategyKind = key.parse().map_err(|error| format!("{error}"))?;
-        options.weights.set(kind, value);
+    let invalid = |error: &dyn std::fmt::Display| format!("`{setting}`: {error}");
+    match key {
+        "first-seed" => settings.first_seed = value.parse().map_err(|e| invalid(&e))?,
+        "simplify" => {
+            settings.strategy.simplify_probability = value.parse().map_err(|e| invalid(&e))?;
+        }
+        _ => {
+            let kind: StrategyKind = key.parse().map_err(|e| invalid(&e))?;
+            let weight = value.parse().map_err(|e| invalid(&e))?;
+            settings.strategy.weights.set(kind, weight);
+        }
     }
-    Ok(options)
+    Ok(settings)
 }
 
 fn main() -> ExitCode {
@@ -102,12 +114,15 @@ fn main() -> ExitCode {
         .unwrap_or_default()
         .iter()
         .partition(|argument| argument.contains('='));
-    let strategy = match settings
+    let start = Settings {
+        strategy: StrategyOptions::default(),
+        first_seed: 1,
+    };
+    let settings = match settings
         .iter()
-        .try_fold(StrategyOptions::default(), |options, setting| {
-            apply(options, setting)
-        }) {
-        Ok(strategy) => strategy,
+        .try_fold(start, |settings, setting| apply(settings, setting))
+    {
+        Ok(settings) => settings,
         Err(message) => {
             eprintln!("recovery_report: {message}");
             return ExitCode::FAILURE;
@@ -117,10 +132,11 @@ fn main() -> ExitCode {
         .into_iter()
         .filter(|p| names.is_empty() || names.iter().any(|name| p.name.contains(name.as_str())))
         .collect();
+    let first = settings.first_seed;
     let jobs: Vec<(usize, u64)> = (0..selected.len())
-        .flat_map(|problem| (1..=seeds).map(move |seed| (problem, seed)))
+        .flat_map(|problem| (first..first + seeds).map(move |seed| (problem, seed)))
         .collect();
-    let results = run(&selected, &jobs, rounds, &strategy);
+    let results = run(&selected, &jobs, rounds, &settings.strategy);
     println!(
         "{:<42} {:>9} {:>7} {:>10} {:>8} {:>8}",
         "problem", "recovered", "rounds", "loss", "gap", "seconds"
