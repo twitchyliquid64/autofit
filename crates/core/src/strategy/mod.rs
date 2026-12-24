@@ -1498,6 +1498,15 @@ mod tests {
     }
 
     #[test]
+    fn geometry_adds_a_quadratic_in_a_shared_power_of_the_distance() {
+        // A Lennard-Jones potential: `a * u + b * u^2` with `u = pow(c / r, 6)`.
+        let table = table_of_distance(|r, _| 0.4 * ((3.5 / r).powi(12) - (3.5 / r).powi(6)));
+        let (member, results) = run(StrategyKind::Geometry, &table, "y = 1/4", &[], 0..1);
+        assert!(member.loss().total() > 1e-2);
+        assert!(best_loss(&results) < 1e-9, "{results:?}");
+    }
+
+    #[test]
     fn geometry_does_not_apply_to_a_table_with_no_points() {
         let table = table_of(|x, z| x * z);
         let (_, results) = run(StrategyKind::Geometry, &table, "y = x", &[], 0..4);

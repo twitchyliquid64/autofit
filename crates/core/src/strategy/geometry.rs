@@ -3,6 +3,13 @@
 //! quantity is the distance between two points, the norm of one point, or
 //! the dot product of two points.
 //!
+//! The strategy can also add a shared power `u = pow(c / q, m)` of a
+//! quantity `q` to the trunk, and add `a0 + a * u + b * u^2` to the output. The
+//! Lennard-Jones potential `4 * e * (pow(s / r, 12) - pow(s / r, 6))` has
+//! this form with `u = pow(s / r, 6)`. The constant `c` occurs one time, so
+//! the `Dependence` strategy can make it depend on a category, for example
+//! as a sum of one embedding for each of two atom types.
+//!
 //! A point is a group of real input columns whose names differ only in the
 //! axis letter, for example `x1`, `y1` and `z1`. These quantities are common
 //! in physical data. The search cannot easily find them with random edits,
@@ -24,6 +31,9 @@ const AXES: [char; 3] = ['x', 'y', 'z'];
 
 /// The exponents of the powers of the quantity that the strategy tries.
 const EXPONENTS: [i32; 6] = [1, -1, -2, -3, -6, -12];
+
+/// The exponents `m` of the shared powers `pow(c / q, m)`.
+const SHARED_EXPONENTS: [i32; 4] = [1, 2, 3, 6];
 
 /// A point: the names of the real input columns of its coordinates, in the
 /// order of [`AXES`]. A point has two or three coordinates.
@@ -223,18 +233,7 @@ fn choices_for(
     ctx: &Context<'_>,
 ) -> Option<(Vec<Node>, Vec<Choice>)> {
     let candidate = member.candidate();
-    let (index, trunk) = match candidate.trunk().iter().position(|t| t == expression) {
-        Some(index) => (index, candidate.trunk().to_vec()),
-        None if candidate.trunk().len() < ctx.options.max_trunk => {
-            let trunk = candidate
-                .trunk()
-                .iter()
-                .cloned()
-                .chain([expression.clone()]);
-            (candidate.trunk().len(), trunk.collect())
-        }
-        None => return None,
-    };
+    let (trunk, index) = with_trunk(candidate, expression, ctx)?;
     let batches = ctx.evaluation.batches(candidate).ok()?;
     let batch = &batches[output];
     let targets = batch.targets()?;
@@ -271,6 +270,125 @@ fn choices_for(
     Some((trunk, choices))
 }
 
+/// Returns the trunk with the expression added, or with the index of an
+/// equal trunk expression, and the index. Returns `None` if the trunk is
+/// full.
+fn with_trunk(
+    candidate: &Candidate,
+    expression: &Node,
+    ctx: &Context<'_>,
+) -> Option<(Vec<Node>, usize)> {
+    match candidate.trunk().iter().position(|t| t == expression) {
+        Some(index) => Some((candidate.trunk().to_vec(), index)),
+        None if candidate.trunk().len() < ctx.options.max_trunk => {
+            let trunk = candidate
+                .trunk()
+                .iter()
+                .cloned()
+                .chain([expression.clone()]);
+            Some((trunk.collect(), candidate.trunk().len()))
+        }
+        None => None,
+    }
+}
+
+/// Returns the least squares fit `(a0, a, b)` of `r ≈ a0 + a * u + b * u^2`
+/// and the sum of the squared errors, or `None` if the fit has no finite
+/// result. The fit of `a` and `b` uses the values minus their means, so
+/// `a0` comes from the means.
+fn quadratic_fit(u: &[f64], r: &[f64]) -> Option<(f64, f64, f64, f64)> {
+    let count = u.len() as f64;
+    let mean = |values: &mut dyn Iterator<Item = f64>| values.sum::<f64>() / count;
+    let (mu, mu2, mr) = (
+        mean(&mut u.iter().copied()),
+        mean(&mut u.iter().map(|u| u * u)),
+        mean(&mut r.iter().copied()),
+    );
+    let (s11, s12, s22, s1r, s2r) = u.iter().zip(r).fold(
+        (0.0, 0.0, 0.0, 0.0, 0.0),
+        |(s11, s12, s22, s1r, s2r), (u, r)| {
+            let (x, y, z) = (u - mu, u * u - mu2, r - mr);
+            (
+                s11 + x * x,
+                s12 + x * y,
+                s22 + y * y,
+                s1r + x * z,
+                s2r + y * z,
+            )
+        },
+    );
+    let determinant = s11 * s22 - s12 * s12;
+    let a = (s1r * s22 - s2r * s12) / determinant;
+    let b = (s2r * s11 - s1r * s12) / determinant;
+    let a0 = mr - a * mu - b * mu2;
+    let squares = u
+        .iter()
+        .zip(r)
+        .map(|(u, r)| (r - a0 - a * u - b * u * u).powi(2))
+        .sum();
+    (a0.is_finite() && a.is_finite() && b.is_finite() && determinant > 0.0)
+        .then_some((a0, a, b, squares))
+}
+
+/// Returns the choices with a shared power `u = pow(c / q, m)` of the
+/// quantity `q` in the trunk and `a0 + a * u + b * u^2` added to the output at
+/// `output`, for each exponent of [`SHARED_EXPONENTS`]. `c` is the mean of
+/// the absolute value of `q`, so `u` is near 1. Each choice has the trunk of
+/// its new candidate.
+fn shared_choices(
+    member: &Scored,
+    quantity: &Node,
+    output: usize,
+    ctx: &Context<'_>,
+) -> Vec<(Vec<Node>, Choice)> {
+    let candidate = member.candidate();
+    let Ok(batches) = ctx.evaluation.batches(candidate) else {
+        return Vec::new();
+    };
+    let Some(q) = values(quantity, &batches[output])
+        .into_iter()
+        .collect::<Option<Vec<f64>>>()
+    else {
+        return Vec::new();
+    };
+    let c = q.iter().map(|q| q.abs()).sum::<f64>() / q.len() as f64;
+    if !(c > 0.0 && c.is_finite()) {
+        return Vec::new();
+    }
+    let residuals = member.analysis.residuals(output);
+    let current: f64 = residuals.iter().map(|r| r * r).sum();
+    SHARED_EXPONENTS
+        .iter()
+        .filter_map(|m| {
+            let u: Vec<f64> = q.iter().map(|q| (c / q).powi(*m)).collect();
+            if !u.iter().all(|u| u.is_finite()) {
+                return None;
+            }
+            let (a0, a, b, squares) = quadratic_fit(&u, residuals)?;
+            if squares >= current {
+                return None;
+            }
+            let shared = Binary::pow(
+                Binary::div(constant(c), quantity.clone()),
+                Node::constant(*m),
+            );
+            let (trunk, index) = with_trunk(candidate, &shared.into(), ctx)?;
+            let name = trunk_name(index);
+            let variable = || Node::var(name.as_str());
+            let square = Binary::pow(variable(), Node::constant(2));
+            // The offset is outside the bracket, so that a scale of the
+            // bracket does not scale it.
+            let bracket = constant(a) * variable() + constant(b) * Node::from(square);
+            let node = &candidate.outputs()[output];
+            let choice = Choice {
+                output: Binary::add(node.clone() + constant(a0), bracket).into(),
+                squares,
+            };
+            Some((trunk, choice))
+        })
+        .collect()
+}
+
 /// Returns candidates with a quantity of the points in the trunk and a power
 /// of it in a random output. The candidate keeps a trunk expression of the
 /// same quantity if it has one. The strategy tries each quantity, with each
@@ -286,15 +404,19 @@ pub(super) fn propose(member: &Scored, ctx: &Context<'_>, rng: &mut SearchRng) -
     let Some(&output) = outputs.choose(rng) else {
         return Vec::new();
     };
-    let mut found: Vec<(Vec<Node>, Choice)> = quantities(&ctx.variables.points)
+    let quantities = quantities(&ctx.variables.points);
+    let powers = quantities
         .iter()
         .filter_map(|expression| choices_for(member, expression, output, ctx))
         .flat_map(|(trunk, choices)| {
             choices
                 .into_iter()
                 .map(move |choice| (trunk.clone(), choice))
-        })
-        .collect();
+        });
+    let shared = quantities
+        .iter()
+        .flat_map(|expression| shared_choices(member, expression, output, ctx));
+    let mut found: Vec<(Vec<Node>, Choice)> = powers.chain(shared).collect();
     found.sort_by(|a, b| a.1.squares.total_cmp(&b.1.squares));
     found
         .into_iter()
