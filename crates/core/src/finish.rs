@@ -387,7 +387,7 @@ pub(crate) fn drop_unused_trunk(candidate: &Candidate) -> Candidate {
 }
 
 /// Returns the candidate with its constants fitted, or `None` if the
-/// candidate is not valid. A normal fit of a table with more than 64 rows
+/// candidate is not valid. A normal fit of a table with 1000 rows or more
 /// has two stages: a fit on the subsample of
 /// [`Evaluation::fit_sample`], then at most [`POLISH_ITERATIONS`]
 /// iterations on all rows.

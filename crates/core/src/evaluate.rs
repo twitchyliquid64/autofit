@@ -126,10 +126,16 @@ const SAMPLE_ROWS: usize = 32;
 /// The number of rows of the subsample for the first stage of the fit.
 const FIT_SAMPLE_ROWS: usize = 64;
 
+/// The smallest number of rows of a table for which the fit uses the
+/// subsample. On a table with a few hundred rows, the fit on the subsample
+/// gives less exact constants and saves little time, because most fits
+/// stop after a few iterations.
+const MIN_FIT_SAMPLE_TABLE_ROWS: usize = 1000;
+
 impl Evaluation {
     /// Returns the evaluation for the table.
     pub fn new(table: &Table) -> Self {
-        let fit_sample = (table.rows() > FIT_SAMPLE_ROWS)
+        let fit_sample = (table.rows() >= MIN_FIT_SAMPLE_TABLE_ROWS)
             .then(|| Box::new(Self::without_fit_sample(&table.subsample(FIT_SAMPLE_ROWS))));
         Self {
             fit_sample,
@@ -197,7 +203,7 @@ impl Evaluation {
     }
 
     /// Returns the evaluation of a subsample of 64 rows of the table, at
-    /// equal distances, or `None` if the table has 64 rows or fewer. The
+    /// equal distances, or `None` if the table has fewer than 1000 rows. The
     /// fit of the constants first fits on this subsample, because an
     /// iteration on fewer rows costs less, and then fits on all rows.
     pub(crate) fn fit_sample(&self) -> Option<&Evaluation> {
