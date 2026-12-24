@@ -45,6 +45,9 @@ pub struct Problem {
     /// The standard deviation of the noise that the table adds to each
     /// output.
     noise: f64,
+    /// Returns true if a row with these input values is in the table. The
+    /// table draws the inputs of a row again until this is true.
+    accept: fn(&[f64]) -> bool,
     formula: fn(&[f64]) -> Vec<f64>,
 }
 
@@ -64,6 +67,7 @@ impl Problem {
             outputs: &["y"],
             rows: 100,
             noise: 0.0,
+            accept: |_| true,
             formula,
         }
     }
@@ -88,6 +92,11 @@ impl Problem {
 
     fn outputs(self, outputs: &'static [&'static str]) -> Self {
         Self { outputs, ..self }
+    }
+
+    /// Keeps only the rows whose input values `accept` returns true for.
+    fn accept(self, accept: fn(&[f64]) -> bool) -> Self {
+        Self { accept, ..self }
     }
 
     /// Adds noise with the standard deviation `noise`. The noise limits
@@ -130,24 +139,9 @@ impl Problem {
         });
         let header: Vec<&str> = names.chain(self.outputs.iter().copied()).collect();
         let lines = (0..self.rows).map(|row| {
-            let (cells, values): (Vec<String>, Vec<f64>) = self
-                .columns
-                .iter()
-                .map(|column| match column {
-                    Column::Real(_, low, high) => {
-                        let value = rng.random_range(*low..*high);
-                        (value.to_string(), value)
-                    }
-                    Column::Category(_, variants) => {
-                        // A table has the variants in the order of their
-                        // first rows. The first rows have each variant in
-                        // turn, so this is the order of the column.
-                        let random = rng.random_range(0..variants.len());
-                        let index = if row < variants.len() { row } else { random };
-                        (variants[index].to_string(), index as f64)
-                    }
-                })
-                .unzip();
+            let (cells, values) = std::iter::repeat_with(|| self.inputs(row, &mut rng))
+                .find(|(_, values)| (self.accept)(values))
+                .expect("the iterator does not end");
             let outputs = (self.formula)(&values).into_iter().map(|value| {
                 if self.noise == 0.0 {
                     return value.to_string();
@@ -171,6 +165,28 @@ impl Problem {
             ..CsvOptions::default()
         };
         read_csv(text.as_bytes(), &options).expect("the generated table is valid")
+    }
+
+    /// Returns the cells and the values of the input columns of the row
+    /// at `row`.
+    fn inputs(&self, row: usize, rng: &mut SearchRng) -> (Vec<String>, Vec<f64>) {
+        self.columns
+            .iter()
+            .map(|column| match column {
+                Column::Real(_, low, high) => {
+                    let value = rng.random_range(*low..*high);
+                    (value.to_string(), value)
+                }
+                Column::Category(_, variants) => {
+                    // A table has the variants in the order of their
+                    // first rows. The first rows have each variant in
+                    // turn, so this is the order of the column.
+                    let random = rng.random_range(0..variants.len());
+                    let index = if row < variants.len() { row } else { random };
+                    (variants[index].to_string(), index as f64)
+                }
+            })
+            .unzip()
     }
 
     /// Runs the search with the seed for at most `rounds` rounds, and stops
@@ -224,6 +240,7 @@ pub fn all() -> Vec<Problem> {
         several_outputs(),
         difficult_data(),
         approximations(),
+        forcefields(),
     ]
     .into_iter()
     .flatten()
@@ -832,5 +849,169 @@ fn approximations() -> Vec<Problem> {
         Problem::approximate("damped_wave", &[Real("x", 0.0, 6.0)], 1e-2, |v| {
             vec![(-0.5 * v[0]).exp() * (2.0 * v[0]).cos()]
         }),
+    ]
+}
+
+/// The atom types of the force field problems.
+const ATOMS: &[&str] = &["H", "C", "O"];
+
+/// The input columns of the force field problems: the coordinates in
+/// angstroms of two atoms and the type of each atom. Both atoms are in the
+/// same box, so the direction from one atom to the other is random.
+/// [`in_shell`] selects the rows.
+const PAIR: [Column; 8] = [
+    Real("x1", 0.0, 6.0),
+    Real("y1", 0.0, 6.0),
+    Real("z1", 0.0, 6.0),
+    Real("x2", 0.0, 6.0),
+    Real("y2", 0.0, 6.0),
+    Real("z2", 0.0, 6.0),
+    Category("type1", ATOMS),
+    Category("type2", ATOMS),
+];
+
+/// The Lennard-Jones radius sigma of each atom type in angstroms, in the
+/// order of [`ATOMS`].
+const SIGMA: [f64; 3] = [2.5, 3.5, 3.0];
+
+/// The square root of the Lennard-Jones well depth epsilon of each atom
+/// type, in kcal/mol, in the order of [`ATOMS`]. The values are near the
+/// values of the OPLS force field.
+const ROOT_EPSILON: [f64; 3] = [0.17, 0.26, 0.41];
+
+/// The partial charge of each atom type in units of the elementary charge,
+/// in the order of [`ATOMS`].
+const CHARGE: [f64; 3] = [0.4, -0.2, -0.6];
+
+/// The Coulomb constant in kcal angstrom / (mol e^2).
+const COULOMB: f64 = 332.06;
+
+/// Returns the square of the distance between the two atoms of a row of
+/// [`PAIR`].
+fn squared_distance(v: &[f64]) -> f64 {
+    v[..3]
+        .iter()
+        .zip(&v[3..6])
+        .map(|(a, b)| (b - a).powi(2))
+        .sum()
+}
+
+/// The smallest and the largest distance between the two atoms of a row.
+/// The smallest distance is not much below the radius of a pair, so the
+/// repulsion does not make outliers. A cutoff limits the largest distance,
+/// as in a simulation.
+const SHELL: (f64, f64) = (3.1, 7.0);
+
+/// Returns true if the distance between the two atoms of a row of [`PAIR`]
+/// is in [`SHELL`].
+fn in_shell(v: &[f64]) -> bool {
+    (SHELL.0 * SHELL.0..=SHELL.1 * SHELL.1).contains(&squared_distance(v))
+}
+
+/// The input columns of the force field problems that get the distance:
+/// the distance `r` in angstroms between two atoms in [`SHELL`], and the
+/// type of each atom.
+const DISTANCE: [Column; 3] = [
+    Real("r", SHELL.0, SHELL.1),
+    Category("type1", ATOMS),
+    Category("type2", ATOMS),
+];
+
+/// Returns the row of [`PAIR`] for a row of [`DISTANCE`]: the first atom at
+/// the origin and the second atom on the x axis.
+fn on_axis(v: &[f64]) -> [f64; 8] {
+    [0.0, 0.0, 0.0, v[0], 0.0, 0.0, v[1], v[2]]
+}
+
+/// Returns the types of the two atoms of a row of [`PAIR`].
+fn types(v: &[f64]) -> (usize, usize) {
+    (v[6] as usize, v[7] as usize)
+}
+
+/// Returns the Lennard-Jones energy of a row of [`PAIR`]. The parameters
+/// of a pair come from the Lorentz-Berthelot rules: sigma is the mean of
+/// the two radii, and epsilon is the geometric mean of the two depths.
+fn lennard_jones(v: &[f64]) -> f64 {
+    let (i, j) = types(v);
+    let sigma = (SIGMA[i] + SIGMA[j]) / 2.0;
+    let epsilon = ROOT_EPSILON[i] * ROOT_EPSILON[j];
+    let ratio = sigma * sigma / squared_distance(v);
+    4.0 * epsilon * (ratio.powi(6) - ratio.powi(3))
+}
+
+/// Returns the Coulomb energy of a row of [`PAIR`].
+fn coulomb(v: &[f64]) -> f64 {
+    let (i, j) = types(v);
+    COULOMB * CHARGE[i] * CHARGE[j] / squared_distance(v).sqrt()
+}
+
+/// The pair energy terms of a classical molecular dynamics force field.
+/// The problems that end with `_of_distance` get the distance as an input
+/// column, so the search does not have to find it from the coordinates.
+/// The trunk expression `t0` of each true model is the square of the
+/// distance. A trunk expression cannot use a different trunk expression,
+/// so the ratio of the squared radius to `t0` occurs twice.
+fn forcefields() -> Vec<Problem> {
+    vec![
+        Problem::new(
+            "coulomb_pair",
+            &PAIR,
+            "t0 = pow(x2 - x1, 2) + pow(y2 - y1, 2) + pow(z2 - z1, 2)\n\
+             y = type1[H: 132.824, C: -66.412, O: -199.236] \
+             * type2[H: 0.4, C: -0.2, O: -0.6] / root(t0, 2)",
+            |v| vec![coulomb(v)],
+        )
+        .rows(300)
+        .accept(in_shell),
+        Problem::new(
+            "lennard_jones_pair",
+            &PAIR,
+            "t0 = pow(x2 - x1, 2) + pow(y2 - y1, 2) + pow(z2 - z1, 2)\n\
+             y = type1[H: 0.68, C: 1.04, O: 1.64] * type2[H: 0.17, C: 0.26, O: 0.41] \
+             * (pow(pow(type1[H: 1.25, C: 1.75, O: 1.5] + type2[H: 1.25, C: 1.75, O: 1.5], 2) / t0, 6) \
+             - pow(pow(type1[H: 1.25, C: 1.75, O: 1.5] + type2[H: 1.25, C: 1.75, O: 1.5], 2) / t0, 3))",
+            |v| vec![lennard_jones(v)],
+        )
+        .rows(300)
+        .accept(in_shell),
+        Problem::new(
+            "pair_forcefield",
+            &PAIR,
+            "t0 = pow(x2 - x1, 2) + pow(y2 - y1, 2) + pow(z2 - z1, 2)\n\
+             y = type1[H: 0.68, C: 1.04, O: 1.64] * type2[H: 0.17, C: 0.26, O: 0.41] \
+             * (pow(pow(type1[H: 1.25, C: 1.75, O: 1.5] + type2[H: 1.25, C: 1.75, O: 1.5], 2) / t0, 6) \
+             - pow(pow(type1[H: 1.25, C: 1.75, O: 1.5] + type2[H: 1.25, C: 1.75, O: 1.5], 2) / t0, 3)) \
+             + type1[H: 132.824, C: -66.412, O: -199.236] \
+             * type2[H: 0.4, C: -0.2, O: -0.6] / root(t0, 2)",
+            |v| vec![lennard_jones(v) + coulomb(v)],
+        )
+        .rows(300)
+        .accept(in_shell),
+        Problem::new(
+            "coulomb_of_distance",
+            &DISTANCE,
+            "y = type1[H: 132.824, C: -66.412, O: -199.236] * type2[H: 0.4, C: -0.2, O: -0.6] / r",
+            |v| vec![coulomb(&on_axis(v))],
+        )
+        .rows(300),
+        Problem::new(
+            "lennard_jones_of_distance",
+            &DISTANCE,
+            "y = type1[H: 0.68, C: 1.04, O: 1.64] * type2[H: 0.17, C: 0.26, O: 0.41] \
+             * (pow((type1[H: 1.25, C: 1.75, O: 1.5] + type2[H: 1.25, C: 1.75, O: 1.5]) / r, 12) \
+             - pow((type1[H: 1.25, C: 1.75, O: 1.5] + type2[H: 1.25, C: 1.75, O: 1.5]) / r, 6))",
+            |v| vec![lennard_jones(&on_axis(v))],
+        )
+        .rows(300),
+        Problem::new(
+            "pair_forcefield_of_distance",
+            &DISTANCE,
+            "y = type1[H: 0.68, C: 1.04, O: 1.64] * type2[H: 0.17, C: 0.26, O: 0.41] \
+             * (pow((type1[H: 1.25, C: 1.75, O: 1.5] + type2[H: 1.25, C: 1.75, O: 1.5]) / r, 12) \
+             - pow((type1[H: 1.25, C: 1.75, O: 1.5] + type2[H: 1.25, C: 1.75, O: 1.5]) / r, 6)) \
+             + type1[H: 132.824, C: -66.412, O: -199.236] * type2[H: 0.4, C: -0.2, O: -0.6] / r",
+            |v| vec![lennard_jones(&on_axis(v)) + coulomb(&on_axis(v))],
+        )
+        .rows(300),
     ]
 }

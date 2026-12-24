@@ -140,6 +140,7 @@ slow_recovery_tests! {
     product_and_square_of_a_shared_limit
     ratio_plus_a_product_with_a_difference
     limit_plus_ratio_of_other_columns
+    coulomb_of_distance
 }
 
 #[test]
