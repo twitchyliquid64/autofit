@@ -111,6 +111,10 @@ pub struct Evaluation {
     /// The batches of a subsample of the rows. See
     /// [`Evaluation::sample_batches`].
     sample_batches: Vec<Batch>,
+    /// The evaluation of a subsample of the rows for the first stage of
+    /// the fit, or `None` if the table has few rows. See
+    /// [`Evaluation::fit_sample`].
+    fit_sample: Option<Box<Evaluation>>,
     variances: Vec<f64>,
     /// See [`Evaluation::orders`].
     orders: Vec<Vec<usize>>,
@@ -119,9 +123,23 @@ pub struct Evaluation {
 /// The largest number of rows of a sample batch.
 const SAMPLE_ROWS: usize = 32;
 
+/// The number of rows of the subsample for the first stage of the fit.
+const FIT_SAMPLE_ROWS: usize = 64;
+
 impl Evaluation {
     /// Returns the evaluation for the table.
     pub fn new(table: &Table) -> Self {
+        let fit_sample = (table.rows() > FIT_SAMPLE_ROWS)
+            .then(|| Box::new(Self::without_fit_sample(&table.subsample(FIT_SAMPLE_ROWS))));
+        Self {
+            fit_sample,
+            ..Self::without_fit_sample(table)
+        }
+    }
+
+    /// Returns the evaluation for the table, with no subsample for the
+    /// fit.
+    fn without_fit_sample(table: &Table) -> Self {
         let batch = |output| {
             table
                 .batch_for(output, &[])
@@ -153,6 +171,7 @@ impl Evaluation {
                         .expect("the table checked its columns")
                 })
                 .collect(),
+            fit_sample: None,
             variances: (0..table.outputs().len())
                 .map(|i| table.output_variance(i))
                 .collect(),
@@ -175,6 +194,14 @@ impl Evaluation {
     /// use these batches, because the statistics of each node are costly.
     pub(crate) fn sample_batches(&self) -> &[Batch] {
         &self.sample_batches
+    }
+
+    /// Returns the evaluation of a subsample of 64 rows of the table, at
+    /// equal distances, or `None` if the table has 64 rows or fewer. The
+    /// fit of the constants first fits on this subsample, because an
+    /// iteration on fewer rows costs less, and then fits on all rows.
+    pub(crate) fn fit_sample(&self) -> Option<&Evaluation> {
+        self.fit_sample.as_deref()
     }
 
     /// Returns the rows in the order of the values of each real input

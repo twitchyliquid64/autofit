@@ -307,7 +307,8 @@ fn fit_output(
     node: &Node,
     batch: &Batch,
     sample: &Batch,
-    effort: FitEffort,
+    iterations: usize,
+    tolerance: f64,
     events: &mut Events,
 ) -> Node {
     if fittable_constants(node).is_empty() {
@@ -318,8 +319,8 @@ fn fit_output(
         .expect("the statistics are of the expression, so they are not stale");
     let options = FitOptions {
         parameters: Parameters::with_log_scale(node, &log),
-        max_iterations: effort.iterations(),
-        tolerance: effort.tolerance(),
+        max_iterations: iterations,
+        tolerance,
         ..FitOptions::default()
     };
     match fit_constants(&BatchTrace::collect(node, batch), &options) {
@@ -386,21 +387,48 @@ pub(crate) fn drop_unused_trunk(candidate: &Candidate) -> Candidate {
 }
 
 /// Returns the candidate with its constants fitted, or `None` if the
-/// candidate is not valid. A candidate with no trunk gets a fit of each
-/// output. A candidate with a trunk gets the joint fit of all constants.
+/// candidate is not valid. A normal fit of a table with more than 64 rows
+/// has two stages: a fit on the subsample of
+/// [`Evaluation::fit_sample`], then at most [`POLISH_ITERATIONS`]
+/// iterations on all rows.
 fn fit(
     candidate: &Candidate,
     effort: FitEffort,
     evaluation: &Evaluation,
     events: &mut Events,
 ) -> Option<Candidate> {
+    let (iterations, tolerance) = (effort.iterations(), effort.tolerance());
+    match (effort, evaluation.fit_sample()) {
+        (FitEffort::Normal, Some(sample)) => {
+            // The first stage fits on the subsample. If the candidate has
+            // no value for a row of the subsample, the second stage starts
+            // from the constants of the candidate.
+            let rough = fit_rows(candidate, iterations, tolerance, sample, events)
+                .unwrap_or_else(|| candidate.clone());
+            fit_rows(&rough, POLISH_ITERATIONS, tolerance, evaluation, events)
+        }
+        _ => fit_rows(candidate, iterations, tolerance, evaluation, events),
+    }
+}
+
+/// The largest number of iterations of the fit on all rows after the fit
+/// on the subsample.
+const POLISH_ITERATIONS: usize = 10;
+
+/// Returns the candidate with its constants fitted on the rows of the
+/// evaluation, with at most `iterations` iterations, or `None` if the
+/// candidate has no real value for a row. A candidate with no trunk gets a
+/// fit of each output. A candidate with a trunk gets the joint fit of all
+/// constants.
+fn fit_rows(
+    candidate: &Candidate,
+    iterations: usize,
+    tolerance: f64,
+    evaluation: &Evaluation,
+    events: &mut Events,
+) -> Option<Candidate> {
     if !candidate.trunk().is_empty() {
-        return match joint_fit(
-            candidate,
-            evaluation,
-            effort.iterations(),
-            effort.tolerance(),
-        ) {
+        return match joint_fit(candidate, evaluation, iterations, tolerance) {
             Ok(fitted) => Some(fitted),
             Err(JointFitError::NoParameters) => Some(candidate.clone()),
             Err(JointFitError::NoValue) => None,
@@ -411,7 +439,9 @@ fn fit(
         .outputs()
         .iter()
         .zip(batches.iter().zip(evaluation.sample_batches()))
-        .map(|(node, (batch, sample))| fit_output(node, batch, sample, effort, events))
+        .map(|(node, (batch, sample))| {
+            fit_output(node, batch, sample, iterations, tolerance, events)
+        })
         .collect();
     Some(Candidate::from_parts(
         Vec::new(),
