@@ -98,6 +98,7 @@ recovery_tests! {
     large_offset
     inputs_far_from_zero
     coulomb_pair
+    product_with_a_limit
 }
 
 slow_recovery_tests! {

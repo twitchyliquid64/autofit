@@ -913,6 +913,11 @@ mod tests {
     }
 
     #[test]
+    fn pieces_finds_a_limit_with_a_column_as_a_factor() {
+        assert_pieces_finds(|x, z| (x * z - 0.5).max(0.0) * x + z);
+    }
+
+    #[test]
     fn shapes_finds_a_part_below_a_quotient() {
         let rows = (0..100).map(|i| {
             let a = f64::from(i * 37 % 100) / 50.0 + 0.3;

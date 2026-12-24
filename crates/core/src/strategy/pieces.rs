@@ -6,6 +6,10 @@
 //! and `d` applies to one set of rows. If the sets are known, the
 //! constants of `q` and `d` come from one linear regression.
 //!
+//! A limit can also have a column `w` as a factor: `q + w * max(d, 0)` or
+//! `q + w * min(d, 0)`. In the set of rows where the limit is not zero, the
+//! expression is `q + w * d`, which is also linear in the constants.
+//!
 //! A random edit rarely finds such an expression. A limit has a use only if
 //! its operand is almost correct, and a smooth polynomial has a lower loss
 //! than a limit with a wrong operand.
@@ -31,6 +35,9 @@ const STARTS: usize = 6;
 
 /// The largest number of times that the fit of a limit changes the sets.
 const MAX_STEPS: usize = 20;
+
+/// The probability that a limit has a column as a factor.
+const FACTOR_PROBABILITY: f64 = 0.4;
 
 /// The number of positions to try for a condition on one value.
 const POSITIONS: usize = 15;
@@ -59,6 +66,9 @@ struct Data {
     columns: Vec<(String, Vec<f64>)>,
     terms: Vec<Term>,
     targets: Vec<f64>,
+    /// The name and the values of the column that is a factor of the
+    /// limit, if the limit has one.
+    factor: Option<(String, Vec<f64>)>,
 }
 
 /// Returns the terms 1, each `x`, `x^2` and `x^3`, and each `x * z`.
@@ -86,19 +96,43 @@ fn polynomial_terms(columns: &[(String, Vec<f64>)], rows: usize) -> Vec<Term> {
 }
 
 impl Data {
+    /// Returns the values of the factor of the limit times `select`, or
+    /// `select` if the limit has no factor.
+    fn with_factor(&self, select: &[f64]) -> Vec<f64> {
+        match &self.factor {
+            Some((_, w)) => select.iter().zip(w).map(|(s, w)| s * w).collect(),
+            None => select.to_vec(),
+        }
+    }
+
     /// Returns the value of the polynomial with the least squares fit to the
     /// rows of one set, for each row. Returns `None` if the set has too few
-    /// rows.
+    /// rows. If the limit has a factor, the polynomial of the first set
+    /// also has each term times the factor.
     fn fit_side(&self, sides: &[bool], side: bool) -> Option<Vec<f64>> {
         let rows = || sides.iter().map(|s| *s == side);
-        if rows().filter(|used| *used).count() < self.terms.len() + 2 {
+        let select: Vec<f64> = rows().map(|used| if used { 1.0 } else { 0.0 }).collect();
+        let factor = self.factor.as_ref().filter(|_| side);
+        let count = self.terms.len() * if factor.is_some() { 2 } else { 1 };
+        if rows().filter(|used| *used).count() < count + 2 {
             return None;
         }
-        let select: Vec<f64> = rows().map(|used| if used { 1.0 } else { 0.0 }).collect();
+        // Each term times the factor, for each row. The values outside the
+        // set give the value of the polynomial there.
+        let factored: Vec<Term> = factor
+            .iter()
+            .flat_map(|(_, w)| {
+                self.terms.iter().map(move |term| Term {
+                    node: term.node.clone(),
+                    values: term.values.iter().zip(w).map(|(v, w)| v * w).collect(),
+                })
+            })
+            .collect();
         // The regression has only the terms that are not zero in the set.
         let (terms, features): (Vec<&Term>, Vec<Feature>) = self
             .terms
             .iter()
+            .chain(&factored)
             .filter_map(|term| Some((term, Feature::new(term, Use::Multiplied, &select)?)))
             .unzip();
         let norms: Vec<f64> = features.iter().map(Feature::norm).collect();
@@ -146,9 +180,12 @@ impl Data {
     /// the set of the polynomial that the join selects for the row. It
     /// repeats this until no row moves.
     fn limit_sides(&self, join: &Join, rng: &mut SearchRng) -> Option<Sides> {
-        let select = |p: f64, q: f64| match join {
-            Join::Min => p < q,
-            _ => p > q,
+        // With a factor `w`, the first set has `q + w * d`, so `d` has the
+        // sign of `(p - q) * w`.
+        let factor = |row: usize| self.factor.as_ref().map_or(1.0, |(_, w)| w[row]);
+        let select = |row: usize, p: f64, q: f64| match join {
+            Join::Min => (p - q) * factor(row) < 0.0,
+            _ => (p - q) * factor(row) > 0.0,
         };
         (0..STARTS)
             .filter_map(|_| {
@@ -162,7 +199,8 @@ impl Data {
                     let next: Sides = first
                         .iter()
                         .zip(&second)
-                        .map(|(p, q)| select(*p, *q))
+                        .enumerate()
+                        .map(|(row, (p, q))| select(row, *p, *q))
                         .collect();
                     let error = first
                         .iter()
@@ -244,6 +282,7 @@ impl Data {
                     .iter()
                     .map(|s| if *s == side { 1.0 } else { 0.0 })
                     .collect();
+                let select = self.with_factor(&select);
                 let features = self
                     .terms
                     .iter()
@@ -270,9 +309,13 @@ impl Data {
             .filter_map(|(side, regression, selected)| {
                 let rest = regression.sum(&selected, Use::Multiplied, 1.0)?;
                 let zero = Node::constant(0);
+                let times = |limit: Node| match &self.factor {
+                    Some((name, _)) => Node::var(name.as_str()) * limit,
+                    None => limit,
+                };
                 let joined: Node = match (join, side) {
-                    (Join::Max, _) => Binary::max(rest, zero).into(),
-                    (Join::Min, _) => Binary::min(rest, zero).into(),
+                    (Join::Max, _) => times(Binary::max(rest, zero).into()),
+                    (Join::Min, _) => times(Binary::min(rest, zero).into()),
                     (Join::Condition { variable, at }, side) => {
                         let condition = Binary::lt(variable.clone(), constant(*at));
                         let (below, above) = if side { (rest, zero) } else { (zero, rest) };
@@ -346,10 +389,14 @@ pub(super) fn expressions(
     if columns.is_empty() {
         return Vec::new();
     }
+    // A condition has no factor.
+    let factor = (form != Form::Condition && rng.random_bool(FACTOR_PROBABILITY))
+        .then(|| columns[rng.random_range(0..columns.len())].clone());
     let data = Data {
         terms: polynomial_terms(&columns, rows.len()),
         columns,
         targets,
+        factor,
     };
     let limit = |join: Join, rng: &mut SearchRng| {
         let sides = data.limit_sides(&join, rng)?;
