@@ -42,6 +42,14 @@ pub(crate) fn initial_rng(seed: u64) -> SearchRng {
     SearchRng::seed_from_u64(derive(seed, INITIAL_ROUND, 0))
 }
 
+/// The round number of the seeds of the searches for the terms.
+const TERM_ROUND: u64 = u64::MAX - 2;
+
+/// Returns the seed of the search for one term of an output.
+pub(crate) fn term_seed(seed: u64, term: u64) -> u64 {
+    derive(seed, TERM_ROUND, term)
+}
+
 /// Returns the generator that splits the rows of a table.
 pub(crate) fn holdout_rng(seed: u64) -> SearchRng {
     SearchRng::seed_from_u64(derive(seed, HOLDOUT_ROUND, 0))

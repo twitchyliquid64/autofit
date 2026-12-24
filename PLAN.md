@@ -115,6 +115,8 @@ crates/core/src/
   identity.rs     CandidateKey, CandidateSignature
   population.rs   Population and the insertion rules
   rng.rs          seed derivation for (seed, round, member)
+  groups.rs       the input columns that act together
+  terms.rs        the searches for the terms of an output
   mutate.rs       random expression generation, mutation, crossover
   strategy/
     mod.rs        Strategy trait, StrategyKind, weighted selection
@@ -649,6 +651,47 @@ or 10 × capacity attempts are used. All go through `finish` and `insert`.
 
 *(Added later.)* The scan of the shapes adds at most 6 candidates (see section
 6).
+
+### The terms of an output
+
+*(Added later.)* The output is often a sum of terms with different columns,
+such as `f(a, b) + g(c, d)`. `Search::new` finds such terms from the data
+(`groups.rs`), and a smaller search then finds each term (`terms.rs`).
+
+1. Kernel ridge regression on at most 300 rows estimates the output from all
+   the columns. The error of each row comes from a regression without that
+   row. If the loss is more than 0.1, the search does not use terms.
+2. For each pair of columns, a sum of two functions, each without one of the
+   columns, estimates the output. The columns act together if this estimate
+   is worse.
+3. Columns that act together, directly or through other columns, are in one
+   group. If there is one group, the search does not use terms.
+4. The part of a group is the output minus the estimates of the other groups.
+5. The search for each term has its own population of at most 100 members, a
+   penalty of 0.002 for each node and no trunk. It runs one round in each of
+   the first 40 rounds of the main search. After every 5 rounds, the main
+   search inserts the sum of the best terms.
+
+This applies to a table with one output, 3 to 8 real inputs, no category
+inputs and at least 100 rows. The groups take about 0.7 s of CPU time for 5
+columns and 300 rows. A search from a checkpoint does not use terms.
+
+Results with 6 seeds, for 4 problems with 5 columns and two terms:
+
+| Version | Rounds | Recovered | Cycles |
+|---|---|---|---|
+| No terms | 40 | 4 of 24 | 778 G |
+| No terms | 80 | 7 of 24 | 1407 G |
+| 25 rounds for each term, sum after every 5 | 60 | 15 of 24 | 1249 G |
+| 25 rounds for each term, one sum | 60 | 12 of 24 | 1565 G |
+| 40 rounds for each term, sum after every 5 (selected) | 60 | 18 of 24 | 1378 G |
+
+With 3 seeds and 40 rounds, all the problems went from 228 to 232 of 261, and
+no problem lost a recovery.
+
+Terms that share a column do not get separate searches. In a test outside the
+library, sums of such terms recovered 0 of 12 runs of two problems, and the
+usual search recovered 2 of 12.
 
 ### One round
 

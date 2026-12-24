@@ -138,6 +138,8 @@ slow_recovery_tests! {
     condition_on_a_product
     three_outputs_with_a_shared_condition
     product_and_square_of_a_shared_limit
+    ratio_plus_a_product_with_a_difference
+    limit_plus_ratio_of_other_columns
 }
 
 #[test]

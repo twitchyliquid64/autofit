@@ -18,6 +18,7 @@ use crate::population::{Inserted, Population, PopulationOptions};
 use crate::rng::{SearchRng, initial_rng, member_rng};
 use crate::strategy::{self, Context, StrategyKind, StrategyOptions, max_nodes_for};
 use crate::table::Table;
+use crate::terms::TermSearches;
 
 /// The options of a [`Search`].
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -153,7 +154,10 @@ pub struct Search {
     options: SearchOptions,
     variables: Variables,
     round: u64,
-    pool: ThreadPool,
+    pool: Arc<ThreadPool>,
+    /// The searches for the terms of the output. A search for a term and a
+    /// search from a checkpoint have none.
+    terms: Option<TermSearches>,
 }
 
 /// The largest number of candidates in the initial population that come
@@ -170,6 +174,10 @@ impl Search {
     /// the population to half its capacity, with at most 10 times the
     /// capacity attempts.
     ///
+    /// If the data shows that the output is a sum of terms with different
+    /// columns, [`Search::round`] also runs a smaller search for each term
+    /// and inserts the sum of the terms.
+    ///
     /// # Errors
     ///
     /// Returns a [`SearchError`] if the table has no outputs, if the
@@ -179,7 +187,26 @@ impl Search {
         objective: Box<dyn Objective>,
         options: SearchOptions,
     ) -> Result<Self, SearchError> {
-        let mut search = Self::empty(table, objective, options)?;
+        let pool = thread_pool(&options)?;
+        let mut search = Self::empty(table, objective, options, pool)?;
+        search.initialize();
+        search.terms = Some(TermSearches::new(table, &search.options, &search.pool)?);
+        search.check_not_empty()
+    }
+
+    /// Returns a search for one term of an output. It uses the threads of
+    /// the search for the output.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Search::new`].
+    pub(crate) fn for_term(
+        table: &Table,
+        objective: Box<dyn Objective>,
+        options: SearchOptions,
+        pool: Arc<ThreadPool>,
+    ) -> Result<Self, SearchError> {
+        let mut search = Self::empty(table, objective, options, pool)?;
         search.initialize();
         search.check_not_empty()
     }
@@ -200,7 +227,8 @@ impl Search {
         options: SearchOptions,
         checkpoint: &Checkpoint,
     ) -> Result<Self, SearchError> {
-        let mut search = Self::empty(table, objective, options)?;
+        let pool = thread_pool(&options)?;
+        let mut search = Self::empty(table, objective, options, pool)?;
         let mut events = Events::default();
         checkpoint.candidates().iter().for_each(|candidate| {
             search.finish_and_insert(candidate, &mut events);
@@ -214,6 +242,7 @@ impl Search {
         table: &Table,
         objective: Box<dyn Objective>,
         options: SearchOptions,
+        pool: Arc<ThreadPool>,
     ) -> Result<Self, SearchError> {
         if table.outputs().is_empty() {
             return Err(SearchError::NoOutputs);
@@ -227,10 +256,6 @@ impl Search {
         if !(0.0..=1.0).contains(&options.strategy.simplify_probability) {
             return Err(SearchError::InvalidSimplifyProbability);
         }
-        let pool = ThreadPoolBuilder::new()
-            .num_threads(options.threads)
-            .build()
-            .map_err(SearchError::ThreadPool)?;
         let variables = Variables::of(table);
         let mut options = options;
         options
@@ -245,6 +270,7 @@ impl Search {
             options,
             round: 0,
             pool,
+            terms: None,
         })
     }
 
@@ -378,6 +404,9 @@ impl Search {
                 }
             }
         }
+        if let Some(sum) = self.terms.as_mut().and_then(TermSearches::round) {
+            self.finish_and_insert(&sum, &mut events);
+        }
         let best = self.best();
         RoundReport {
             round: self.round,
@@ -463,6 +492,15 @@ pub struct HoldoutResult<'a> {
     pub loss: Loss,
     /// The score on the holdout table.
     pub score: f64,
+}
+
+/// Returns the thread pool for the options.
+fn thread_pool(options: &SearchOptions) -> Result<Arc<ThreadPool>, SearchError> {
+    ThreadPoolBuilder::new()
+        .num_threads(options.threads)
+        .build()
+        .map(Arc::new)
+        .map_err(SearchError::ThreadPool)
 }
 
 /// Returns the position of the kind in [`StrategyKind::ALL`].

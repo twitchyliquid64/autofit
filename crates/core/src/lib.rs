@@ -19,6 +19,7 @@ mod csv;
 mod error;
 mod evaluate;
 mod finish;
+mod groups;
 mod identity;
 mod joint_fit;
 mod mutate;
@@ -28,6 +29,7 @@ mod rng;
 mod search;
 mod strategy;
 mod table;
+mod terms;
 
 pub use candidate::{Candidate, Model, Scored};
 pub use checkpoint::{Checkpoint, CheckpointError, write_checkpoint};

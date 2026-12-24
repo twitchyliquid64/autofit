@@ -239,6 +239,16 @@ const ABC: [Column; 3] = [
     Real("c", -2.0, 2.0),
 ];
 
+/// The input columns `b`, `c` and `d` in `[-2, 2)`, and `a` and `e` in
+/// `[0.3, 2)`.
+const FIVE: [Column; 5] = [
+    Real("a", 0.3, 2.0),
+    Real("b", -2.0, 2.0),
+    Real("c", -2.0, 2.0),
+    Real("d", -2.0, 2.0),
+    Real("e", 0.3, 2.0),
+];
+
 /// The input columns `a` and `b` in `[-2, 2)`.
 const AB: [Column; 2] = [Real("a", -2.0, 2.0), Real("b", -2.0, 2.0)];
 
@@ -686,6 +696,20 @@ fn several_outputs() -> Vec<Problem> {
             },
         )
         .outputs(&["y1", "y2"]),
+        Problem::new(
+            "ratio_plus_a_product_with_a_difference",
+            &FIVE,
+            "y = b * c / (a + 1) + |d - e| * e",
+            |v| vec![v[1] * v[2] / (v[0] + 1.0) + (v[3] - v[4]).abs() * v[4]],
+        )
+        .rows(300),
+        Problem::new(
+            "limit_plus_ratio_of_other_columns",
+            &FIVE,
+            "y = max(a * b, 1/2) + c * d / (e + 1)",
+            |v| vec![(v[0] * v[1]).max(0.5) + v[2] * v[3] / (v[4] + 1.0)],
+        )
+        .rows(300),
     ]
 }
 
