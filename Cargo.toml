@@ -42,7 +42,7 @@ rand = { version = "0.10", default-features = false, features = ["std", "chacha"
 rayon = { version = "1.12" }
 
 # The expression AST, the rewrite rules and the statistics for each node.
-minicas = { version = "0.8.0" }
+minicas = { version = "0.8.1" }
 
 # Benchmarks
 criterion = { version = "0.8" }
