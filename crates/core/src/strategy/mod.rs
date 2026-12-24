@@ -13,6 +13,7 @@ mod redundancy;
 mod regression;
 mod reshape;
 mod reuse;
+mod scan;
 mod similar;
 mod site;
 mod snap;
@@ -31,6 +32,7 @@ use crate::finish::FitEffort;
 use crate::mutate::Variables;
 use crate::objective::Objective;
 use crate::rng::SearchRng;
+pub(crate) use scan::scan;
 use site::Site;
 pub(crate) use thresholds::tune_all;
 
@@ -158,8 +160,8 @@ impl StrategyKind {
             | Self::Crossover => 1.0,
             Self::Linearize | Self::Step => 0.3,
             Self::Reuse => 0.5,
-            // A larger weight fills the population with conditions on one
-            // column. The search then finds fewer conditions on a sum.
+            // With a larger weight, approximations with two pieces can fill
+            // the population.
             Self::Pieces => 0.2,
             Self::Hoist | Self::Share | Self::Inline | Self::TrunkNew | Self::TrunkMutation => 0.2,
         }

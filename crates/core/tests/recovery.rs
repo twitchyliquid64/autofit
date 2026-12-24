@@ -132,6 +132,12 @@ slow_recovery_tests! {
     logarithm
     bell_curve
     damped_wave
+    limited_polynomial
+    limited_ratio
+    three_pieces
+    condition_on_a_product
+    three_outputs_with_a_shared_condition
+    product_and_square_of_a_shared_limit
 }
 
 #[test]

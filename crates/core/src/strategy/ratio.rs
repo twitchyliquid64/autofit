@@ -41,7 +41,7 @@ const KEEP_TERM: f64 = 0.8;
 
 /// The part of the expression that the ratio is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Part {
+pub(super) enum Part {
     /// The ratio, or its root, replaces the expression.
     Whole,
     /// The ratio, or its root, is added to the expression. If the
@@ -324,10 +324,17 @@ fn expressions(
     }
 }
 
+/// Returns expressions of the part that approximate the targets of the
+/// batch. The part must not be `Residual`.
+pub(super) fn whole(part: Part, batch: &Batch, rng: &mut SearchRng) -> Vec<Node> {
+    // The expression has an effect only on the part `Residual`.
+    expressions(&Node::constant(0), None, part, batch, rng)
+}
+
 /// Returns candidates where a ratio of two sums, or the square root of such
 /// a ratio, replaces one expression, is added to it or replaces a term of
-/// it, or where a sum plus such a root or a sum of fractions replaces it. The sums of a ratio have 2, 3 and 4 terms in
-/// total. The part, the columns, the terms and the use of the root are
+/// it, or where a sum plus such a root or a sum of fractions replaces it.
+/// The sums of a ratio have 2, 3 and 4 terms in total. The part, the columns, the terms and the use of the root are
 /// random. The post-processing discards a root with a negative operand.
 pub(super) fn propose(
     member: &Scored,

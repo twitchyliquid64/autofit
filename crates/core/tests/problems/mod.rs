@@ -578,6 +578,42 @@ fn combinations() -> Vec<Problem> {
             "y = max(pow(x, 3) - 2x + z, 0) + pow(z, 2)",
             |v| vec![(v[0].powi(3) - 2.0 * v[0] + v[1]).max(0.0) + v[1] * v[1]],
         ),
+        Problem::new(
+            "product_with_a_limit",
+            &[Real("x", -2.0, 2.0), Real("z", -2.0, 2.0)],
+            "y = max(x * z - 1/2, 0) * x + z",
+            |v| vec![(v[0] * v[1] - 0.5).max(0.0) * v[0] + v[1]],
+        ),
+        Problem::new(
+            "limited_ratio",
+            &[Real("x", 0.2, 3.0), Real("z", 0.2, 3.0)],
+            "y = min(x / z, 2) + z",
+            |v| vec![(v[0] / v[1]).min(2.0) + v[1]],
+        ),
+        Problem::new(
+            "three_pieces",
+            &[Real("x", -3.0, 3.0), Real("z", -2.0, 2.0)],
+            "y = {-x if x < -1; z if x < 1; otherwise x * z}",
+            |v| {
+                vec![match v[0] {
+                    x if x < -1.0 => -x,
+                    x if x < 1.0 => v[1],
+                    x => x * v[1],
+                }]
+            },
+        ),
+        Problem::new(
+            "condition_on_a_product",
+            &[Real("x", -2.0, 2.0), Real("z", -2.0, 2.0)],
+            "y = {pow(x, 2) if x * z < 1/2; otherwise z - 1}",
+            |v| {
+                vec![if v[0] * v[1] < 0.5 {
+                    v[0] * v[0]
+                } else {
+                    v[1] - 1.0
+                }]
+            },
+        ),
     ]
 }
 
@@ -625,6 +661,31 @@ fn several_outputs() -> Vec<Problem> {
             },
         )
         .outputs(&["y1", "y2", "y3"]),
+        // No output is the shared subexpression.
+        Problem::new(
+            "root_and_ratio_of_a_shared_sum",
+            &[
+                Real("a", 0.2, 2.0),
+                Real("b", 0.2, 2.0),
+                Real("c", 0.2, 2.0),
+            ],
+            "t0 = a * b + pow(c, 2)\ny1 = root(t0, 2)\ny2 = t0 / (a + 1)",
+            |v| {
+                let shared = v[0] * v[1] + v[2] * v[2];
+                vec![shared.sqrt(), shared / (v[0] + 1.0)]
+            },
+        )
+        .outputs(&["y1", "y2"]),
+        Problem::new(
+            "product_and_square_of_a_shared_limit",
+            &ABC,
+            "t0 = max(a, b) + c\ny1 = t0 * a\ny2 = pow(t0, 2) - b",
+            |v| {
+                let shared = v[0].max(v[1]) + v[2];
+                vec![shared * v[0], shared * shared - v[1]]
+            },
+        )
+        .outputs(&["y1", "y2"]),
     ]
 }
 

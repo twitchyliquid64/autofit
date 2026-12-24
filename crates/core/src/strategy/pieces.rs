@@ -11,6 +11,7 @@
 //! than a limit with a wrong operand.
 
 use minicas::core::ast::{Binary, Node, Piecewise};
+use minicas::stats::Batch;
 use rand::RngExt;
 use rand::seq::SliceRandom;
 
@@ -31,7 +32,7 @@ const STARTS: usize = 6;
 /// The largest number of times that the fit of a limit changes the sets.
 const MAX_STEPS: usize = 20;
 
-/// The number of positions to try for a condition on one column.
+/// The number of positions to try for a condition on one value.
 const POSITIONS: usize = 15;
 
 /// The increases of the loss for which the strategy removes a term. The loss
@@ -45,7 +46,7 @@ enum Join {
     Max,
     /// The smaller value of the two polynomials.
     Min,
-    /// The first polynomial where the variable is less than the constant.
+    /// The first polynomial where the value is less than the constant.
     Condition { variable: Node, at: f64 },
 }
 
@@ -184,37 +185,52 @@ impl Data {
             .map(|(sides, _)| sides)
     }
 
-    /// Returns the condition on one column with the smallest error, and its
-    /// sets of rows.
-    fn condition_sides(&self) -> Option<(Join, Sides)> {
-        self.columns
+    /// Returns the values that a condition can compare with a constant: each
+    /// column, and the sum, the difference and the product of each pair of
+    /// columns.
+    fn condition_values(&self) -> Vec<(Node, Vec<f64>)> {
+        let single = self
+            .columns
             .iter()
-            .flat_map(|(name, x)| {
+            .map(|(name, x)| (Node::var(name.as_str()), x.clone()));
+        let pairs = self.columns.iter().enumerate().flat_map(|(i, (name, x))| {
+            self.columns.iter().skip(i + 1).flat_map(move |(other, z)| {
+                let zip =
+                    |f: fn(f64, f64) -> f64| x.iter().zip(z).map(|(a, b)| f(*a, *b)).collect();
+                let (a, b) = (Node::var(name.as_str()), Node::var(other.as_str()));
+                [
+                    (a.clone() + b.clone(), zip(|a, b| a + b)),
+                    (Binary::sub(a.clone(), b.clone()).into(), zip(|a, b| a - b)),
+                    (a * b, zip(|a, b| a * b)),
+                ]
+            })
+        });
+        single.chain(pairs).collect()
+    }
+
+    /// Returns the condition with the smallest error, and its sets of rows.
+    fn condition_sides(&self) -> Option<(Join, Sides)> {
+        self.condition_values()
+            .into_iter()
+            .filter_map(|(variable, x)| {
                 let mut sorted = x.clone();
                 sorted.sort_by(f64::total_cmp);
                 sorted.dedup();
                 let count = sorted.len();
-                (1..=POSITIONS).filter_map(move |i| {
-                    let position = i * count / (POSITIONS + 1);
-                    let below = sorted.get(position.checked_sub(1)?)?;
-                    Some((name, x, f64::midpoint(*below, *sorted.get(position)?)))
-                })
+                (1..=POSITIONS)
+                    .filter_map(|i| {
+                        let position = i * count / (POSITIONS + 1);
+                        let below = sorted.get(position.checked_sub(1)?)?;
+                        let at = f64::midpoint(*below, *sorted.get(position)?);
+                        let sides: Sides = x.iter().map(|v| *v < at).collect();
+                        let (_, _, error) = self.fit_sides(&sides)?;
+                        Some((at, sides, error))
+                    })
+                    .min_by(|a, b| a.2.total_cmp(&b.2))
+                    .map(|(at, sides, error)| (Join::Condition { variable, at }, sides, error))
             })
-            .filter_map(|(name, x, at)| {
-                let sides: Sides = x.iter().map(|v| *v < at).collect();
-                let (_, _, error) = self.fit_sides(&sides)?;
-                Some((name, at, sides, error))
-            })
-            .min_by(|a, b| a.3.total_cmp(&b.3))
-            .map(|(name, at, sides, _)| {
-                (
-                    Join::Condition {
-                        variable: Node::var(name.as_str()),
-                        at,
-                    },
-                    sides,
-                )
-            })
+            .min_by(|a, b| a.2.total_cmp(&b.2))
+            .map(|(join, sides, _)| (join, sides))
     }
 
     /// Returns expressions with the join and few terms, for the sets of
@@ -272,33 +288,41 @@ impl Data {
     }
 }
 
-/// Returns candidates where two polynomials with a limit or a condition
-/// replace one expression, or are added to the expression without one of
-/// its terms.
-pub(super) fn propose(
-    member: &Scored,
-    site: Site,
-    ctx: &Context<'_>,
+/// The form of the expression that joins the two polynomials.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Form {
+    Max,
+    Min,
+    Condition,
+}
+
+impl Form {
+    /// Returns a random form.
+    fn choose(rng: &mut SearchRng) -> Self {
+        match rng.random_range(0..4) {
+            0 => Self::Max,
+            1 => Self::Min,
+            _ => Self::Condition,
+        }
+    }
+}
+
+/// Returns expressions of the form that approximate the targets of the
+/// batch. If there is an expression `kept`, each result is the sum of it
+/// and an approximation of its residuals.
+pub(super) fn expressions(
+    form: Form,
+    kept: Option<&Node>,
+    batch: &Batch,
     rng: &mut SearchRng,
-) -> Vec<Offspring> {
-    let candidate = member.candidate();
-    let node = site.node(candidate);
-    let kept = rng.random_bool(0.3).then(|| without_a_term(node, rng));
-    let join = match rng.random_range(0..4) {
-        0 => Some(Join::Max),
-        1 => Some(Join::Min),
-        _ => None,
-    };
-    let Some(batch) = site.batch(candidate, ctx.evaluation) else {
-        return Vec::new();
-    };
+) -> Vec<Node> {
     let Some(targets) = batch.targets() else {
         return Vec::new();
     };
     let rows: Vec<usize> = sampled_rows(batch.sample_count()).collect();
-    let targets: Option<Vec<f64>> = match &kept {
+    let targets: Option<Vec<f64>> = match kept {
         None => Some(rows.iter().map(|row| targets[*row]).collect()),
-        Some(kept) => all_values(kept, &batch).map(|values| {
+        Some(kept) => all_values(kept, batch).map(|values| {
             rows.iter()
                 .map(|row| targets[*row] - values[*row])
                 .collect()
@@ -327,17 +351,43 @@ pub(super) fn propose(
         columns,
         targets,
     };
-    let found = match join {
-        Some(join) => data.limit_sides(&join, rng).map(|sides| (join, sides)),
-        None => data.condition_sides(),
+    let limit = |join: Join, rng: &mut SearchRng| {
+        let sides = data.limit_sides(&join, rng)?;
+        Some((join, sides))
+    };
+    let found = match form {
+        Form::Max => limit(Join::Max, rng),
+        Form::Min => limit(Join::Min, rng),
+        Form::Condition => data.condition_sides(),
     };
     found
         .map_or_else(Vec::new, |(join, sides)| data.expressions(&join, &sides))
         .into_iter()
-        .map(|new| match &kept {
+        .map(|new| match kept {
             Some(kept) => kept.clone() + new,
             None => new,
         })
+        .collect()
+}
+
+/// Returns candidates where two polynomials with a limit or a condition
+/// replace one expression, or are added to the expression without one of
+/// its terms.
+pub(super) fn propose(
+    member: &Scored,
+    site: Site,
+    ctx: &Context<'_>,
+    rng: &mut SearchRng,
+) -> Vec<Offspring> {
+    let candidate = member.candidate();
+    let node = site.node(candidate);
+    let kept = rng.random_bool(0.3).then(|| without_a_term(node, rng));
+    let form = Form::choose(rng);
+    let Some(batch) = site.batch(candidate, ctx.evaluation) else {
+        return Vec::new();
+    };
+    expressions(form, kept.as_ref(), &batch, rng)
+        .into_iter()
         .take(ctx.options.proposals_per_strategy)
         .map(|new| Offspring::normal(site.replace(candidate, new)))
         .collect()

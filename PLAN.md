@@ -338,7 +338,7 @@ probability in proportion to the gain, and return one candidate for each.
 | `Split` | `residual_splits`. For a split at node `v`, value `a`: replace the output `e` with `{e + c1 if v < a; otherwise e + c2}`, with `c1 = below` and `c2 = above` (the mean residuals). |
 | `Dependence` | `dependences` with the default options; keep results with a positive `advantage()`. Trunk columns are in the batch, so trunk variables are proposed too. |
 | `Ratio` | One of four forms, at random. (1) `p / (1 + q)` or its square root replaces the expression. With `z` as the target or its square, `z = p - z * q` is linear in the constants of the sums `p` and `q`. (2) Such a ratio is added to the expression or replaces one term of it, from a fit to the residuals. (3) `l + root(r, 2)`: a regression of `y^2` on terms `t` and `y * t` finds `l`, then a fit of `(y - l)^2` finds `r`. (4) Partial fractions: a regression on 1, `x` and `1 / (x + m)` for a list of values of `m`. A greedy selection picks 2 to 4 terms for each regression. |
-| `Pieces` | Fits `q + max(d, 0)`, `q + min(d, 0)` or `q + {d if v < a; otherwise 0}`, where `q` and `d` are short polynomials of at most 3 columns. For a limit, it fits one polynomial to each of two sets of rows and moves the rows between the sets until no row moves. For a condition, it tries 15 positions on each column. One regression then gives `q` and `d`, and the strategy removes the terms that explain little. |
+| `Pieces` | Fits `q + max(d, 0)`, `q + min(d, 0)` or `q + {d if v < a; otherwise 0}`, where `q` and `d` are short polynomials of at most 3 columns. For a limit, it fits one polynomial to each of two sets of rows and moves the rows between the sets until no row moves. For a condition, it tries 15 positions on each column and on the sum, the difference and the product of each pair of columns. One regression then gives `q` and `d`, and the strategy removes the terms that explain little. |
 | `Reuse` | Only for tables with several outputs. Makes one output a trunk expression, or takes one that the trunk has. Replaces each other output with a sum of 2 to 4 terms of its values and the input columns, if the sum has a better score. |
 | `Linearize` | For a nonlinear operation whose values have a squared correlation of at least 0.9 with the values of an operand `e`: replace the operation with `scale * e + offset` from the least squares fit. |
 | `Step` | For nested `min` and `max` with an operand `e`: replace them with `{low if e < a; otherwise high}` if that explains at least 90% of the variance of their values. |
@@ -478,9 +478,30 @@ probability in proportion to the gain, and return one candidate for each.
   | 6 new problems, not in the suite | 31 of 72 | 32 of 72 | 30 of 72 |
 
   The strategies thus help where the solution has their structure, and have
-  no clear effect on other problems. A larger weight of `Pieces` decreases
-  the recovery of a condition on a sum, because `Pieces` has only conditions
+  no clear effect on other problems. A larger weight of `Pieces` decreased
+  the recovery of a condition on a sum, because `Pieces` had only conditions
   on one column.
+- *(Conditions on two columns, added later.)* `Pieces` also tries conditions
+  on the sum, the difference and the product of two columns.
+- *(Scan of the shapes, added later.)* `strategy/scan.rs` fits each shape of
+  `Ratio` and `Pieces` to the targets one time, for the initial population. It
+  also removes a possible outer operation from the targets: a square root, or
+  a product or a quotient with a column. A shape gets 75% of the rows, and the
+  other rows give its loss. The scan accepts only a loss of at most 1e-6. For
+  several outputs, the inner expression becomes a trunk expression, and a
+  regression gives the other outputs. With no limit of the loss, the scan put
+  approximations with many nodes into the population, and one new problem
+  went from 11 to 5 of 12. Recovered runs with 40 rounds:
+
+  | Problems | Before | Conditions on two columns | With the scan (selected) |
+  |---|---|---|---|
+  | 6 problems that guided the work, now in the suite | 42 of 96 | 58 of 96 | 74 of 96 |
+  | `condition_on_a_sum`, `quadratic_formula` | 55 of 64 | 61 of 64 | 63 of 64 |
+  | 7 new problems, not in the suite | 40 of 84 | 45 of 84 | 47 of 84 |
+
+  The change on the new problems is mostly from `pow(max(x, z), 2) - 3x`.
+  Two of them have 0 of 12 in each version: `a / (1 + root(b * c, 2))`, and
+  two outputs that use `a / (b + c)`.
 
 ### Common post-processing
 
@@ -607,6 +628,9 @@ choice per output: build the candidates where every output uses the same
 kind of seed (for example all outputs linear in input 3). Then run 3 random
 mutations on random seeds until the population has `capacity / 2` members
 or 10 × capacity attempts are used. All go through `finish` and `insert`.
+
+*(Added later.)* The scan of the shapes adds at most 6 candidates (see section
+6).
 
 ### One round
 

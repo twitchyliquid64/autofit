@@ -156,6 +156,10 @@ pub struct Search {
     pool: ThreadPool,
 }
 
+/// The largest number of candidates in the initial population that come
+/// from the scan of the shapes.
+const SCANNED_SHAPES: usize = 6;
+
 impl Search {
     /// Returns a search with its initial population.
     ///
@@ -267,7 +271,8 @@ impl Search {
         .map_or(Inserted::Rejected, |scored| self.population.insert(scored))
     }
 
-    /// Fills the initial population.
+    /// Fills the initial population: the seeds, random edits of the seeds,
+    /// and the expressions of the scan of the shapes.
     fn initialize(&mut self) {
         let names: Arc<[String]> = self
             .evaluation
@@ -299,6 +304,11 @@ impl Search {
             let mutated = self.mutate_times(&mut rng, start, 3);
             self.finish_and_insert(&mutated, &mut events);
         }
+        strategy::scan(&self.evaluation, SCANNED_SHAPES, &mut rng)
+            .iter()
+            .for_each(|candidate| {
+                self.finish_and_insert(candidate, &mut events);
+            });
     }
 
     /// Returns the candidate after `count` random edits, each of a random
