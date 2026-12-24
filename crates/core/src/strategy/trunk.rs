@@ -279,6 +279,18 @@ mod tests {
     }
 
     #[test]
+    fn hoist_does_not_apply_when_no_structure_occurs_twice() {
+        let table = table();
+        let candidate = Candidate::parse("a = x * y + z\nb = 2 * x - 1", &table).unwrap();
+        let hoisted = with_context(&table, |ctx| {
+            (0..10)
+                .filter_map(|seed| hoist(&candidate, ctx, &mut SearchRng::seed_from_u64(seed)))
+                .collect::<Vec<_>>()
+        });
+        assert!(hoisted.is_empty(), "{hoisted:?}");
+    }
+
+    #[test]
     fn inline_removes_the_trunk_and_keeps_the_values() {
         let table = table();
         let candidate = Candidate::parse("t0 = x * y\na = t0 + z\nb = 2t0 - 1", &table).unwrap();

@@ -1106,6 +1106,232 @@ mod tests {
     }
 
     #[test]
+    fn fit_finds_constants_from_a_different_start() {
+        // The fit must change the sign of the constant.
+        let rows = (0..40).map(|i| {
+            let x = f64::from(i) / 10.0;
+            vec![x, (x - 3.0).powi(2)]
+        });
+        let table = table("x,y", rows);
+        let (member, results) = run(StrategyKind::Fit, &table, "y = pow(x + 3, 2)", &[], 0..20);
+        assert!(member.loss().total() > 0.1);
+        assert!(best_loss(&results) < 1e-9, "{}", best_loss(&results));
+    }
+
+    #[test]
+    fn fit_does_not_apply_to_an_expression_with_no_constant() {
+        let table = table_of(|x, z| x * z);
+        let (_, results) = run(StrategyKind::Fit, &table, "y = x * z", &[], 0..4);
+        assert!(results.is_empty(), "{results:?}");
+    }
+
+    #[test]
+    fn prune_removes_a_part_of_an_output_that_the_data_does_not_use() {
+        let table = table_of(|x, _| 2.0 * x + 1.0);
+        let (member, results) = run(
+            StrategyKind::Prune,
+            &table,
+            "y = max(2 * x + 1, -100)",
+            &[],
+            0..1,
+        );
+        let smaller = results.iter().any(|r| {
+            r.candidate().node_count() < member.candidate().node_count() && r.loss().total() < 1e-9
+        });
+        assert!(smaller, "{results:?}");
+    }
+
+    #[test]
+    fn prune_does_not_apply_when_the_data_uses_each_part() {
+        let table = table_of(|x, _| x.max(0.0));
+        let (_, results) = run(StrategyKind::Prune, &table, "y = max(x, 0)", &[], 0..4);
+        assert!(results.is_empty(), "{results:?}");
+    }
+
+    #[test]
+    fn dependence_makes_an_output_depend_on_a_column() {
+        let table = table_of(|x, z| (x + z + 5.0).powi(2));
+        let (member, results) = run(
+            StrategyKind::Dependence,
+            &table,
+            "y = pow(x + 5, 2)",
+            &[],
+            0..4,
+        );
+        assert!(member.loss().total() > 1e-3);
+        assert!(best_loss(&results) < 1e-9, "{}", best_loss(&results));
+    }
+
+    /// Returns a table with the inputs `x` and `z` and the outputs `u` and
+    /// `v`.
+    fn two_outputs() -> Table {
+        let options = CsvOptions {
+            outputs: vec!["u".to_string(), "v".to_string()],
+            ..CsvOptions::default()
+        };
+        let rows: String = (0..20)
+            .map(|i| {
+                let (x, z) = (f64::from(i % 5), f64::from(i / 5));
+                format!("{x},{z},{},{}\n", x + z, x * z)
+            })
+            .collect();
+        read_csv(format!("x,z,u,v\n{rows}").as_bytes(), &options).unwrap()
+    }
+
+    /// Returns the candidates of the strategy for the candidate `text` for
+    /// each seed in `seeds`, before the post-processing. The population
+    /// contains the candidates in `donors`.
+    fn proposals(
+        kind: StrategyKind,
+        table: &Table,
+        text: &str,
+        donors: &[&str],
+        options: &StrategyOptions,
+        seeds: std::ops::Range<u64>,
+    ) -> Vec<Candidate> {
+        let evaluation = Evaluation::new(table);
+        let objective = NodeCountPenalty::default();
+        let member = member(text, &evaluation, &objective);
+        let population: Vec<Scored> = donors
+            .iter()
+            .map(|donor| self::member(donor, &evaluation, &objective))
+            .collect();
+        let ctx = Context {
+            evaluation: &evaluation,
+            objective: &objective,
+            population: &population,
+            options,
+            variables: &Variables::of(table),
+        };
+        seeds
+            .flat_map(|seed| propose(kind, &member, &ctx, &mut SearchRng::seed_from_u64(seed)))
+            .map(|o| o.candidate)
+            .collect()
+    }
+
+    #[test]
+    fn mutation_changes_one_output_and_keeps_the_node_limit() {
+        let table = two_outputs();
+        let text = "u = x + z\nv = x * z";
+        let member = Candidate::parse(text, &table).unwrap();
+        let options = StrategyOptions {
+            max_nodes: Some(8),
+            ..StrategyOptions::default()
+        };
+        let results = proposals(StrategyKind::Mutation, &table, text, &[], &options, 0..40);
+        assert!(!results.is_empty());
+        results.iter().for_each(|r| {
+            let changed = r
+                .outputs()
+                .iter()
+                .zip(member.outputs())
+                .filter(|(a, b)| a != b)
+                .count();
+            assert_eq!(changed, 1, "{r}");
+            assert_eq!(r.trunk(), member.trunk(), "{r}");
+            assert!(
+                r.outputs()
+                    .iter()
+                    .all(|o| minicas::core::ast::NodeIndex::new(o).node_count() <= 8),
+                "{r}"
+            );
+        });
+    }
+
+    #[test]
+    fn trunk_mutation_changes_one_trunk_expression_and_no_output() {
+        let table = two_outputs();
+        let text = "t0 = x + z\nt1 = x * z\nu = t0\nv = t1";
+        let member = Candidate::parse(text, &table).unwrap();
+        let options = StrategyOptions::default();
+        let results = proposals(
+            StrategyKind::TrunkMutation,
+            &table,
+            text,
+            &[],
+            &options,
+            0..40,
+        );
+        assert!(!results.is_empty());
+        results.iter().for_each(|r| {
+            assert_eq!(r.outputs(), member.outputs(), "{r}");
+            assert_eq!(r.trunk().len(), member.trunk().len(), "{r}");
+            let changed = r
+                .trunk()
+                .iter()
+                .zip(member.trunk())
+                .filter(|(a, b)| a != b)
+                .count();
+            assert_eq!(changed, 1, "{r}");
+            // A trunk expression uses only the input columns.
+            assert!(
+                r.trunk()
+                    .iter()
+                    .flat_map(|t| t.variables())
+                    .all(|v| ["x", "z"].contains(&v.ident())),
+                "{r}"
+            );
+        });
+    }
+
+    #[test]
+    fn trunk_mutation_does_not_apply_to_a_candidate_with_no_trunk() {
+        let table = two_outputs();
+        let options = StrategyOptions::default();
+        let text = "u = x + z\nv = x * z";
+        let results = proposals(
+            StrategyKind::TrunkMutation,
+            &table,
+            text,
+            &[],
+            &options,
+            0..4,
+        );
+        assert!(results.is_empty(), "{results:?}");
+    }
+
+    #[test]
+    fn crossover_does_not_take_a_part_that_uses_a_missing_trunk_expression() {
+        // The only part of the donor output is `t0`.
+        let table = table_of(|x, z| x * z);
+        let options = StrategyOptions::default();
+        let donors = ["t0 = x * z\ny = t0"];
+        let results = proposals(
+            StrategyKind::Crossover,
+            &table,
+            "y = x + 5/4",
+            &donors,
+            &options,
+            0..20,
+        );
+        assert!(results.is_empty(), "{results:?}");
+    }
+
+    #[test]
+    fn snap_does_not_replace_a_constant_that_the_data_needs() {
+        let rows = (1..10).map(|x| {
+            let x = f64::from(x);
+            vec![x, std::f64::consts::E * x]
+        });
+        let table = table("x,y", rows);
+        let text = format!("y = {} * x", std::f64::consts::E);
+        let (_, results) = run(StrategyKind::Snap, &table, &text, &[], 0..1);
+        assert!(results.is_empty(), "{results:?}");
+    }
+
+    #[test]
+    fn each_strategy_gives_the_same_candidates_for_the_same_seed() {
+        let table = two_outputs();
+        let text = "t0 = x + 1/2\nu = t0 + z\nv = 3/2 * x * z";
+        let options = StrategyOptions::default();
+        StrategyKind::ALL.into_iter().for_each(|kind| {
+            let first = proposals(kind, &table, text, &[text], &options, 0..3);
+            let second = proposals(kind, &table, text, &[text], &options, 0..3);
+            assert_eq!(first, second, "{kind}");
+        });
+    }
+
+    #[test]
     fn zero_weight_is_never_chosen() {
         let mut weights = Weights::default();
         weights.set(StrategyKind::Mutation, 0.0);
