@@ -2,6 +2,7 @@
 //! the constants, the validity checks and the score.
 
 use std::ops::AddAssign;
+use std::time::{Duration, Instant};
 
 use minicas::core::TyValue;
 use minicas::core::ast::{Coefficients, Node, NodeIndex, Order, fold};
@@ -139,6 +140,9 @@ pub struct Events {
     /// Candidates discarded because they have no real value for a row or
     /// their loss is not finite.
     pub invalid: usize,
+    /// The time of each step of the post-processing. The time does not
+    /// change the result of the search.
+    pub times: FinishTimes,
 }
 
 impl AddAssign for Events {
@@ -147,6 +151,38 @@ impl AddAssign for Events {
         self.too_large += other.too_large;
         self.fit_failed += other.fit_failed;
         self.invalid += other.invalid;
+        self.times += other.times;
+    }
+}
+
+/// The time of each step of the post-processing, summed over the
+/// candidates. Each thread adds its own time, so the sum over a round can
+/// be longer than the round.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FinishTimes {
+    /// The simplification before the fit and the check of the size.
+    pub prepare: Duration,
+    /// The fit of the constants.
+    pub fit: Duration,
+    /// The tuning of the constants of the comparisons.
+    pub tune: Duration,
+    /// The simplification after the fit, the evaluation and the score.
+    pub evaluate: Duration,
+}
+
+impl FinishTimes {
+    /// Returns the sum of the times of the steps.
+    pub fn total(&self) -> Duration {
+        self.prepare + self.fit + self.tune + self.evaluate
+    }
+}
+
+impl AddAssign for FinishTimes {
+    fn add_assign(&mut self, other: Self) {
+        self.prepare += other.prepare;
+        self.fit += other.fit;
+        self.tune += other.tune;
+        self.evaluate += other.evaluate;
     }
 }
 
@@ -433,10 +469,14 @@ pub(crate) fn finish(
     options: &StrategyOptions,
     events: &mut Events,
 ) -> Option<Scored> {
-    let Some(prepared) = candidate.try_map(|node| prepare(node, simplifications.before_fit)) else {
+    let start = Instant::now();
+    let prepared = candidate.try_map(|node| prepare(node, simplifications.before_fit));
+    events.times.prepare += start.elapsed();
+    let Some(prepared) = prepared else {
         events.simplify_failed += 1;
         return None;
     };
+    let start = Instant::now();
     let prepared = drop_unused_trunk(&prepared);
     let too_large = prepared.trunk().len() > options.max_trunk
         || prepared
@@ -444,15 +484,36 @@ pub(crate) fn finish(
             .iter()
             .chain(prepared.outputs())
             .any(|node| NodeIndex::new(node).node_count() > options.node_limit());
+    events.times.prepare += start.elapsed();
     if too_large {
         events.too_large += 1;
         return None;
     }
-    let Some(fitted) = fit(&prepared, effort, evaluation, events) else {
+    let start = Instant::now();
+    let fitted = fit(&prepared, effort, evaluation, events);
+    events.times.fit += start.elapsed();
+    let Some(fitted) = fitted else {
         events.invalid += 1;
         return None;
     };
+    let start = Instant::now();
     let fitted = tune(fitted, effort, evaluation, events);
+    events.times.tune += start.elapsed();
+    let start = Instant::now();
+    let scored = evaluate(&fitted, simplifications, evaluation, objective, events);
+    events.times.evaluate += start.elapsed();
+    scored
+}
+
+/// Simplifies the fitted candidate, evaluates it and scores it. Returns
+/// `None` and counts the event if a step fails.
+fn evaluate(
+    fitted: &Candidate,
+    simplifications: Simplifications,
+    evaluation: &Evaluation,
+    objective: &dyn Objective,
+    events: &mut Events,
+) -> Option<Scored> {
     let Some(simplified) = fitted.try_map(|node| {
         let mut node = node.clone();
         simplifications.after_fit.apply(&mut node).ok()?;

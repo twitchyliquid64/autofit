@@ -1,6 +1,7 @@
 //! The search: the initial population and the rounds.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use minicas::core::ast::{Binary, Embed, Node};
 use rand::RngExt;
@@ -11,7 +12,7 @@ use rayon::{ThreadPool, ThreadPoolBuildError, ThreadPoolBuilder};
 use crate::candidate::{Candidate, Scored};
 use crate::checkpoint::Checkpoint;
 use crate::evaluate::{Evaluation, Loss};
-use crate::finish::{Events, FitEffort, Simplifications, finish};
+use crate::finish::{Events, FinishTimes, FitEffort, Simplifications, finish};
 use crate::mutate::{Variables, constant, mutate};
 use crate::objective::Objective;
 use crate::population::{Inserted, Population, PopulationOptions};
@@ -60,7 +61,8 @@ pub enum SearchError {
     ThreadPool(#[source] ThreadPoolBuildError),
 }
 
-/// The counts of one strategy in one round.
+/// The counts and the times of one strategy in one round. The times do
+/// not change the result of the search.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct StrategyCount {
     /// The number of jobs that used the strategy. A job counts for the
@@ -72,6 +74,29 @@ pub struct StrategyCount {
     pub candidates: usize,
     /// The number of candidates that changed the population.
     pub inserted: usize,
+    /// The time to choose the strategy and to make the candidates,
+    /// summed over the jobs. This includes the strategies that did not
+    /// apply before this strategy.
+    pub propose: Duration,
+    /// The time of the post-processing of the candidates, summed over the
+    /// jobs.
+    pub finish: FinishTimes,
+}
+
+/// The wall-clock time of each phase of one round. The times do not
+/// change the result of the search.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RoundTimes {
+    /// The copy of the population for the jobs.
+    pub snapshot: Duration,
+    /// The jobs, which run in parallel. The phase ends when the last job
+    /// ends.
+    pub jobs: Duration,
+    /// The insertion of the new candidates, in the order of the members.
+    pub insert: Duration,
+    /// The rounds of the searches for the terms of the output, and the
+    /// insertion of their sum.
+    pub terms: Duration,
 }
 
 /// The result of one round.
@@ -89,6 +114,8 @@ pub struct RoundReport {
     pub strategies: Vec<(StrategyKind, StrategyCount)>,
     /// The events of the post-processing.
     pub events: Events,
+    /// The time of each phase of the round.
+    pub times: RoundTimes,
 }
 
 /// The kind of a seed expression of the initial population.
@@ -373,7 +400,9 @@ impl Search {
             ..self.options.strategy.clone()
         };
         self.round += 1;
+        let start = Instant::now();
         let snapshot: Vec<Scored> = self.population.members().to_vec();
+        let snapshot_time = start.elapsed();
         let ctx = Context {
             evaluation: &self.evaluation,
             objective: self.objective.as_ref(),
@@ -384,6 +413,7 @@ impl Search {
         let (seed, round) = (self.options.seed, self.round);
         // Each job reads only the snapshot and its own generator, and
         // `collect` keeps the order of the members.
+        let start = Instant::now();
         let jobs: Vec<Job> = self.pool.install(|| {
             snapshot
                 .par_iter()
@@ -391,12 +421,16 @@ impl Search {
                 .map(|(i, member)| run_job(member, &ctx, &mut member_rng(seed, round, i)))
                 .collect()
         });
+        let jobs_time = start.elapsed();
+        let start = Instant::now();
         let mut counts = [StrategyCount::default(); StrategyKind::ALL.len()];
         let mut events = Events::default();
         for job in jobs {
             let count = &mut counts[position(job.kind)];
             count.jobs += 1;
             count.candidates += job.offspring.len();
+            count.propose += job.propose;
+            count.finish += job.events.times;
             events += job.events;
             for scored in job.offspring {
                 if self.population.insert(scored) != Inserted::Rejected {
@@ -404,9 +438,17 @@ impl Search {
                 }
             }
         }
+        let insert_time = start.elapsed();
+        let start = Instant::now();
         if let Some(sum) = self.terms.as_mut().and_then(TermSearches::round) {
             self.finish_and_insert(&sum, &mut events);
         }
+        let times = RoundTimes {
+            snapshot: snapshot_time,
+            jobs: jobs_time,
+            insert: insert_time,
+            terms: start.elapsed(),
+        };
         let best = self.best();
         RoundReport {
             round: self.round,
@@ -415,6 +457,7 @@ impl Search {
             population: self.population.len(),
             strategies: StrategyKind::ALL.into_iter().zip(counts).collect(),
             events,
+            times,
         }
     }
 
@@ -519,12 +562,16 @@ struct Job {
     offspring: Vec<Scored>,
     /// The events of the post-processing.
     events: Events,
+    /// The time to choose the strategy and to make the candidates.
+    propose: Duration,
 }
 
 /// Runs the job of one member: selects a strategy that applies to the
 /// member, makes new candidates and runs the post-processing on them.
 fn run_job(member: &Scored, ctx: &Context<'_>, rng: &mut SearchRng) -> Job {
+    let start = Instant::now();
     let (kind, proposed) = strategy::propose_any(member, ctx, rng);
+    let propose = start.elapsed();
     let mut events = Events::default();
     let offspring = proposed
         .iter()
@@ -544,6 +591,7 @@ fn run_job(member: &Scored, ctx: &Context<'_>, rng: &mut SearchRng) -> Job {
         kind,
         offspring,
         events,
+        propose,
     }
 }
 

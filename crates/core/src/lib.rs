@@ -36,11 +36,13 @@ pub use checkpoint::{Checkpoint, CheckpointError, write_checkpoint};
 pub use csv::{CsvOptions, MissingOutput, read_csv};
 pub use error::{CsvError, ModelError, TableError};
 pub use evaluate::{Evaluated, Evaluation, Invalid, Loss, Prediction, predict};
-pub use finish::{Events, FitEffort};
+pub use finish::{Events, FinishTimes, FitEffort};
 pub use identity::{CandidateKey, CandidateSignature};
 pub use objective::{NodeCountPenalty, Objective};
 pub use population::{Inserted, Population, PopulationOptions};
 pub use rng::{SearchRng, derive};
-pub use search::{HoldoutResult, RoundReport, Search, SearchError, SearchOptions, StrategyCount};
+pub use search::{
+    HoldoutResult, RoundReport, RoundTimes, Search, SearchError, SearchOptions, StrategyCount,
+};
 pub use strategy::{NodeGrowth, StrategyKind, StrategyOptions, UnknownStrategy, Weights};
 pub use table::{Input, Output, Table, Values};
