@@ -9,7 +9,7 @@ resolver = "3"
 edition = "2024"
 publish = false
 license = "Apache-2.0"
-rust-version = "1.99" # MSRV: minicas 0.7 needs 1.99.
+rust-version = "1.99" # MSRV: minicas 0.8 needs 1.99.
 version = "0.0.1"
 
 # The search evaluates each candidate expression on every row of the table.
@@ -42,7 +42,7 @@ rand = { version = "0.10", default-features = false, features = ["std", "chacha"
 rayon = { version = "1.12" }
 
 # The expression AST, the rewrite rules and the statistics for each node.
-minicas = { version = "0.7.0" }
+minicas = { version = "0.8.0" }
 
 # Benchmarks
 criterion = { version = "0.8" }

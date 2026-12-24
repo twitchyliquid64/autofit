@@ -1074,6 +1074,30 @@ mod tests {
     }
 
     #[test]
+    fn dependence_adds_a_table_that_two_category_columns_share() {
+        let radius = [1.0, 2.0, 4.0];
+        let rows: String = (0..36_usize)
+            .map(|i| {
+                let (a, b) = (i % 3, (i / 3) % 3);
+                let x = (i % 5) as f64 - 2.0;
+                let names = ["H", "C", "O"];
+                let y = (radius[a] + radius[b]) * x;
+                format!("{x},{},{},{y}\n", names[a], names[b])
+            })
+            .collect();
+        let options = CsvOptions {
+            outputs: vec!["y".to_string()],
+            ..CsvOptions::default()
+        };
+        let table = read_csv(format!("x,type1,type2,y\n{rows}").as_bytes(), &options).unwrap();
+        // One embedding of one column cannot fit the data, so only the
+        // shared table of both columns gives an exact result in one step.
+        let (member, results) = run(StrategyKind::Dependence, &table, "y = 3 * x", &[], 0..4);
+        assert!(member.loss().total() > 1e-2);
+        assert!(best_loss(&results) < 1e-9, "{results:?}");
+    }
+
+    #[test]
     fn dependence_scales_a_subexpression_by_a_category() {
         let scales = [1.0, -2.0, 3.0];
         let table = table_of_vectors(|a, b, kind| scales[kind] * (a[0] * b[0] + a[1]));
