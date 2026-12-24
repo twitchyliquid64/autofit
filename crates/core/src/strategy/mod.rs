@@ -1074,6 +1074,21 @@ mod tests {
     }
 
     #[test]
+    fn dependence_scales_a_subexpression_by_a_category() {
+        let scales = [1.0, -2.0, 3.0];
+        let table = table_of_vectors(|a, b, kind| scales[kind] * (a[0] * b[0] + a[1]));
+        let (member, results) = run(
+            StrategyKind::Dependence,
+            &table,
+            "y = ax * bx + ay",
+            &[],
+            0..4,
+        );
+        assert!(member.loss().total() > 1e-2);
+        assert!(best_loss(&results) < 1e-9, "{results:?}");
+    }
+
+    #[test]
     fn dependence_changes_a_trunk_expression() {
         let table = table_of(|x, z| (x + z + 5.0).powi(2));
         assert_improves_trunk(
