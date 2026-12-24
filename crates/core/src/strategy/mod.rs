@@ -14,6 +14,7 @@ mod regression;
 mod reshape;
 mod reuse;
 mod scan;
+mod shapes;
 mod similar;
 mod site;
 mod snap;
@@ -63,6 +64,9 @@ pub enum StrategyKind {
     /// Replace an expression with two short polynomials that a limit or a
     /// condition joins, or add such an expression to it.
     Pieces,
+    /// Fit each shape of `Ratio` and `Pieces` to the values that a part of
+    /// an output must have, and replace the part with the best result.
+    Shapes,
     /// Replace a nonlinear operation with a linear function of its operand
     /// that has almost the same values.
     Linearize,
@@ -94,7 +98,7 @@ pub enum StrategyKind {
 
 impl StrategyKind {
     /// Every kind, in a fixed order.
-    pub const ALL: [StrategyKind; 20] = [
+    pub const ALL: [StrategyKind; 21] = [
         Self::Fit,
         Self::Thresholds,
         Self::Prune,
@@ -104,6 +108,7 @@ impl StrategyKind {
         Self::Dependence,
         Self::Ratio,
         Self::Pieces,
+        Self::Shapes,
         Self::Linearize,
         Self::Step,
         Self::Snap,
@@ -129,6 +134,7 @@ impl StrategyKind {
             Self::Dependence => "dependence",
             Self::Ratio => "ratio",
             Self::Pieces => "pieces",
+            Self::Shapes => "shapes",
             Self::Linearize => "linearize",
             Self::Step => "step",
             Self::Snap => "snap",
@@ -159,6 +165,9 @@ impl StrategyKind {
             | Self::Snap
             | Self::Crossover => 1.0,
             Self::Linearize | Self::Step => 0.3,
+            // One use fits many expressions, so it costs more than one use
+            // of the other strategies.
+            Self::Shapes => 0.3,
             Self::Reuse => 0.5,
             // With a larger weight, approximations with two pieces can fill
             // the population.
@@ -460,10 +469,10 @@ impl Offspring {
 }
 
 /// Returns the new candidates of the strategy for the member, or none if
-/// the strategy does not apply to the member. `Mutation` and `Crossover`
-/// change a random output. `Hoist`, `Share`, `Reuse`, `Inline`,
-/// `TrunkNew` and `TrunkMutation` change the trunk. Each other strategy changes a random
-/// output or trunk expression.
+/// the strategy does not apply to the member. `Shapes`, `Mutation` and
+/// `Crossover` change a random output. `Hoist`, `Share`, `Reuse`, `Inline`,
+/// `TrunkNew` and `TrunkMutation` change the trunk. Each other strategy
+/// changes a random output or trunk expression.
 pub(crate) fn propose(
     kind: StrategyKind,
     member: &Scored,
@@ -484,6 +493,7 @@ pub(crate) fn propose(
         StrategyKind::Dependence => dependence::propose(candidate, site(rng), ctx, rng),
         StrategyKind::Ratio => ratio::propose(member, site(rng), ctx, rng),
         StrategyKind::Pieces => pieces::propose(member, site(rng), ctx, rng),
+        StrategyKind::Shapes => shapes::propose(candidate, output(rng), ctx, rng),
         StrategyKind::Linearize => reshape::linearize(candidate, site(rng), ctx, rng),
         StrategyKind::Step => reshape::step(candidate, site(rng), ctx, rng),
         StrategyKind::Snap => snap::propose(candidate, site(rng), ctx),
@@ -889,6 +899,32 @@ mod tests {
     #[test]
     fn pieces_finds_a_condition_with_two_polynomials() {
         assert_pieces_finds(|x, z| if x < 0.41 { x * z } else { 2.0 * z - 1.0 });
+    }
+
+    #[test]
+    fn shapes_finds_a_part_below_a_quotient() {
+        let rows = (0..100).map(|i| {
+            let a = f64::from(i * 37 % 100) / 50.0 + 0.3;
+            let b = f64::from(i) / 50.0 + 0.3;
+            vec![a, b, a / (1.0 + (a * b).sqrt())]
+        });
+        let table = table("a,b,y", rows);
+        let (member, results) = run(StrategyKind::Shapes, &table, "y = a / (b + 1)", &[], 0..60);
+        assert!(member.loss().total() > 1e-3);
+        assert!(best_loss(&results) < 1e-9, "{}", best_loss(&results));
+    }
+
+    #[test]
+    fn shapes_finds_a_part_of_a_limit() {
+        let rows = (0..100).map(|i| {
+            let x = f64::from(i * 37 % 100) / 25.0 - 1.97;
+            let z = f64::from(i) / 25.0 - 1.93;
+            vec![x, z, (x * z - 0.5).max(0.0) * x + z]
+        });
+        let table = table("x,z,y", rows);
+        let start = "y = x * z + z";
+        let (_, results) = run(StrategyKind::Shapes, &table, start, &[], 0..60);
+        assert!(best_loss(&results) < 1e-9, "{}", best_loss(&results));
     }
 
     #[test]

@@ -340,6 +340,7 @@ probability in proportion to the gain, and return one candidate for each.
 | `Ratio` | One of four forms, at random. (1) `p / (1 + q)` or its square root replaces the expression. With `z` as the target or its square, `z = p - z * q` is linear in the constants of the sums `p` and `q`. (2) Such a ratio is added to the expression or replaces one term of it, from a fit to the residuals. (3) `l + root(r, 2)`: a regression of `y^2` on terms `t` and `y * t` finds `l`, then a fit of `(y - l)^2` finds `r`. (4) Partial fractions: a regression on 1, `x` and `1 / (x + m)` for a list of values of `m`. A greedy selection picks 2 to 4 terms for each regression. |
 | `Pieces` | Fits `q + max(d, 0)`, `q + min(d, 0)` or `q + {d if v < a; otherwise 0}`, where `q` and `d` are short polynomials of at most 3 columns. For a limit, it fits one polynomial to each of two sets of rows and moves the rows between the sets until no row moves. For a condition, it tries 15 positions on each column and on the sum, the difference and the product of each pair of columns. One regression then gives `q` and `d`, and the strategy removes the terms that explain little. |
 | `Reuse` | Only for tables with several outputs. Makes one output a trunk expression, or takes one that the trunk has. Replaces each other output with a sum of 2 to 4 terms of its values and the input columns, if the sum has a better score. |
+| `Shapes` | Replaces a random subexpression of an output with an unknown part, or adds an unknown term. Finds the value that the part must have in each row with Newton's method. Fits each shape of `Ratio` and `Pieces` to these values, and keeps the results with a better score than the output on 25% of the rows, which the fits do not use. |
 | `Linearize` | For a nonlinear operation whose values have a squared correlation of at least 0.9 with the values of an operand `e`: replace the operation with `scale * e + offset` from the least squares fit. |
 | `Step` | For nested `min` and `max` with an operand `e`: replace them with `{low if e < a; otherwise high}` if that explains at least 90% of the variance of their values. |
 | `Snap` | `snap_constants` with the defaults and `max_increase = 1e-9`. |
@@ -502,6 +503,22 @@ probability in proportion to the gain, and return one candidate for each.
   The change on the new problems is mostly from `pow(max(x, z), 2) - 3x`.
   Two of them have 0 of 12 in each version: `a / (1 + root(b * c, 2))`, and
   two outputs that use `a / (b + c)`.
+- *(Shapes, added later.)* The scan of the shapes sees only the targets.
+  `Shapes` fits the same shapes to a missing part of a member. Results with
+  40 rounds and 8 seeds, for 9 problems with a low recovery and for 3
+  problems with 5 columns that no version recovers:
+
+  | Weight | Recovered, 9 problems | Median loss, 3 problems | Cycles |
+  |---|---|---|---|
+  | 0 | 37 of 72 | 0.024, 0.032, 0.041 | 1858 G |
+  | 0.3 (selected) | 50 of 72 | 0.023, 0.024, 0.050 | 1981 G |
+
+  With a weight of 1, the search recovered 82 of 108 runs of the 9 problems,
+  and 65 with a weight of 0 and 64 rounds, which has a similar cost. But the
+  losses of the 3 problems were then 0.031, 0.043 and 0.041, and 0.009, 0.017
+  and 0.035 without the strategy. A limit that accepts only a large decrease
+  of the loss did not help. `make_subject` of minicas 0.6.1 gives incorrect
+  results for `y = a - x` and `y = a / x`, so the strategy does not use it.
 
 ### Common post-processing
 

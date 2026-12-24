@@ -47,17 +47,17 @@ const MAX_LOSS: f64 = 1e-6;
 const SHARED_DRAWS: usize = 30;
 
 /// The part of the variance of the targets that one node is worth.
-const NODE_COST: f64 = 1e-3;
+pub(super) const NODE_COST: f64 = 1e-3;
 
 /// A kind of expression that a strategy can fit directly to the targets.
 #[derive(Debug, Clone, Copy)]
-enum Shape {
+pub(super) enum Shape {
     Ratio(ratio::Part),
     Pieces(pieces::Form),
 }
 
 /// The shapes of the scan.
-const SHAPES: [Shape; 6] = [
+pub(super) const SHAPES: [Shape; 6] = [
     Shape::Ratio(ratio::Part::Whole),
     Shape::Ratio(ratio::Part::SumAndRoot),
     Shape::Ratio(ratio::Part::Fractions),
@@ -68,7 +68,7 @@ const SHAPES: [Shape; 6] = [
 
 impl Shape {
     /// Returns expressions of the shape that approximate the targets.
-    fn expressions(self, batch: &Batch, rng: &mut SearchRng) -> Vec<Node> {
+    pub(super) fn expressions(self, batch: &Batch, rng: &mut SearchRng) -> Vec<Node> {
         match self {
             Self::Ratio(part) => ratio::whole(part, batch, rng),
             Self::Pieces(form) => pieces::expressions(form, None, batch, rng),
