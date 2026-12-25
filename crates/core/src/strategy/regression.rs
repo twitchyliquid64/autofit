@@ -18,7 +18,7 @@ const MAX_TERMS: usize = 4;
 /// A small term on the diagonal of the normal equations. The columns have
 /// the norm 1. It keeps the matrix positive definite if two terms are
 /// almost equal.
-const RIDGE: f64 = 1e-13;
+pub(super) const RIDGE: f64 = 1e-13;
 
 /// A term of a sum, without its constant.
 #[derive(Clone)]
@@ -151,13 +151,6 @@ impl Feature {
     }
 }
 
-impl Feature {
-    /// Returns the norm of the column before the division by the norm.
-    pub(super) fn norm(&self) -> f64 {
-        self.norm
-    }
-}
-
 fn dot(a: &[f64], b: &[f64]) -> f64 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
@@ -188,17 +181,8 @@ impl Regression {
     /// Returns the constants of the selected features and the part of the
     /// sum of squares of `z` that they explain.
     pub(super) fn solve(&self, selected: &[usize]) -> Option<(Vec<f64>, f64)> {
-        let matrix: Vec<Vec<f64>> = selected
-            .iter()
-            .map(|&i| {
-                selected
-                    .iter()
-                    .map(|&j| self.gram[i][j] + if i == j { RIDGE } else { 0.0 })
-                    .collect()
-            })
-            .collect();
         let right: Vec<f64> = selected.iter().map(|&i| self.moments[i]).collect();
-        let solution = solve_cholesky(&matrix, &right)?;
+        let solution = solve_cholesky(&self.matrix(selected), &right)?;
         let explained = dot(&solution, &right);
         explained.is_finite().then_some((solution, explained))
     }
@@ -240,20 +224,56 @@ impl Regression {
     /// Returns all features, without those that explain little. The
     /// function removes the feature that explains the least, until each
     /// removal decreases the explained sum of squares by more than `limit`.
+    ///
+    /// The removal of feature `j` decreases the explained sum of squares by
+    /// `c[j]^2 / inverse[j][j]`, where `c` is the solution and `inverse` is
+    /// the inverse of the matrix of the selected features. One inverse
+    /// gives the decrease for each feature, so the function does not solve
+    /// the regression without each feature.
     pub(super) fn reduced(&self, limit: f64) -> Option<Vec<usize>> {
         let all: Vec<usize> = (0..self.features.len()).collect();
-        let (_, explained) = self.solve(&all)?;
-        std::iter::successors(Some((all, explained)), |(selected, explained)| {
-            let next = self.best(
+        // Returns the decrease for the feature that explains the least, and
+        // its position in `selected`.
+        let least = |selected: &[usize]| -> Option<(usize, f64)> {
+            let inverse = inverse_cholesky(&self.matrix(selected))?;
+            let right: Vec<f64> = selected.iter().map(|&i| self.moments[i]).collect();
+            inverse
+                .iter()
+                .enumerate()
+                .map(|(j, row)| (j, dot(row, &right).powi(2) / row[j]))
+                .reduce(|least, d| if d.1 < least.1 { d } else { least })
+        };
+        // The matrix of all features must be positive definite.
+        inverse_cholesky(&self.matrix(&all))?;
+        Some(
+            std::iter::successors(Some(all), |selected| {
+                let (position, decrease) = least(selected)?;
+                (decrease <= limit).then(|| {
+                    selected
+                        .iter()
+                        .enumerate()
+                        .filter(|(j, _)| *j != position)
+                        .map(|(_, i)| *i)
+                        .collect()
+                })
+            })
+            .last()
+            .expect("the first selection is all features"),
+        )
+    }
+
+    /// Returns the matrix of the regression with the selected features, with
+    /// the ridge on the diagonal.
+    fn matrix(&self, selected: &[usize]) -> Vec<Vec<f64>> {
+        selected
+            .iter()
+            .map(|&i| {
                 selected
                     .iter()
-                    .map(|out| selected.iter().copied().filter(|i| i != out).collect()),
-            )?;
-            let (_, left) = self.solve(&next)?;
-            (explained - left <= limit).then_some((next, left))
-        })
-        .last()
-        .map(|(selected, ..)| selected)
+                    .map(|&j| self.gram[i][j] + if i == j { RIDGE } else { 0.0 })
+                    .collect()
+            })
+            .collect()
     }
 
     /// Returns the sum of the terms with their constants, for the terms with
@@ -279,8 +299,116 @@ impl Regression {
     }
 }
 
+/// Returns the inverse of a symmetric positive definite matrix by the
+/// Cholesky decomposition, or `None` if the matrix is not positive
+/// definite.
+fn inverse_cholesky(a: &[Vec<f64>]) -> Option<Vec<Vec<f64>>> {
+    let n = a.len();
+    // The lower triangular factor `l` with `a = l l^T`.
+    let mut l = vec![vec![0.0; n]; n];
+    for i in 0..n {
+        for j in 0..=i {
+            let sum: f64 = l[i][..j].iter().zip(&l[j][..j]).map(|(x, y)| x * y).sum();
+            if i == j {
+                let d = a[i][i] - sum;
+                if !(d > 0.0 && d.is_finite()) {
+                    return None;
+                }
+                l[i][i] = d.sqrt();
+            } else {
+                l[i][j] = (a[i][j] - sum) / l[j][j];
+            }
+        }
+    }
+    // The inverse of `l`, which is also lower triangular.
+    let mut m = vec![vec![0.0; n]; n];
+    for i in 0..n {
+        m[i][i] = 1.0 / l[i][i];
+        for j in 0..i {
+            let sum: f64 = (j..i).map(|k| l[i][k] * m[k][j]).sum();
+            m[i][j] = -sum / l[i][i];
+        }
+    }
+    // The inverse of `a` is `m^T m`.
+    Some(
+        (0..n)
+            .map(|i| {
+                (0..n)
+                    .map(|j| (i.max(j)..n).map(|k| m[k][i] * m[k][j]).sum())
+                    .collect()
+            })
+            .collect(),
+    )
+}
+
 /// Returns the value of the expression for each row, or `None` if a row has
 /// no real value.
 pub(super) fn all_values(node: &Node, batch: &Batch) -> Option<Vec<f64>> {
     values(node, batch).into_iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Returns the term with the name and the values.
+    fn term(name: &str, values: Vec<f64>) -> Term {
+        Term {
+            node: Node::var(name),
+            values,
+        }
+    }
+
+    /// Returns a regression of `2 a - 3 b + c / 1000` on `a`, `b`, `c` and
+    /// `d`, where `d` has no part in the targets.
+    fn regression() -> Regression {
+        let rows: Vec<f64> = (0..40).map(f64::from).collect();
+        let a: Vec<f64> = rows.iter().map(|r| (r * 0.7).sin()).collect();
+        let b: Vec<f64> = rows.iter().map(|r| (r * 1.3).cos()).collect();
+        let c: Vec<f64> = rows.iter().map(|r| (r * 0.4).sin() * 2.0).collect();
+        let d: Vec<f64> = rows.iter().map(|r| (r * 2.1).cos() + 0.5).collect();
+        let targets: Vec<f64> = (0..rows.len())
+            .map(|i| 2.0 * a[i] - 3.0 * b[i] + c[i] / 1000.0)
+            .collect();
+        let features = [("a", a), ("b", b), ("c", c), ("d", d)]
+            .into_iter()
+            .filter_map(|(name, values)| Feature::new(&term(name, values), Use::Alone, &[]))
+            .collect();
+        Regression::new(features, &targets)
+    }
+
+    #[test]
+    fn reduced_removes_the_features_that_explain_less_than_the_limit() {
+        assert_eq!(regression().reduced(1e-3), Some(vec![0, 1]));
+    }
+
+    #[test]
+    fn reduced_keeps_a_small_feature_above_the_limit() {
+        assert_eq!(regression().reduced(1e-12), Some(vec![0, 1, 2]));
+    }
+
+    #[test]
+    fn reduced_gives_the_selection_of_the_removal_by_solves() {
+        let regression = regression();
+        // The removal by solves: remove the feature whose removal leaves
+        // the largest explained sum of squares.
+        let by_solves = |limit: f64| {
+            let all: Vec<usize> = (0..4).collect();
+            let (_, explained) = regression.solve(&all).unwrap();
+            std::iter::successors(Some((all, explained)), |(selected, explained)| {
+                let next = regression.best(
+                    selected
+                        .iter()
+                        .map(|out| selected.iter().copied().filter(|i| i != out).collect()),
+                )?;
+                let (_, left) = regression.solve(&next)?;
+                (explained - left <= limit).then_some((next, left))
+            })
+            .last()
+            .map(|(selected, _)| selected)
+        };
+        [1e-12, 1e-3, 10.0, 1e6]
+            .into_iter()
+            .for_each(|limit| assert_eq!(regression.reduced(limit), by_solves(limit), "{limit}"));
+    }
 }

@@ -258,6 +258,19 @@ new result here, with the problems, the seeds, the rounds and the numbers.
 
 ### Speed
 
+- **Faster fits of `Pieces`.** A profile with one thread had `Shapes` at
+  17% to 37% of the CPU time with 2% of the jobs, and 85% of that in the
+  shapes of `Pieces`. `Regression::reduced` solved the regression without
+  each feature at each step. It now takes the decrease of each removal
+  from one inverse, `c[j]^2 / inverse[j][j]`, and gives the same
+  selections. The scan of the conditions gets the sums for all 15
+  positions from one pass over the rows in the order of the value, and the
+  fits of a limit use the same sums. Per run of 40 rounds,
+  `limit_of_a_root` went from 2305 ms to 1669 ms, `root_plus_ratio` from
+  1947 ms to 1624 ms. 25 hard problems, 16 seeds (seeds 1 and 101): 219
+  and 227 of 400 in 1507 s and 1647 s before, 221 and 221 in 1278 s and
+  1377 s after. All problems with 8 seeds: 868 of 992 in 1495 s before,
+  872 in 1245 s after.
 - **Node statistics on a sample.** A profile (1000 rows, one thread) had
   30% of the time in `ExprStats::collect`, which only selects the
   log-scale constants. On a sample of 128 rows, 10 rounds went from 12.1 s

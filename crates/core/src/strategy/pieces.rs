@@ -20,10 +20,11 @@ use rand::RngExt;
 use rand::seq::SliceRandom;
 
 use super::ratio::without_a_term;
-use super::regression::{Feature, Regression, Term, Use, all_values};
+use super::regression::{Feature, RIDGE, Regression, Term, Use, all_values};
 use super::similar::sampled_rows;
 use super::{Context, Offspring, Site};
 use crate::candidate::Scored;
+use crate::joint_fit::solve_cholesky;
 use crate::mutate::constant;
 use crate::rng::SearchRng;
 
@@ -69,6 +70,11 @@ struct Data {
     /// The name and the values of the column that is a factor of the
     /// limit, if the limit has one.
     factor: Option<(String, Vec<f64>)>,
+    /// The design of the terms.
+    plain: Design,
+    /// The design of the terms and of each term times the factor, if the
+    /// limit has a factor.
+    factored: Option<Design>,
 }
 
 /// Returns the terms 1, each `x`, `x^2` and `x^3`, and each `x * z`.
@@ -95,7 +101,192 @@ fn polynomial_terms(columns: &[(String, Vec<f64>)], rows: usize) -> Vec<Term> {
         .collect()
 }
 
+/// The values of the terms of a polynomial for each row, in the order of
+/// the rows. A least-squares fit to a set of rows needs only the sums of
+/// [`Sums`], so the fits to many sets share one pass over the rows.
+struct Design {
+    /// The number of terms.
+    width: usize,
+    /// The value of each term for each row: row `r` is
+    /// `values[r * width..(r + 1) * width]`.
+    values: Vec<f64>,
+}
+
+/// The sums over a set of rows that a least-squares fit needs.
+#[derive(Clone)]
+struct Sums {
+    /// The sum of the product of each pair of terms, `width * width` values.
+    gram: Vec<f64>,
+    /// The sum of the product of each term with the target.
+    moments: Vec<f64>,
+    /// The sum of the squares of the targets.
+    squares: f64,
+    /// The number of rows.
+    rows: usize,
+}
+
+impl Sums {
+    /// Returns the sums over no rows.
+    fn zero(width: usize) -> Self {
+        Self {
+            gram: vec![0.0; width * width],
+            moments: vec![0.0; width],
+            squares: 0.0,
+            rows: 0,
+        }
+    }
+
+    /// Adds a row with the values `phi` of the terms and the target `y`.
+    fn add(&mut self, phi: &[f64], y: f64) {
+        let width = phi.len();
+        self.gram
+            .chunks_mut(width)
+            .zip(phi)
+            .for_each(|(row, a)| row.iter_mut().zip(phi).for_each(|(g, b)| *g += a * b));
+        self.moments
+            .iter_mut()
+            .zip(phi)
+            .for_each(|(m, a)| *m += a * y);
+        self.squares += y * y;
+        self.rows += 1;
+    }
+}
+
+impl Design {
+    /// Returns the design of the terms.
+    fn new<'a>(terms: impl IntoIterator<Item = &'a [f64]>, rows: usize) -> Self {
+        let columns: Vec<&[f64]> = terms.into_iter().collect();
+        let values = (0..rows)
+            .flat_map(|row| columns.iter().map(move |column| column[row]))
+            .collect();
+        Self {
+            width: columns.len(),
+            values,
+        }
+    }
+
+    /// Returns the values of the terms for the row.
+    fn row(&self, row: usize) -> &[f64] {
+        &self.values[row * self.width..(row + 1) * self.width]
+    }
+
+    /// Returns the sums over the rows in the order of `rows`, after each
+    /// count of rows in `counts`. `counts` is in increasing order.
+    fn prefix_sums(
+        &self,
+        targets: &[f64],
+        rows: impl Iterator<Item = usize>,
+        counts: &[usize],
+    ) -> Vec<Sums> {
+        let mut sums = Sums::zero(self.width);
+        let mut wanted = counts.iter().peekable();
+        let mut found = Vec::with_capacity(counts.len());
+        // A count of 0 needs no row.
+        while wanted.next_if(|count| **count == 0).is_some() {
+            found.push(sums.clone());
+        }
+        for row in rows {
+            sums.add(self.row(row), targets[row]);
+            while wanted.next_if(|count| **count == sums.rows).is_some() {
+                found.push(sums.clone());
+            }
+        }
+        found
+    }
+
+    /// Returns the sums over the rows of one set.
+    fn sums(&self, targets: &[f64], sides: &[bool], side: bool) -> Sums {
+        sides.iter().enumerate().filter(|(_, s)| **s == side).fold(
+            Sums::zero(self.width),
+            |mut sums, (row, _)| {
+                sums.add(self.row(row), targets[row]);
+                sums
+            },
+        )
+    }
+
+    /// Returns the constants of the least-squares fit, one for each term,
+    /// and the sum of the squared errors. A term that is zero on all rows
+    /// of the sums has the constant 0. Each term is scaled to the norm 1
+    /// before the fit, as in [`Regression`].
+    fn solve(&self, sums: &Sums) -> Option<(Vec<f64>, f64)> {
+        let width = self.width;
+        let norms: Vec<f64> = (0..width)
+            .map(|i| sums.gram[i * width + i].sqrt())
+            .collect();
+        let active: Vec<usize> = (0..width)
+            .filter(|&i| norms[i] > 0.0 && norms[i].is_finite())
+            .collect();
+        let matrix: Vec<Vec<f64>> = active
+            .iter()
+            .map(|&i| {
+                active
+                    .iter()
+                    .map(|&j| {
+                        sums.gram[i * width + j] / (norms[i] * norms[j])
+                            + if i == j { RIDGE } else { 0.0 }
+                    })
+                    .collect()
+            })
+            .collect();
+        let right: Vec<f64> = active.iter().map(|&i| sums.moments[i] / norms[i]).collect();
+        let solution = solve_cholesky(&matrix, &right)?;
+        let explained: f64 = solution.iter().zip(&right).map(|(c, m)| c * m).sum();
+        let constants =
+            active
+                .iter()
+                .zip(&solution)
+                .fold(vec![0.0; width], |mut constants, (&i, c)| {
+                    constants[i] = c / norms[i];
+                    constants
+                });
+        let error = sums.squares - explained;
+        error.is_finite().then_some((constants, error.max(0.0)))
+    }
+
+    /// Returns the value of the polynomial with the constants for each row.
+    fn predict(&self, constants: &[f64]) -> Vec<f64> {
+        self.values
+            .chunks(self.width)
+            .map(|phi| phi.iter().zip(constants).map(|(v, c)| v * c).sum())
+            .collect()
+    }
+}
+
 impl Data {
+    /// Returns the data of a proposal. The terms are the polynomial terms
+    /// of the columns.
+    fn new(
+        columns: Vec<(String, Vec<f64>)>,
+        targets: Vec<f64>,
+        factor: Option<(String, Vec<f64>)>,
+    ) -> Self {
+        let rows = targets.len();
+        let terms = polynomial_terms(&columns, rows);
+        let plain = Design::new(terms.iter().map(|t| t.values.as_slice()), rows);
+        let factored = factor.as_ref().map(|(_, w)| {
+            let times: Vec<Vec<f64>> = terms
+                .iter()
+                .map(|t| t.values.iter().zip(w).map(|(v, w)| v * w).collect())
+                .collect();
+            Design::new(
+                terms
+                    .iter()
+                    .map(|t| t.values.as_slice())
+                    .chain(times.iter().map(Vec::as_slice)),
+                rows,
+            )
+        });
+        Self {
+            columns,
+            terms,
+            targets,
+            factor,
+            plain,
+            factored,
+        }
+    }
+
     /// Returns the values of the factor of the limit times `select`, or
     /// `select` if the limit has no factor.
     fn with_factor(&self, select: &[f64]) -> Vec<f64> {
@@ -110,46 +301,16 @@ impl Data {
     /// rows. If the limit has a factor, the polynomial of the first set
     /// also has each term times the factor.
     fn fit_side(&self, sides: &[bool], side: bool) -> Option<Vec<f64>> {
-        let rows = || sides.iter().map(|s| *s == side);
-        let select: Vec<f64> = rows().map(|used| if used { 1.0 } else { 0.0 }).collect();
-        let factor = self.factor.as_ref().filter(|_| side);
-        let count = self.terms.len() * if factor.is_some() { 2 } else { 1 };
-        if rows().filter(|used| *used).count() < count + 2 {
+        let design = match &self.factored {
+            Some(factored) if side => factored,
+            _ => &self.plain,
+        };
+        let sums = design.sums(&self.targets, sides, side);
+        if sums.rows < design.width + 2 {
             return None;
         }
-        // Each term times the factor, for each row. The values outside the
-        // set give the value of the polynomial there.
-        let factored: Vec<Term> = factor
-            .iter()
-            .flat_map(|(_, w)| {
-                self.terms.iter().map(move |term| Term {
-                    node: term.node.clone(),
-                    values: term.values.iter().zip(w).map(|(v, w)| v * w).collect(),
-                })
-            })
-            .collect();
-        // The regression has only the terms that are not zero in the set.
-        let (terms, features): (Vec<&Term>, Vec<Feature>) = self
-            .terms
-            .iter()
-            .chain(&factored)
-            .filter_map(|term| Some((term, Feature::new(term, Use::Multiplied, &select)?)))
-            .unzip();
-        let norms: Vec<f64> = features.iter().map(Feature::norm).collect();
-        let all: Vec<usize> = (0..features.len()).collect();
-        let (solution, _) = Regression::new(features, &self.targets).solve(&all)?;
-        Some(
-            (0..sides.len())
-                .map(|row| {
-                    terms
-                        .iter()
-                        .zip(&solution)
-                        .zip(&norms)
-                        .map(|((t, c), n)| c / n * t.values[row])
-                        .sum()
-                })
-                .collect(),
-        )
+        let (constants, _) = design.solve(&sums)?;
+        Some(design.predict(&constants))
     }
 
     /// Returns the values of the two polynomials for each row, and the sum
@@ -247,7 +408,12 @@ impl Data {
     }
 
     /// Returns the condition with the smallest error, and its sets of rows.
+    ///
+    /// For each value, the rows in the order of the value give the sums of
+    /// the rows below each position and above it in one pass each.
     fn condition_sides(&self) -> Option<(Join, Sides)> {
+        let design = &self.plain;
+        let min_rows = design.width + 2;
         self.condition_values()
             .into_iter()
             .filter_map(|(variable, x)| {
@@ -255,17 +421,38 @@ impl Data {
                 sorted.sort_by(f64::total_cmp);
                 sorted.dedup();
                 let count = sorted.len();
-                (1..=POSITIONS)
+                let positions: Vec<f64> = (1..=POSITIONS)
                     .filter_map(|i| {
                         let position = i * count / (POSITIONS + 1);
                         let below = sorted.get(position.checked_sub(1)?)?;
-                        let at = f64::midpoint(*below, *sorted.get(position)?);
-                        let sides: Sides = x.iter().map(|v| *v < at).collect();
-                        let (_, _, error) = self.fit_sides(&sides)?;
-                        Some((at, sides, error))
+                        Some(f64::midpoint(*below, *sorted.get(position)?))
                     })
-                    .min_by(|a, b| a.2.total_cmp(&b.2))
-                    .map(|(at, sides, error)| (Join::Condition { variable, at }, sides, error))
+                    .collect();
+                let mut order: Vec<usize> = (0..x.len()).collect();
+                order.sort_by(|a, b| x[*a].total_cmp(&x[*b]));
+                // The number of rows below each position.
+                let below: Vec<usize> = positions
+                    .iter()
+                    .map(|at| order.partition_point(|row| x[*row] < *at))
+                    .collect();
+                let above: Vec<usize> = below.iter().rev().map(|k| x.len() - k).collect();
+                let lower = design.prefix_sums(&self.targets, order.iter().copied(), &below);
+                let upper = design.prefix_sums(&self.targets, order.iter().rev().copied(), &above);
+                positions
+                    .iter()
+                    .zip(&lower)
+                    .zip(upper.iter().rev())
+                    .filter(|((_, lower), upper)| lower.rows >= min_rows && upper.rows >= min_rows)
+                    .filter_map(|((at, lower), upper)| {
+                        let (_, first) = design.solve(lower)?;
+                        let (_, second) = design.solve(upper)?;
+                        Some((*at, first + second))
+                    })
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+                    .map(|(at, error)| {
+                        let sides: Sides = x.iter().map(|v| *v < at).collect();
+                        (Join::Condition { variable, at }, sides, error)
+                    })
             })
             .min_by(|a, b| a.2.total_cmp(&b.2))
             .map(|(join, sides, _)| (join, sides))
@@ -392,12 +579,7 @@ pub(super) fn expressions(
     // A condition has no factor.
     let factor = (form != Form::Condition && rng.random_bool(FACTOR_PROBABILITY))
         .then(|| columns[rng.random_range(0..columns.len())].clone());
-    let data = Data {
-        terms: polynomial_terms(&columns, rows.len()),
-        columns,
-        targets,
-        factor,
-    };
+    let data = Data::new(columns, targets, factor);
     let limit = |join: Join, rng: &mut SearchRng| {
         let sides = data.limit_sides(&join, rng)?;
         Some((join, sides))
