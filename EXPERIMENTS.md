@@ -431,6 +431,17 @@ new result here, with the problems, the seeds, the rounds and the numbers.
 - **Breakpoints of `Pieces` from the residuals** were not tried: a
   condition already tries 15 positions on each column and on the sums,
   differences and products of two columns.
+- **`Reuse` from a subexpression.** With the probability 0.5, a random
+  subexpression of the source output (at least 3 nodes), and not the whole
+  output, became the trunk expression, and the source output used the
+  trunk in its place. A unit test with `u = a / (b + c) * c + a` and
+  `v = pow(a / (b + c), 2) - b` passed only with this change. 25 hard
+  problems, 16 seeds (seeds 1 and 101): 219 and 227 of 400 before, 222 and
+  225 after; all problems with 8 seeds, 868 and 867 of 992. The 4 problems
+  with a shared subexpression, 24 seeds (seeds 201 and 301): 59 and 50 of
+  96 before, 52 and 50 after. In the runs that fail on
+  `two_outputs_with_a_shared_ratio`, the search does not find `y2 = a + c *
+  a / (b + c)` alone, so no output has the shared subexpression.
 - **No comparison before the fit in `Reuse`.** `Reuse` keeps the new
   expression of an output only if its score is better than the score of
   the present expression, before the fit of the constants. Without this
