@@ -19,11 +19,8 @@ pub(super) fn propose(
 ) -> Vec<Offspring> {
     let candidate = member.candidate();
     let node = &candidate.outputs()[output];
-    let focus = ctx
-        .evaluation
-        .batches(candidate)
-        .ok()
-        .and_then(|batches| Focus::of(node, &batches[output], ctx.options.focus));
+    let stats = member.analysis.stats(output, candidate, ctx.evaluation);
+    let focus = Focus::of(stats, ctx.options.focus);
     // An output can use the trunk expressions of the candidate.
     let variables = ctx.variables.with_trunk(candidate.trunk().len());
     (0..ATTEMPTS)

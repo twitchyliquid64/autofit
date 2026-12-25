@@ -510,7 +510,7 @@ pub(crate) fn propose(
         StrategyKind::Dependence => dependence::propose(candidate, site(rng), ctx, rng),
         StrategyKind::Ratio => ratio::propose(member, site(rng), ctx, rng),
         StrategyKind::Pieces => pieces::propose(member, site(rng), ctx, rng),
-        StrategyKind::Shapes => shapes::propose(candidate, output(rng), ctx, rng),
+        StrategyKind::Shapes => shapes::propose(member, output(rng), ctx, rng),
         StrategyKind::Linearize => reshape::linearize(candidate, site(rng), ctx, rng),
         StrategyKind::Step => reshape::step(candidate, site(rng), ctx, rng),
         StrategyKind::Snap => snap::propose(candidate, site(rng), ctx),

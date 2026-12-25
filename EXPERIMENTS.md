@@ -160,12 +160,11 @@ new result here, with the problems, the seeds, the rounds and the numbers.
   uniform sites, 796 with the curvature gain, and the same CPU time. No
   problem lost more than one seed.
 
-  The prototype calculates the gain with a second backward pass over 128
-  rows. A request to minicas: add the sums `Σ s^2 v^3`, `Σ s^2 v^4` and
-  `Σ s r v^2` to `NodeStats`, and a function next to `rank_blame` that
-  gives the curvature gain of each node from them (`curvature_blame`).
-  autofit then uses the statistics of `Analysis::stats` and needs no
-  second pass.
+  The prototype calculated the gain with a second backward pass over 128
+  rows. minicas 0.8.4 has `curvature_blame`, from the pass of
+  `ExprStats::collect`, and autofit now uses the statistics of
+  `Analysis::stats`. Same problems and seeds: 185 and 187 of 256 with
+  minicas, 182 and 187 with the prototype, and the same CPU time.
 
 - **Select again if a strategy does not apply.** The first version used
   `Mutation`, which was about 29% of the jobs. Over 13 difficult problems

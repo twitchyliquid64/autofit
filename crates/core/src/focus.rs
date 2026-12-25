@@ -1,34 +1,21 @@
 //! The choice of the subexpression that an edit changes.
 //!
 //! The weight of a subexpression `v` is the predicted decrease of the
-//! squared error from a change of `v`. A change `d` of `v` in a row changes
-//! the output by `s * d`, where `s` is the sensitivity of the output to
-//! `v`. A linear regression of the residuals on `s * f(v)` predicts the
-//! decrease for a change `d = f(v)`:
+//! squared error from a change of `v`, from the node statistics of minicas:
 //!
-//! - [`SiteFocus::Affine`]: `f(v) = a + b * v`. This is the gain of
-//!   `rank_blame` of minicas.
-//! - [`SiteFocus::Curvature`]: the extra decrease from `c * v^2` after
-//!   `a + b * v`. The fit of the constants often makes the affine gain zero
-//!   at the subexpression that has the wrong shape. The curvature gain is
-//!   not zero there.
-//!
-//! The calculation needs a second backward pass over a sample of the rows.
-//! minicas can give the same sums from the pass of `ExprStats::collect`
-//! (see `EXPERIMENTS.md`).
+//! - [`SiteFocus::Affine`]: the gain of an offset and a scale
+//!   (`rank_blame`).
+//! - [`SiteFocus::Curvature`]: the extra gain of a square of the value
+//!   after an offset and a scale (`curvature_blame`). The fit of the
+//!   constants often makes the affine gain zero at the subexpression that
+//!   has the wrong shape. The curvature gain is not zero there.
 
 use minicas::core::Path;
 use minicas::core::ast::{Node, NodeIndex};
-use minicas::stats::{Batch, BlockEvaluator, Pass, Program};
+use minicas::stats::{ExprStats, curvature_blame, rank_blame};
 use rand::RngExt;
 
-use crate::evaluate::values;
-use crate::joint_fit::solve_cholesky;
-use crate::mutate::is_real;
 use crate::rng::SearchRng;
-
-/// The largest number of rows that give the weights.
-const MAX_ROWS: usize = 128;
 
 /// How an edit chooses the subexpression that it changes.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -67,19 +54,19 @@ pub(crate) struct Focus {
 }
 
 impl Focus {
-    /// Returns the weights of the subexpressions of `node` over the rows of
-    /// `batch`, or `None` if `focus` is [`SiteFocus::Uniform`] or the batch
-    /// has no targets.
-    pub(crate) fn of(node: &Node, batch: &Batch, focus: SiteFocus) -> Option<Self> {
-        let share = match focus {
+    /// Returns the weights of the subexpressions of the expression that
+    /// `stats` describes, or `None` if `focus` is [`SiteFocus::Uniform`].
+    pub(crate) fn of(stats: &ExprStats, focus: SiteFocus) -> Option<Self> {
+        let (blame, share) = match focus {
             SiteFocus::Uniform => return None,
-            SiteFocus::Affine { share } | SiteFocus::Curvature { share } => share,
+            SiteFocus::Affine { share } => (rank_blame(stats), share),
+            SiteFocus::Curvature { share } => (curvature_blame(stats), share),
         };
-        let count = batch.sample_count().min(MAX_ROWS);
-        let sample = batch
-            .resample(&vec![1.0; batch.sample_count()], count)
-            .ok()?;
-        let weights = gains(node, &sample, focus)?;
+        let mut weights = vec![0.0; stats.index().node_count()];
+        blame
+            .iter()
+            .filter(|blame| blame.predicted_gain.is_finite())
+            .for_each(|blame| weights[blame.id.index()] = blame.predicted_gain.max(0.0));
         Some(Self { weights, share })
     }
 }
@@ -127,103 +114,12 @@ pub(crate) fn choose_path(
     index.path(id).cloned()
 }
 
-/// Returns the predicted decrease of the squared error for each
-/// subexpression of `node`, in pre-order. A subexpression with no real value
-/// in some row, or with no sensitivity, has the weight 0.
-fn gains(node: &Node, batch: &Batch, focus: SiteFocus) -> Option<Vec<f64>> {
-    let rows = batch.sample_count();
-    let program = Program::new(node);
-    let constants: Vec<f64> = program
-        .constants(node)
-        .expect("the program is the program of the expression");
-    let index = NodeIndex::new(node);
-    let ids: Vec<_> = index.ids().collect();
-    let mut sensitivities = vec![vec![0.0; rows]; ids.len()];
-    let mut residuals = vec![0.0; rows];
-    let mut evaluator = BlockEvaluator::<f64>::with_sensitivities(&program, batch, &ids);
-    evaluator
-        .run(&constants, Pass::Backward, |block| {
-            let first = block.first_sample();
-            ids.iter().zip(&mut sensitivities).for_each(|(id, column)| {
-                if let Some(values) = block.sensitivities(*id) {
-                    column[first..first + block.len()].copy_from_slice(values);
-                }
-            });
-            (0..block.len()).for_each(|row| {
-                residuals[first + row] = block.residual(row).unwrap_or(0.0);
-            });
-        })
-        .ok()?;
-    Some(
-        ids.iter()
-            .zip(&sensitivities)
-            .map(|(id, s)| {
-                let sub = index.node(node, *id).filter(|sub| is_real(sub))?;
-                let v: Option<Vec<f64>> = values(sub, batch).into_iter().collect();
-                gain(&v?, s, &residuals, focus)
-            })
-            .map(|gain| gain.unwrap_or(0.0))
-            .collect(),
-    )
-}
-
-/// Returns the predicted decrease of the squared error for one
-/// subexpression with the values `v` and the sensitivities `s`.
-fn gain(v: &[f64], s: &[f64], residuals: &[f64], focus: SiteFocus) -> Option<f64> {
-    let count = v.len() as f64;
-    let mean = v.iter().sum::<f64>() / count;
-    let deviation = (v.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / count).sqrt();
-    // A standard value keeps the normal equations well conditioned. The
-    // span of 1, z and z^2 is the span of 1, v and v^2.
-    let z: Vec<f64> = if deviation > 0.0 && deviation.is_finite() {
-        v.iter().map(|x| (x - mean) / deviation).collect()
-    } else {
-        vec![0.0; v.len()]
-    };
-    let regressors: Vec<Vec<f64>> = vec![
-        s.to_vec(),
-        s.iter().zip(&z).map(|(s, z)| s * z).collect(),
-        s.iter().zip(&z).map(|(s, z)| s * z * z).collect(),
-    ];
-    let explained = |size: usize| -> Option<f64> {
-        let matrix: Vec<Vec<f64>> = (0..size)
-            .map(|i| {
-                (0..size)
-                    .map(|j| {
-                        let sum: f64 = regressors[i]
-                            .iter()
-                            .zip(&regressors[j])
-                            .map(|(a, b)| a * b)
-                            .sum();
-                        if i == j {
-                            sum * (1.0 + 1e-9) + 1e-300
-                        } else {
-                            sum
-                        }
-                    })
-                    .collect()
-            })
-            .collect();
-        let right: Vec<f64> = regressors[..size]
-            .iter()
-            .map(|f| f.iter().zip(residuals).map(|(f, r)| f * r).sum())
-            .collect();
-        let solution = solve_cholesky(&matrix, &right)?;
-        Some(solution.iter().zip(&right).map(|(x, b)| x * b).sum())
-    };
-    let affine = explained(2)?;
-    let gain = match focus {
-        SiteFocus::Affine { .. } => affine,
-        SiteFocus::Curvature { .. } => explained(3)? - affine,
-        SiteFocus::Uniform => 0.0,
-    };
-    (gain.is_finite()).then_some(gain.max(0.0))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::csv::{CsvOptions, read_csv};
+    use crate::mutate::is_real;
+    use minicas::stats::{Batch, Loss};
     use rand::SeedableRng;
 
     /// Returns a batch of 100 random rows with the columns `x` in `[0.5, 4)`
@@ -268,6 +164,12 @@ mod tests {
             + Node::var("z")
     }
 
+    /// Returns the weights of the subexpressions of `node` over [`batch`].
+    fn weights(node: &Node, focus: SiteFocus) -> Vec<f64> {
+        let stats = ExprStats::collect(node, &batch(), Loss::SquaredError);
+        Focus::of(&stats, focus).unwrap().weights
+    }
+
     /// Returns the weight of the subexpression `text` of `node`.
     fn weight(node: &Node, weights: &[f64], text: &str) -> f64 {
         let index = NodeIndex::new(node);
@@ -281,21 +183,21 @@ mod tests {
     #[test]
     fn curvature_has_the_largest_weight_at_the_subexpression_with_the_wrong_shape() {
         let node = line();
-        let focus = SiteFocus::Curvature { share: 1.0 };
-        let weights = gains(&node, &batch(), focus).unwrap();
+        let weights = weights(&node, SiteFocus::Curvature { share: 1.0 });
         assert!(weight(&node, &weights, "x") > 10.0 * weight(&node, &weights, "z"));
     }
 
     #[test]
     fn affine_has_no_weight_where_the_fit_gives_an_offset_and_a_scale() {
         let node = line();
-        let weights = gains(&node, &batch(), SiteFocus::Affine { share: 1.0 }).unwrap();
+        let weights = weights(&node, SiteFocus::Affine { share: 1.0 });
         assert!(weight(&node, &weights, "x") < 1e-9);
     }
 
     #[test]
     fn uniform_gives_no_weights() {
-        assert!(Focus::of(&line(), &batch(), SiteFocus::Uniform).is_none());
+        let stats = ExprStats::collect(&line(), &batch(), Loss::SquaredError);
+        assert!(Focus::of(&stats, SiteFocus::Uniform).is_none());
     }
 
     #[test]

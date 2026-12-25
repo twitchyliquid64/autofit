@@ -13,7 +13,7 @@ use rand::RngExt;
 use super::ratio::without_a_term;
 use super::scan::{NODE_COST, SHAPES};
 use super::{Context, Offspring};
-use crate::candidate::{Candidate, trunk_name};
+use crate::candidate::{Candidate, Scored, trunk_name};
 use crate::evaluate::values;
 use crate::focus::{Focus, choose_path};
 use crate::mutate::is_real;
@@ -193,12 +193,13 @@ fn needed(
 /// returns only expressions with a better score than the output on the test
 /// rows.
 pub(super) fn propose(
-    candidate: &Candidate,
+    member: &Scored,
     index: usize,
     ctx: &Context<'_>,
     rng: &mut SearchRng,
 ) -> Vec<Offspring> {
-    propose_nodes(candidate, index, ctx, rng)
+    let candidate = member.candidate();
+    propose_nodes(member, index, ctx, rng)
         .unwrap_or_default()
         .into_iter()
         .take(ctx.options.proposals_per_strategy)
@@ -209,15 +210,17 @@ pub(super) fn propose(
 /// Returns the new expressions for the output at `index`, the best one
 /// first. See [`propose`].
 fn propose_nodes(
-    candidate: &Candidate,
+    member: &Scored,
     index: usize,
     ctx: &Context<'_>,
     rng: &mut SearchRng,
 ) -> Option<Vec<Node>> {
+    let candidate = member.candidate();
     let node = &candidate.outputs()[index];
     let batches = ctx.evaluation.batches(candidate).ok()?;
     let batch = &batches[index];
-    let focus = Focus::of(node, batch, ctx.options.focus);
+    let stats = member.analysis.stats(index, candidate, ctx.evaluation);
+    let focus = Focus::of(stats, ctx.options.focus);
     let (output, present) = with_part(node, focus.as_ref(), rng)?;
     let (needed, weights) = needed(&output, &present, batch, candidate, ctx)?;
     let targets = batch.targets()?;
