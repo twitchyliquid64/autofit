@@ -362,6 +362,23 @@ new result here, with the problems, the seeds, the rounds and the numbers.
 - **Sums of terms that share a column.** In a test outside the library,
   sums of such terms recovered 0 of 12 runs of two problems, and the usual
   search 2 of 12.
+- **Ratios with 5 terms.** The selection of `Ratio`, `Pieces`, `Reuse` and
+  the scan has at most 4 terms. 25 hard problems, 16 seeds, 40 rounds
+  (seeds 1 and 101), and all problems with 8 seeds:
+
+  | Version | Hard problems | All problems | CPU, all |
+  |---|---|---|---|
+  | 4 terms | 188, 191 of 400 | 844 of 992 | 1463 s |
+  | 5 terms everywhere | 195, 202 | 859 | 1589 s |
+  | 5 terms, 4 for `l + root(r, 2)` | 181, 185 | 846 | 1560 s |
+  | 6 terms everywhere | 200, 202 | | 1667 s |
+
+  With 5 terms everywhere, the unit test of `Ratio` for
+  `2x + root(z^2 + 3, 2)` fails: `Ratio` keeps only its first 3 proposals,
+  and a sum with 5 terms that absorbs part of the root comes first. With 6
+  terms, `lorentz_factor` went from 8 to 0 of 8 and `hill_curve` from 8 to
+  2. The version that keeps the test gives no gain, so the limit stays 4.
+  `continued_fraction_of_depth_3` did not improve with any version.
 - **Coefficient forms.** On `(a + 1) / (b^2 + 1)` and `3 sqrt(x + 2)`, 200
   rounds with 24 seeds recover the formula in about 60% of the runs with
   either coefficient form. `Coefficients::Whole` stays because the fit of
