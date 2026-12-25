@@ -15,10 +15,11 @@ use minicas::core::ast::{Binary, Node};
 use minicas::stats::Batch;
 use rand::RngExt;
 
-use super::{pieces, power, ratio, scaled};
+use super::ratio;
+use super::shape::{Shape, node_cost};
 use crate::candidate::{Candidate, trunk_name};
 use crate::evaluate::{Evaluation, all_values, values};
-use crate::expr::{node_count, uses_variable};
+use crate::expr::uses_variable;
 use crate::rng::SearchRng;
 use crate::table::Table;
 
@@ -46,45 +47,6 @@ const MAX_LOSS: f64 = 1e-6;
 /// The number of times that the scan makes expressions of the other outputs
 /// from a trunk expression.
 const SHARED_DRAWS: usize = 30;
-
-/// The part of the variance of the targets that one node is worth.
-pub(super) const NODE_COST: f64 = 1e-3;
-
-/// A kind of expression that a strategy can fit directly to the targets.
-#[derive(Debug, Clone, Copy)]
-pub(super) enum Shape {
-    Ratio(ratio::Kind),
-    Pieces(pieces::Form),
-    /// A power law with an exponent that is a fraction.
-    Power,
-    /// A table over a category column times a term of the real columns.
-    Scaled,
-}
-
-/// The shapes of the scan.
-pub(super) const SHAPES: [Shape; 9] = [
-    Shape::Ratio(ratio::Kind::Ratio),
-    Shape::Ratio(ratio::Kind::SumAndRoot),
-    Shape::Ratio(ratio::Kind::Fractions),
-    Shape::Ratio(ratio::Kind::RatioWithRoots),
-    Shape::Pieces(pieces::Form::Limit(pieces::Limit::Max)),
-    Shape::Pieces(pieces::Form::Limit(pieces::Limit::Min)),
-    Shape::Pieces(pieces::Form::Condition),
-    Shape::Power,
-    Shape::Scaled,
-];
-
-impl Shape {
-    /// Returns expressions of the shape that approximate the targets.
-    pub(super) fn expressions(self, batch: &Batch, rng: &mut SearchRng) -> Vec<Node> {
-        match self {
-            Self::Ratio(kind) => ratio::expressions(kind, batch, rng),
-            Self::Pieces(form) => pieces::expressions(form, None, batch, rng),
-            Self::Power => power::expressions(batch, rng),
-            Self::Scaled => scaled::expressions(batch),
-        }
-    }
-}
 
 /// An operation that an output applies to a simpler expression `f`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -162,8 +124,7 @@ fn score(node: &Node, batch: &Batch, variance: f64) -> Option<f64> {
         .zip(targets)
         .try_fold(0.0, |sum, (value, y)| Some(sum + (value? - y).powi(2)))?;
     let loss = sum / (targets.len() as f64 * variance);
-    let nodes = node_count(node) as f64;
-    (loss <= MAX_LOSS).then_some(loss + NODE_COST * nodes)
+    (loss <= MAX_LOSS).then_some(loss + node_cost(node))
 }
 
 /// The rows that give the expressions and the rows that give their losses.
@@ -188,7 +149,7 @@ impl Rows<'_> {
             .into_iter()
             .filter_map(|outer| Some((outer.clone(), outer.inner(&fit)?)))
             .collect();
-        let mut found: Vec<Found> = SHAPES
+        let mut found: Vec<Found> = Shape::ALL
             .iter()
             .filter_map(|shape| {
                 inner

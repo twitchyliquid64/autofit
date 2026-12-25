@@ -18,6 +18,7 @@ mod reuse;
 mod sample;
 mod scaled;
 mod scan;
+mod shape;
 mod shapes;
 mod similar;
 mod site;

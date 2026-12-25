@@ -13,6 +13,7 @@ use minicas::core::ast::Node;
 use super::ratio::ratios_of;
 use super::regression::{Feature, Regression, Use, terms};
 use super::sample::{Column, random_subset, real_columns, sampled_rows, select};
+use super::shape::node_cost;
 use super::{Context, pick_index};
 use crate::candidate::{Candidate, Scored, trunk_name};
 use crate::evaluate::{all_values, values};
@@ -27,9 +28,6 @@ const MAX_COLUMNS: usize = 4;
 /// The smallest number of nodes of an output that becomes a shared
 /// expression.
 const MIN_NODES: usize = 3;
-
-/// The part of the loss of an output that one node is worth.
-const NODE_COST: f64 = 1e-3;
 
 /// Returns the candidate with one output or one trunk expression as the
 /// shared expression, and with each other output replaced by a sum of terms
@@ -105,7 +103,7 @@ pub(super) fn propose(
             let regression = Regression::new(features, &targets);
             let squares: f64 = targets.iter().map(|y| y * y).sum();
             let scale = 1.0 / (rows.len() as f64 * ctx.evaluation.variances()[k]);
-            let old = losses[k] + NODE_COST * node_count(&outputs[k]) as f64;
+            let old = losses[k] + node_cost(&outputs[k]);
             let sums = regression.selections().into_iter().filter_map(|selected| {
                 let (_, explained) = regression.solve(&selected)?;
                 let node = regression.sum(&selected, Use::Alone, 1.0)?;
@@ -127,7 +125,7 @@ pub(super) fn propose(
                 .collect::<Vec<_>>();
             sums.chain(ratios)
                 .map(|(node, loss)| {
-                    let score = loss + NODE_COST * node_count(&node) as f64;
+                    let score = loss + node_cost(&node);
                     (node, score)
                 })
                 .filter(|(node, score)| *score < old && uses_variable(node, &name))

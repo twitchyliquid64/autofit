@@ -92,6 +92,7 @@ crates/core/src/
   csv.rs          reads a Table from CSV text
   candidate.rs    Model, Candidate, Scored, the text format of a model
   evaluate.rs     Evaluation: per-output batches, samples, loss, validity
+  expr.rs         functions on expressions that several modules use
   analysis.rs     the residuals and node statistics that a Scored keeps
   objective.rs    Objective trait, NodeCountPenalty
   identity.rs     CandidateKey, CandidateSignature
@@ -100,6 +101,7 @@ crates/core/src/
   mutate.rs       random expressions and random edits
   finish.rs       the common post-processing of a new candidate
   joint_fit.rs    Levenberg-Marquardt over the trunk and output constants
+  linalg.rs       the dot product and the Cholesky solvers
   groups.rs       the input columns that act together
   terms.rs        the searches for the terms of an output
   search.rs       SearchOptions, Search, the initial population, rounds
@@ -107,7 +109,9 @@ crates/core/src/
   strategy/
     mod.rs        StrategyKind, the weights, the selection, Context
     site.rs       an output or a trunk expression to change
+    sample.rs     the rows and the columns that the regressions use
     regression.rs least squares and greedy term selection
+    shape.rs      the shapes that a strategy fits directly to the targets
     scan.rs       the scan of the shapes for the initial population
     power.rs      the power-law shape, with an exponent that is a fraction
     reshape.rs    Linearize and Step

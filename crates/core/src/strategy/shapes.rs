@@ -10,11 +10,11 @@ use minicas::core::ast::Node;
 use minicas::stats::{Batch, BlockEvaluator, Pass, Program};
 use rand::RngExt;
 
-use super::scan::{NODE_COST, SHAPES};
+use super::shape::{Shape, node_cost};
 use super::{Context, Offspring, Site};
 use crate::candidate::{Candidate, Scored, trunk_name};
 use crate::evaluate::{all_values, values};
-use crate::expr::{is_real, node_count, substitute, without_a_term};
+use crate::expr::{is_real, substitute, without_a_term};
 use crate::focus::{Focus, choose_path};
 use crate::rng::SearchRng;
 
@@ -231,10 +231,9 @@ pub(super) fn propose(
             .try_fold(0.0, |sum, ((value, y), _)| {
                 Some(sum + scale * (value? - y).powi(2))
             })?;
-        let nodes = node_count(node) as f64;
-        loss.is_finite().then_some(loss + NODE_COST * nodes)
+        loss.is_finite().then_some(loss + node_cost(node))
     };
-    let mut found: Vec<(f64, Node)> = SHAPES
+    let mut found: Vec<(f64, Node)> = Shape::ALL
         .iter()
         .filter_map(|shape| {
             shape
