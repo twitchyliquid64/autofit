@@ -441,6 +441,9 @@ autofit completions <shell>
   model or a target for an approximation. `tests/recovery.rs` has one test
   for each problem that the search recovers. The slow ones are
   `#[ignore]`; run them with `-- --include-ignored`.
+- `ladders()` has families of problems of the same form and an increasing
+  size: products of adjacent columns, polynomials with spread roots,
+  zigzags and continued fractions.
 - A new problem needs a `gap` (from `recovery_report`) that is not clearly
   negative. With a negative gap the objective prefers a different model,
   so the problem does not test the search.
@@ -462,8 +465,13 @@ autofit completions <shell>
   different forms, so the full shared part does not become a trunk
   expression in 60 rounds.
 - Hard problems: `lennard_jones_pair` recovers with 6 of 32 seeds, and
-  `three_slopes` with about 70% of seeds. At the time of the scan of the
-  shapes, `a / (1 + root(b * c, 2))` and two outputs that use `a / (b + c)`
-  recovered with no seed (these two are not in the suite).
+  `three_slopes` with about 70% of seeds. `ratio_with_a_root_in_the_divisor`
+  and `two_outputs_with_a_shared_ratio` recover with 2 and 3 of 8 seeds.
+  The search recovers no power law with an exponent that is not an integer
+  or a half (`exponents()` in the problems).
+- Most problems recover with each seed in one or two rounds, so they only
+  detect a regression. To compare versions of the search, use the problems
+  that do not always recover and the ladders: the largest size that
+  recovers, and the number of rounds for the sizes below it.
 - After the cancellation step and the subsample, the largest costs are the
   fit and the exact arithmetic of the simplification.

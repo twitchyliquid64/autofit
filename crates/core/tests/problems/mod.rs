@@ -251,6 +251,9 @@ pub fn all() -> Vec<Problem> {
         approximations(),
         forcefields(),
         applications(),
+        known_failures(),
+        exponents(),
+        ladders(),
     ]
     .into_iter()
     .flatten()
@@ -1163,6 +1166,235 @@ fn applications() -> Vec<Problem> {
             ],
             "y = 49/80 * pow(v, 2) * area * shape[Sphere: 47/100, Cube: 21/20, Streamlined: 1/25]",
             |v| vec![0.6125 * v[0] * v[0] * v[1] * [0.47, 1.05, 0.04][v[2] as usize]],
+        )
+        .rows(150),
+    ]
+}
+
+/// Problems that the search did not recover at the time of the scan of the
+/// shapes (see `PLAN.md`).
+fn known_failures() -> Vec<Problem> {
+    let positive = [
+        Real("a", -2.0, 2.0),
+        Real("b", 0.2, 2.0),
+        Real("c", 0.2, 2.0),
+    ];
+    vec![
+        Problem::new(
+            "ratio_with_a_root_in_the_divisor",
+            &positive,
+            "y = a / (1 + root(b * c, 2))",
+            |v| vec![v[0] / (1.0 + (v[1] * v[2]).sqrt())],
+        ),
+        Problem::new(
+            "two_outputs_with_a_shared_ratio",
+            &positive,
+            "t0 = a / (b + c)\ny1 = pow(t0, 2) - b\ny2 = t0 * c + a",
+            |v| {
+                let shared = v[0] / (v[1] + v[2]);
+                vec![shared * shared - v[1], shared * v[2] + v[0]]
+            },
+        )
+        .outputs(&["y1", "y2"]),
+    ]
+}
+
+/// Power laws with an exponent that is not an integer. The fit does not
+/// change an exponent, so only the edits and the snap of a constant can
+/// find it. The true models use `root(pow(x, p), q)` for `x` to the power
+/// `p / q`, because the exact evaluator accepts only integer exponents.
+fn exponents() -> Vec<Problem> {
+    vec![
+        Problem::new(
+            "orbital_period",
+            &[Real("a", 0.3, 5.0)],
+            "y = root(pow(a, 3), 2)",
+            |v| vec![v[0].powf(1.5)],
+        ),
+        Problem::new(
+            "power_of_two_fifths",
+            &[Real("x", 0.5, 3.0)],
+            "y = root(pow(x, 12), 5)",
+            |v| vec![v[0].powf(2.4)],
+        ),
+        Problem::new(
+            "production_function",
+            &[Real("k", 1.0, 10.0), Real("l", 1.0, 10.0)],
+            "y = 2 * root(k, 3) * root(pow(l, 2), 3)",
+            |v| vec![2.0 * v[0].cbrt() * v[1].powf(2.0 / 3.0)],
+        ),
+        Problem::new(
+            "power_plus_variable",
+            &[Real("x", 0.5, 8.0), Real("z", -2.0, 2.0)],
+            "y = root(pow(x, 2), 3) * z + 1",
+            |v| vec![v[0].powf(2.0 / 3.0) * v[1] + 1.0],
+        ),
+    ]
+}
+
+/// The columns of the ladder of products. The names skip `e`, `i`, `j`
+/// and `l`.
+const PAIRS: [Column; 9] = [
+    Real("a", -2.0, 2.0),
+    Real("b", -2.0, 2.0),
+    Real("c", -2.0, 2.0),
+    Real("d", -2.0, 2.0),
+    Real("f", -2.0, 2.0),
+    Real("g", -2.0, 2.0),
+    Real("h", -2.0, 2.0),
+    Real("k", -2.0, 2.0),
+    Real("m", -2.0, 2.0),
+];
+
+/// Returns the sum of the products of the adjacent columns: `v[0] * v[1] +
+/// v[1] * v[2] + ...`. Each term shares a column with the next term, so the
+/// search cannot fit the terms one at a time.
+fn sum_of_chain(v: &[f64]) -> f64 {
+    v.windows(2).map(|pair| pair[0] * pair[1]).sum()
+}
+
+/// Returns the polynomial in `x` that has the value 0 at each of `roots`
+/// and the coefficient 1 for the largest power. The roots of the ladder of
+/// polynomials are spread evenly over the range of `x`, so a polynomial of
+/// a lower degree is not a good approximation.
+fn product_of_roots(x: f64, roots: &[f64]) -> f64 {
+    roots.iter().map(|root| x - root).product()
+}
+
+/// Returns a zigzag in `x` with `pieces` pieces of width 10. The value goes
+/// up from 0 to 10 in the first piece, down to 0 in the next piece, and so
+/// on.
+fn zigzag(x: f64, pieces: usize) -> f64 {
+    // The cast truncates a value in `[0, 10 * pieces)`, which is the piece.
+    let piece = ((x / 10.0) as usize).min(pieces - 1);
+    let start = 10.0 * piece as f64;
+    if piece.is_multiple_of(2) {
+        x - start
+    } else {
+        start + 10.0 - x
+    }
+}
+
+/// Returns the continued fraction `v[0] / (1 + v[1] / (1 + ...))`.
+fn continued_fraction(v: &[f64]) -> f64 {
+    v.iter()
+        .rev()
+        .copied()
+        .reduce(|rest, value| value / (1.0 + rest))
+        .expect("the row has a column")
+}
+
+/// Families of problems of the same form and an increasing size. The
+/// largest size that the search recovers measures its power better than
+/// one problem that it recovers or does not recover.
+fn ladders() -> Vec<Problem> {
+    let x = [Real("x", -2.0, 2.0)];
+    let positive = ["a", "b", "c", "d"].map(|name| Real(name, 0.3, 2.0));
+    vec![
+        Problem::new(
+            "chain_of_4_products",
+            &PAIRS[..5],
+            "y = a * b + b * c + c * d + d * f",
+            |v| vec![sum_of_chain(v)],
+        )
+        .rows(200),
+        Problem::new(
+            "chain_of_5_products",
+            &PAIRS[..6],
+            "y = a * b + b * c + c * d + d * f + f * g",
+            |v| vec![sum_of_chain(v)],
+        )
+        .rows(250),
+        Problem::new(
+            "chain_of_6_products",
+            &PAIRS[..7],
+            "y = a * b + b * c + c * d + d * f + f * g + g * h",
+            |v| vec![sum_of_chain(v)],
+        )
+        .rows(300),
+        Problem::new(
+            "chain_of_8_products",
+            &PAIRS,
+            "y = a * b + b * c + c * d + d * f + f * g + g * h + h * k + k * m",
+            |v| vec![sum_of_chain(v)],
+        )
+        .rows(400),
+        Problem::new(
+            "polynomial_of_degree_5",
+            &x,
+            "y = (x + 9/5) * (x + 9/10) * x * (x - 9/10) * (x - 9/5)",
+            |v| vec![product_of_roots(v[0], &[-1.8, -0.9, 0.0, 0.9, 1.8])],
+        )
+        .rows(125),
+        Problem::new(
+            "polynomial_of_degree_6",
+            &x,
+            "y = (x + 9/5) * (x + 27/25) * (x + 9/25) * (x - 9/25) * (x - 27/25) * (x - 9/5)",
+            |v| {
+                vec![product_of_roots(
+                    v[0],
+                    &[-1.8, -1.08, -0.36, 0.36, 1.08, 1.8],
+                )]
+            },
+        )
+        .rows(150),
+        Problem::new(
+            "polynomial_of_degree_7",
+            &x,
+            "y = (x + 9/5) * (x + 6/5) * (x + 3/5) * x * (x - 3/5) * (x - 6/5) * (x - 9/5)",
+            |v| {
+                vec![product_of_roots(
+                    v[0],
+                    &[-1.8, -1.2, -0.6, 0.0, 0.6, 1.2, 1.8],
+                )]
+            },
+        )
+        .rows(175),
+        Problem::new(
+            "zigzag_of_2_pieces",
+            &[Real("x", 0.0, 20.0)],
+            "y = {x if x < 10; otherwise 20 - x}",
+            |v| vec![zigzag(v[0], 2)],
+        ),
+        Problem::new(
+            "zigzag_of_3_pieces",
+            &[Real("x", 0.0, 30.0)],
+            "y = {x if x < 10; 20 - x if x < 20; otherwise x - 20}",
+            |v| vec![zigzag(v[0], 3)],
+        )
+        .rows(150),
+        Problem::new(
+            "zigzag_of_4_pieces",
+            &[Real("x", 0.0, 40.0)],
+            "y = {x if x < 10; 20 - x if x < 20; x - 20 if x < 30; otherwise 40 - x}",
+            |v| vec![zigzag(v[0], 4)],
+        )
+        .rows(200),
+        Problem::new(
+            "zigzag_of_5_pieces",
+            &[Real("x", 0.0, 50.0)],
+            "y = {x if x < 10; 20 - x if x < 20; x - 20 if x < 30; 40 - x if x < 40; \
+             otherwise x - 40}",
+            |v| vec![zigzag(v[0], 5)],
+        )
+        .rows(250),
+        Problem::new(
+            "continued_fraction_of_depth_1",
+            &positive[..2],
+            "y = a / (1 + b)",
+            |v| vec![continued_fraction(v)],
+        ),
+        Problem::new(
+            "continued_fraction_of_depth_2",
+            &positive[..3],
+            "y = a / (1 + b / (1 + c))",
+            |v| vec![continued_fraction(v)],
+        ),
+        Problem::new(
+            "continued_fraction_of_depth_3",
+            &positive,
+            "y = a / (1 + b / (1 + c / (1 + d)))",
+            |v| vec![continued_fraction(v)],
         )
         .rows(150),
     ]

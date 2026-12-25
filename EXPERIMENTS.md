@@ -213,6 +213,34 @@ new result here, with the problems, the seeds, the rounds and the numbers.
 - **Terms at the same time as the jobs.** On the seven problems with
   terms, a round takes 26% to 38% less wall-clock time.
 
+### Problems
+
+- **Problems for comparison.** Over all problems, 8 seeds and 40 rounds,
+  77 of 88 problems recovered with each seed, and 53 of them in at most
+  two rounds. Three of the four Lennard-Jones problems have a negative gap,
+  so they test the objective and not the search. New problems, with 8
+  seeds and 40 rounds:
+
+  | Problems | Recovered of 8 | Median rounds |
+  |---|---|---|
+  | `ratio_with_a_root_in_the_divisor`, `two_outputs_with_a_shared_ratio` | 2, 3 | 40, 40 |
+  | `orbital_period` (`a^(3/2)`) | 8 | 5 |
+  | `power_of_two_fifths`, `production_function`, `power_plus_variable` | 0, 0, 0 | 40 |
+  | `chain_of_K_products`, K = 4, 5, 6, 8 | 8, 8, 7, 5 | 2, 7, 13, 32 |
+  | `polynomial_of_degree_N`, N = 5, 6, 7 | 8, 8, 8 | 1, 6, 20 |
+  | `zigzag_of_N_pieces`, N = 2, 3, 4, 5 | 8, 8, 8, 4 | 1, 3, 9, 40 |
+  | `continued_fraction_of_depth_D`, D = 1, 2, 3 | 8, 7, 0 | 1, 15, 40 |
+
+  Some candidates were rejected:
+  - A sum of products of disjoint pairs of columns recovered with each
+    seed up to 5 pairs, because the terms of an output separate it.
+  - Polynomials with coefficients that decrease, and `3.5 m^(3/4)`, had a
+    negative gap.
+  - Polynomials with spread roots of degree 8 and 9 recovered 4 and 2 of
+    8, but they had a negative gap (-0.017 and -0.008).
+  - The first form of the shared ratio (`t0 + b`, `t0 * c`) recovered with
+    each seed.
+
 ## Did not help
 
 - **Adaptive strategy weights.** Every 20 rounds the weight became
