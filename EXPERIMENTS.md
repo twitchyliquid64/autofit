@@ -279,6 +279,23 @@ new result here, with the problems, the seeds, the rounds and the numbers.
   | `zigzag_of_N_pieces`, N = 2, 3, 4, 5 | 8, 8, 8, 4 | 1, 3, 9, 40 |
   | `continued_fraction_of_depth_D`, D = 1, 2, 3 | 8, 7, 0 | 1, 15, 40 |
 
+  Problems that combine shapes, 8 seeds, 40 rounds:
+
+  | Problems | Recovered of 8 |
+  |---|---|
+  | `power_of_a_sum`, `root_in_a_ratio`, `power_of_a_ratio`, `ratio_of_roots`, `root_of_a_ratio_plus_a_column` | 0, 6, 2, 0, 1 |
+  | `root_plus_ratio`, `root_times_ratio`, `limit_of_a_root`, `power_plus_a_hinge` | 0, 2, 6, 4 |
+  | `condition_on_a_ratio`, `different_shape_in_each_branch`, `threshold_for_each_category` | 8, 1, 8 |
+  | `soft_pair_potential`, `category_scale_on_a_root` | 1, 0 |
+  | `three_outputs_with_a_shared_root`, `two_outputs_with_a_shared_nested_ratio` | 7, 1 |
+
+  `different_shape_in_each_branch` (-0.0005) and
+  `threshold_for_each_category` (-0.004) have a small negative gap. With
+  300 rounds and 6 seeds, `exponential`, `chain_of_8_products` and
+  `zigzag_of_5_pieces` recovered with 6, 6 and 5 seeds (they are slow),
+  and `lennard_jones_of_distance`, `continued_fraction_of_depth_3` and
+  `two_outputs_with_a_shared_ratio` with 0, 1 and 2 (they are hard).
+
   Some candidates were rejected:
   - A sum of products of disjoint pairs of columns recovered with each
     seed up to 5 pairs, because the terms of an output separate it.

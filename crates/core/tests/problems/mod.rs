@@ -254,6 +254,11 @@ pub fn all() -> Vec<Problem> {
         known_failures(),
         exponents(),
         ladders(),
+        nested_shapes(),
+        mixed_shapes(),
+        structured_conditions(),
+        categories_with_structure(),
+        hidden_trunks(),
     ]
     .into_iter()
     .flatten()
@@ -1397,5 +1402,197 @@ fn ladders() -> Vec<Problem> {
             |v| vec![continued_fraction(v)],
         )
         .rows(150),
+    ]
+}
+
+/// The input columns `a`, `b` and `c` in `[0.2, 2)`.
+const POSITIVE: [Column; 3] = [
+    Real("a", 0.2, 2.0),
+    Real("b", 0.2, 2.0),
+    Real("c", 0.2, 2.0),
+];
+
+/// Problems with a shape inside a different shape: a power of a sum, a root
+/// inside a ratio and a ratio inside a power.
+fn nested_shapes() -> Vec<Problem> {
+    vec![
+        Problem::new(
+            "power_of_a_sum",
+            &POSITIVE[..2],
+            "y = root(pow(a + 2b, 3), 4)",
+            |v| vec![(v[0] + 2.0 * v[1]).powf(0.75)],
+        ),
+        Problem::new(
+            "root_in_a_ratio",
+            &[
+                Real("a", -2.0, 2.0),
+                Real("b", -2.0, 2.0),
+                Real("c", 0.2, 2.0),
+            ],
+            "y = a / root(pow(b, 2) + c, 2)",
+            |v| vec![v[0] / (v[1] * v[1] + v[2]).sqrt()],
+        ),
+        Problem::new(
+            "power_of_a_ratio",
+            &POSITIVE[..2],
+            "y = root(pow(a / (1 + b), 3), 2)",
+            |v| vec![(v[0] / (1.0 + v[1])).powf(1.5)],
+        ),
+        Problem::new(
+            "ratio_of_roots",
+            &[Real("a", 0.2, 4.0), Real("b", 0.2, 4.0)],
+            "y = root(a, 2) / (1 + root(b, 3))",
+            |v| vec![v[0].sqrt() / (1.0 + v[1].cbrt())],
+        ),
+        Problem::new(
+            "root_of_a_ratio_plus_a_column",
+            &POSITIVE,
+            "y = root((a + b) / (c + 1), 2) + c",
+            |v| vec![((v[0] + v[1]) / (v[2] + 1.0)).sqrt() + v[2]],
+        ),
+    ]
+}
+
+/// Problems with two different shapes in one formula. The search finds each
+/// shape alone.
+fn mixed_shapes() -> Vec<Problem> {
+    vec![
+        Problem::new(
+            "root_plus_ratio",
+            &POSITIVE,
+            "y = root(a * b, 2) + a / (b + c)",
+            |v| vec![(v[0] * v[1]).sqrt() + v[0] / (v[1] + v[2])],
+        ),
+        Problem::new(
+            "root_times_ratio",
+            &POSITIVE,
+            "y = (1 + root(a, 2)) * b / (1 + c)",
+            |v| vec![(1.0 + v[0].sqrt()) * v[1] / (1.0 + v[2])],
+        ),
+        Problem::new(
+            "limit_of_a_root",
+            &[
+                Real("a", 0.2, 4.0),
+                Real("b", 0.0, 2.0),
+                Real("c", -2.0, 2.0),
+            ],
+            "y = max(root(a, 2) - b, 0) * c",
+            |v| vec![(v[0].sqrt() - v[1]).max(0.0) * v[2]],
+        )
+        .rows(150),
+        Problem::new(
+            "power_plus_a_hinge",
+            &[Real("a", 0.2, 3.0), Real("b", 0.0, 3.0)],
+            "y = root(pow(a, 3), 2) + 2 * max(b - 1, 0)",
+            |v| vec![v[0].powf(1.5) + 2.0 * (v[1] - 1.0).max(0.0)],
+        ),
+    ]
+}
+
+/// Problems with a condition on a derived quantity, a different shape in
+/// each branch, or a threshold for each variant of a category.
+fn structured_conditions() -> Vec<Problem> {
+    vec![
+        Problem::new(
+            "condition_on_a_ratio",
+            &[Real("a", 0.2, 3.0), Real("b", 0.2, 3.0)],
+            "y = {a + b if a / b < 1; otherwise a * b}",
+            |v| {
+                vec![if v[0] / v[1] < 1.0 {
+                    v[0] + v[1]
+                } else {
+                    v[0] * v[1]
+                }]
+            },
+        )
+        .rows(150),
+        Problem::new(
+            "different_shape_in_each_branch",
+            &[Real("a", 0.2, 3.0), Real("b", -2.0, 2.0)],
+            "y = {root(a, 2) * b if a < 1; otherwise b / a}",
+            |v| {
+                vec![if v[0] < 1.0 {
+                    v[0].sqrt() * v[1]
+                } else {
+                    v[1] / v[0]
+                }]
+            },
+        )
+        .rows(150),
+        Problem::new(
+            "threshold_for_each_category",
+            &[
+                Real("x", 0.0, 4.0),
+                Category("grade", &["Low", "Mid", "High"]),
+            ],
+            "y = {x if x < grade[Low: 1, Mid: 2, High: 3]; \
+             otherwise 2x - grade[Low: 1, Mid: 2, High: 3]}",
+            |v| {
+                let threshold = [1.0, 2.0, 3.0][v[1] as usize];
+                vec![if v[0] < threshold {
+                    v[0]
+                } else {
+                    2.0 * v[0] - threshold
+                }]
+            },
+        )
+        .rows(150),
+    ]
+}
+
+/// Problems with a category inside a shape: a pair rule as in a force
+/// field, without the large powers of the Lennard-Jones energy.
+fn categories_with_structure() -> Vec<Problem> {
+    vec![
+        Problem::new(
+            "soft_pair_potential",
+            &DISTANCE,
+            "y = pow((type1[H: 5/4, C: 7/4, O: 3/2] + type2[H: 5/4, C: 7/4, O: 3/2]) / r, 2) \
+             - (type1[H: 5/4, C: 7/4, O: 3/2] + type2[H: 5/4, C: 7/4, O: 3/2]) / r",
+            |v| {
+                let (i, j) = (v[1] as usize, v[2] as usize);
+                let ratio = (SIGMA[i] + SIGMA[j]) / 2.0 / v[0];
+                vec![ratio * ratio - ratio]
+            },
+        )
+        .rows(300),
+        Problem::new(
+            "category_scale_on_a_root",
+            &[
+                Real("a", 0.2, 3.0),
+                Real("b", 0.2, 3.0),
+                Category("kind", &["P", "Q", "R"]),
+            ],
+            "y = kind[P: 1, Q: 3, R: -2] * root(a, 2) + a / (b + 1)",
+            |v| vec![[1.0, 3.0, -2.0][v[2] as usize] * v[0].sqrt() + v[0] / (v[1] + 1.0)],
+        )
+        .rows(150),
+    ]
+}
+
+/// Problems with several outputs that share a subexpression that no output
+/// is equal to.
+fn hidden_trunks() -> Vec<Problem> {
+    vec![
+        Problem::new(
+            "three_outputs_with_a_shared_root",
+            &POSITIVE,
+            "t0 = root(a * b + c, 2)\ny1 = t0 * a\ny2 = t0 + b\ny3 = c / (t0 + 1)",
+            |v| {
+                let shared = (v[0] * v[1] + v[2]).sqrt();
+                vec![shared * v[0], shared + v[1], v[2] / (shared + 1.0)]
+            },
+        )
+        .outputs(&["y1", "y2", "y3"]),
+        Problem::new(
+            "two_outputs_with_a_shared_nested_ratio",
+            &POSITIVE,
+            "t0 = a / (1 + b * c)\ny1 = pow(t0, 2) + c\ny2 = t0 - a",
+            |v| {
+                let shared = v[0] / (1.0 + v[1] * v[2]);
+                vec![shared * shared + v[2], shared - v[0]]
+            },
+        )
+        .outputs(&["y1", "y2"]),
     ]
 }
