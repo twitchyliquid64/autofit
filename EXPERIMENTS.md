@@ -110,6 +110,26 @@ new result here, with the problems, the seeds, the rounds and the numbers.
   With 3 seeds and 40 rounds, all the problems went from 228 to 232 of
   261, and no problem lost a recovery. The groups take about 0.7 s of CPU
   time for 5 columns and 300 rows.
+- **The power-law shape.** In failed runs the search returned a ratio in
+  the place of a fractional power, for example `x / (c / x + d)` for
+  `x^(12/5)`, with the same loss for each seed. The fit does not change an
+  exponent, and no edit makes a root of an existing subexpression. The
+  power-law shape estimates the exponent from the targets (a regression of
+  `ln |y|` on `ln x`, or a list of fractions for `c0 + c1 * w^p`) and
+  writes it as `root(pow(w, p), q)`. It is a shape of the scan and of
+  `Shapes`. 16 seeds, 40 rounds:
+
+  | Problem | Before | After |
+  |---|---|---|
+  | `power_of_two_fifths`, `production_function` | 0, 0 | 16, 16 (round 1) |
+  | `power_plus_variable` | 0 | 11 |
+  | `ratio_with_a_root_in_the_divisor` | 5 | 12 |
+  | 5 approximations, `cosine_of_angle`, `orbital_period` | 102 | 103 |
+
+  Over all problems with 8 seeds: 766 of 864 before, 790 after, with 2%
+  more CPU time. `zigzag_of_5_pieces` went from 4 to 2, but on 16 new
+  seeds it went from 9 to 11, and four other problems with one less
+  recovery had none less on new seeds.
 - **Tune the thresholds after the fit.** With 4 seconds for each run on
   two problems with a condition, 44 of 48 runs recovered the formula with
   this step and 36 of 48 without. `tune_thresholds` of minicas 0.5.4 finds

@@ -109,6 +109,7 @@ crates/core/src/
     site.rs       an output or a trunk expression to change
     regression.rs least squares and greedy term selection
     scan.rs       the scan of the shapes for the initial population
+    power.rs      the power-law shape, with an exponent that is a fraction
     reshape.rs    Linearize and Step
     fit.rs thresholds.rs prune.rs redundancy.rs affine.rs split.rs
     dependence.rs ratio.rs pieces.rs shapes.rs snap.rs mutation.rs
@@ -244,7 +245,7 @@ target costs time but does not give a wrong score.
 | `Dependence` | 2 | `dependences` with each column as a regressor, each pair of category columns with the same variants (a shared table `e[a] + e[b]`), and a scale for each variant (`v * e[cat]`). |
 | `Ratio` | 1 | `p / (1 + q)` or its square root from a linear regression; such a ratio fitted to the residuals; `l + root(r, 2)`; partial fractions. A greedy selection picks 2 to 4 terms. |
 | `Pieces` | 0.2 | `q + max(d, 0)`, `q + min(d, 0)` or `q + {d if v < a; otherwise 0}`, with short polynomials `q` and `d`. A condition can be on one column, or on the sum, difference or product of two. A limit can have a column `w` as a factor. |
-| `Shapes` | 0.3 | Replaces a part of an output with an unknown, finds its values with Newton's method, and fits the shapes of `Ratio` and `Pieces` to them. Keeps results that are better on 25% of the rows that the fits do not use. |
+| `Shapes` | 0.3 | Replaces a part of an output with an unknown, finds its values with Newton's method, and fits the shapes of `Ratio`, `Pieces` and the power law to them. Keeps results that are better on 25% of the rows that the fits do not use. |
 | `Linearize` | 0.3 | Replaces a nonlinear operation with a linear function of an operand, if their squared correlation is at least 0.9. |
 | `Step` | 0.3 | Replaces nested `min` and `max` with a condition, if it explains at least 90% of their variance. |
 | `Snap` | 1 | `snap_constants`. The post-processing fits again, so a snapped constant stays only where the data fits it exactly. |
@@ -343,7 +344,7 @@ each category input. A seed candidate uses the same kind of seed for each
 output. Then 3 random mutations of random seeds, until the population has
 `capacity / 2` members or 10 × capacity attempts are used. The scan of the
 shapes (`strategy/scan.rs`) adds at most 6 candidates. It fits each shape
-of `Ratio` and `Pieces` to the targets, and also tries to remove an outer
+of `Ratio` and `Pieces`, and the power law, to the targets, and also tries to remove an outer
 operation (a square root, or a product or quotient with a column). It
 accepts only a loss of at most 1e-6 on the 25% of the rows that the fit
 does not use.
@@ -467,8 +468,6 @@ autofit completions <shell>
 - Hard problems: `lennard_jones_pair` recovers with 6 of 32 seeds, and
   `three_slopes` with about 70% of seeds. `ratio_with_a_root_in_the_divisor`
   and `two_outputs_with_a_shared_ratio` recover with 2 and 3 of 8 seeds.
-  The search recovers no power law with an exponent that is not an integer
-  or a half (`exponents()` in the problems).
 - Most problems recover with each seed in one or two rounds, so they only
   detect a regression. To compare versions of the search, use the problems
   that do not always recover and the ladders: the largest size that

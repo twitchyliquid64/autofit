@@ -110,6 +110,9 @@ recovery_tests! {
     competitive_inhibition
     doppler
     drag_force
+    orbital_period
+    power_of_two_fifths
+    production_function
 }
 
 slow_recovery_tests! {
@@ -157,6 +160,8 @@ slow_recovery_tests! {
     harmonic_bond
     cosine_of_angle
     contribution_with_floor_and_cap
+    ratio_with_a_root_in_the_divisor
+    power_plus_variable
 }
 
 #[test]

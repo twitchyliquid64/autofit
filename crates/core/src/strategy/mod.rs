@@ -8,6 +8,7 @@ mod fit;
 mod geometry;
 mod mutation;
 mod pieces;
+mod power;
 mod prune;
 mod ratio;
 mod redundancy;
