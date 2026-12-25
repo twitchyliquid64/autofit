@@ -243,7 +243,7 @@ target costs time but does not give a wrong score.
 | `Affine` | 1 | `affine_corrections`. |
 | `Split` | 1 | At a node `v` and value `a` from `residual_splits`, replaces `e` with `{e + c1 if v < a; otherwise e + c2}`. |
 | `Dependence` | 2 | `dependences` with each column as a regressor, each pair of category columns with the same variants (a shared table `e[a] + e[b]`), and a scale for each variant (`v * e[cat]`). |
-| `Ratio` | 1 | `p / (1 + q)` or its square root from a linear regression; such a ratio fitted to the residuals; `l + root(r, 2)`; partial fractions. A greedy selection picks 2 to 4 terms. |
+| `Ratio` | 1 | `p / (1 + q)` or its square root from a linear regression; such a ratio fitted to the residuals; `l + root(r, 2)`; partial fractions. A greedy selection picks 2 to 4 terms. The part with roots (`root(x, 2)`, `root(x, 3)`, `root(x * z, 2)` in the terms) is only a shape of the scan and of `Shapes`. |
 | `Pieces` | 0.2 | `q + max(d, 0)`, `q + min(d, 0)` or `q + {d if v < a; otherwise 0}`, with short polynomials `q` and `d`. A condition can be on one column, or on the sum, difference or product of two. A limit can have a column `w` as a factor. |
 | `Shapes` | 0.3 | Replaces a part of an output with an unknown, finds its values with Newton's method, and fits the shapes of `Ratio`, `Pieces` and the power law to them. Keeps results that are better on 25% of the rows that the fits do not use. |
 | `Linearize` | 0.3 | Replaces a nonlinear operation with a linear function of an operand, if their squared correlation is at least 0.9. |

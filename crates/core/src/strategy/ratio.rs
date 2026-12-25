@@ -25,7 +25,7 @@ use minicas::stats::Batch;
 use rand::RngExt;
 use rand::seq::SliceRandom;
 
-use super::regression::{Feature, Regression, Term, Use, all_values, terms};
+use super::regression::{Feature, Regression, Term, Use, all_values, roots, terms};
 use super::similar::sampled_rows;
 use super::{Context, Offspring, Site};
 use crate::candidate::Scored;
@@ -52,10 +52,16 @@ pub(super) enum Part {
     /// A sum of fractions `c / (x + m)` and linear terms replaces the
     /// expression.
     Fractions,
+    /// The ratio, or its root, replaces the expression, and its terms also
+    /// include roots of the columns with only positive values. The roots
+    /// are not in the terms of the other parts: with them, an approximation
+    /// often has a better selection than the exact terms. Only the shapes
+    /// of the scan and of `Shapes` use this part.
+    Roots,
 }
 
 impl Part {
-    /// Returns a random part.
+    /// Returns a random part. The part is never [`Part::Roots`].
     fn choose(rng: &mut SearchRng) -> Self {
         match rng.random_range(0..10) {
             0..3 => Self::Whole,
@@ -320,6 +326,15 @@ fn expressions(
             let mut found = data(&columns, targets.clone()).sums_and_roots(batch, &rows, rng);
             found.shuffle(rng);
             found
+        }
+        Part::Roots => {
+            let terms: Vec<Term> = terms(&columns, rows.len())
+                .into_iter()
+                .chain(roots(&columns))
+                .filter(|term| term.values.iter().all(|v| v.is_finite()))
+                .collect();
+            let form = Form::choose(&targets, rng);
+            Sample { terms, targets }.ratios(form, rng)
         }
         Part::Fractions => {
             let terms: Vec<Term> = std::iter::once(Term::one(rows.len()))

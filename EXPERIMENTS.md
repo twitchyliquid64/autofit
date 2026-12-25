@@ -136,6 +136,26 @@ new result here, with the problems, the seeds, the rounds and the numbers.
   173 of 400 before, 188 and 191 after (seeds 1 and 101), with the same
   CPU time. `power_of_a_sum` went from 0 to 16 of 16. `exponential` did not
   change: a power of `x + m` does not reach its target.
+- **Roots in the terms of a ratio.** The terms of `Ratio` are `x`, `x^2`,
+  `1 / x`, `x * z` and `x / z`. The new part `Ratio(Roots)` also has
+  `root(x, 2)`, `root(x, 3)` and `root(x * z, 2)` of the columns with only
+  positive values. 25 hard problems, 16 seeds, 40 rounds (seeds 1 and
+  101), and all problems with 8 seeds:
+
+  | Version | Hard problems | All problems | CPU, all |
+  |---|---|---|---|
+  | No roots | 188, 191 of 400 | 844 of 992 | 1463 s |
+  | A: a shape of the scan and of `Shapes` (selected) | 208, 211 | 855 | 1493 s |
+  | B: A, and 1 of 11 parts of `Ratio` | 211, 192 | 866 | 1438 s |
+  | C: roots in the terms of each part | 188, 196 | 827 | 1734 s |
+
+  With A, `ratio_of_roots` went from 0 and 1 to 15 and 16 of 16, and
+  `ratio_with_a_root_in_the_divisor` from 12 to 16 of 16. With C, an
+  approximation with a root has a better selection than the exact terms:
+  `quadratic_formula` went from 8 to 3 of 8,
+  `root_and_ratio_of_a_shared_sum` from 8 to 1 and `root_in_a_ratio` from
+  13 to 1 of 16, and five unit tests of `Ratio` and `Reuse` failed. B gave
+  no gain on the second seeds.
 - **Tune the thresholds after the fit.** With 4 seconds for each run on
   two problems with a condition, 44 of 48 runs recovered the formula with
   this step and 36 of 48 without. `tune_thresholds` of minicas 0.5.4 finds

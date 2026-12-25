@@ -59,10 +59,11 @@ pub(super) enum Shape {
 }
 
 /// The shapes of the scan.
-pub(super) const SHAPES: [Shape; 7] = [
+pub(super) const SHAPES: [Shape; 8] = [
     Shape::Ratio(ratio::Part::Whole),
     Shape::Ratio(ratio::Part::SumAndRoot),
     Shape::Ratio(ratio::Part::Fractions),
+    Shape::Ratio(ratio::Part::Roots),
     Shape::Pieces(pieces::Form::Max),
     Shape::Pieces(pieces::Form::Min),
     Shape::Pieces(pieces::Form::Condition),
@@ -361,6 +362,13 @@ mod tests {
             let shared = a.max(b) + b;
             format!("{},{}", shared * a, shared * shared - b)
         });
+        let loss = best_loss(&evaluation);
+        assert!(loss < 1e-9, "{loss}");
+    }
+
+    #[test]
+    fn finds_a_ratio_of_roots() {
+        let evaluation = evaluation(&["y"], |a, b, _| (a.sqrt() / (1.0 + b.cbrt())).to_string());
         let loss = best_loss(&evaluation);
         assert!(loss < 1e-9, "{loss}");
     }

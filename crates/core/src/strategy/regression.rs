@@ -84,6 +84,31 @@ pub(super) fn terms(columns: &[(&str, Vec<f64>)], rows: usize) -> Vec<Term> {
         .collect()
 }
 
+/// Returns the roots of the columns with only positive values: each
+/// `root(x, 2)` and `root(x, 3)`, and each `root(x * z, 2)`.
+pub(super) fn roots(columns: &[(&str, Vec<f64>)]) -> Vec<Term> {
+    let positive: Vec<&(&str, Vec<f64>)> = columns
+        .iter()
+        .filter(|(_, x)| x.iter().all(|v| *v > 0.0))
+        .collect();
+    let single = positive.iter().flat_map(|(name, x)| {
+        [(2, f64::sqrt as fn(f64) -> f64), (3, f64::cbrt)].map(|(index, root)| Term {
+            node: Binary::root(Node::var(*name), Node::constant(index)).into(),
+            values: x.iter().map(|v| root(*v)).collect(),
+        })
+    });
+    let pairs = positive.iter().enumerate().flat_map(|(i, (name, x))| {
+        positive.iter().skip(i + 1).map(move |(other, z)| {
+            let product: Node = Binary::mul(Node::var(*name), Node::var(*other)).into();
+            Term {
+                node: Binary::root(product, Node::constant(2)).into(),
+                values: x.iter().zip(z).map(|(a, b)| (a * b).sqrt()).collect(),
+            }
+        })
+    });
+    single.chain(pairs).collect()
+}
+
 /// How a regression uses a term.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Use {
