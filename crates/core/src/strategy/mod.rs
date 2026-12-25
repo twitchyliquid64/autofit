@@ -179,7 +179,7 @@ impl StrategyKind {
             Self::Linearize | Self::Step => 0.3,
             // One use fits many expressions, so it costs more than one use
             // of the other strategies.
-            Self::Shapes => 0.3,
+            Self::Shapes => 1.0,
             Self::Reuse => 0.5,
             // The strategy applies only to a table with points.
             Self::Geometry => 0.5,

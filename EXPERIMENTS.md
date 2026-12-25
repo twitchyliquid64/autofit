@@ -258,6 +258,21 @@ new result here, with the problems, the seeds, the rounds and the numbers.
 
 ### Speed
 
+- **Weight of `Shapes` after the faster fits.** 25 hard problems, 16
+  seeds, 40 rounds (seeds 1 and 101), and all problems with 8 seeds:
+
+  | Weight | Hard problems | CPU, hard | All problems | CPU, all |
+  |---|---|---|---|---|
+  | 0.3 | 221, 221 of 400 | 1278 s, 1377 s | 872 of 992 | 1245 s |
+  | 0.6 | 238, 241 | 1386 s, 1337 s | | |
+  | 1 (selected) | 254, 241 | 1407 s, 1527 s | 889 | 1369 s |
+  | 1.5 | 233, 255 | 1612 s, 1566 s | | |
+  | 2 | 255, 246 | 1685 s, 1726 s | | |
+
+  More rounds give about 25 more of 400 for 500 s more CPU time, so the
+  gain of weight 1 is not only the additional work. `chain_of_8_products`
+  went from 11 and 12 to 9 and 7 of 16, and from 8 to 2 of 8 over all
+  problems: it needs the small edits, which get fewer jobs.
 - **Faster fits of `Pieces`.** A profile with one thread had `Shapes` at
   17% to 37% of the CPU time with 2% of the jobs, and 85% of that in the
   shapes of `Pieces`. `Regression::reduced` solved the regression without
