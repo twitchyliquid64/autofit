@@ -1,0 +1,269 @@
+# autofit experiments
+
+This file records the measurements behind the design in `PLAN.md`: the
+changes that the search keeps, and the ideas that did not help. Add each
+new result here, with the problems, the seeds, the rounds and the numbers.
+
+## How to measure
+
+- `cargo run --release --example recovery_report -- SEEDS ROUNDS [NAME | SETTING...]`
+  gives the number of recovered seeds of each problem. A setting changes
+  an option with no rebuild: `KIND=WEIGHT`, `simplify=P`, `complexity=P`,
+  `rows=N`, `first-seed=N`.
+- `cargo run --release --example profile -- NAME [SEED] [ROUNDS] [THREADS]`
+  gives the time of each strategy, each step of the post-processing and
+  each phase of a round.
+- Keep a comparison to a few minutes. The usual size is the 6 difficult
+  problems, 16 seeds, 40 rounds, and one or two versions against the
+  baseline. If the gain is not clear at that size, drop the idea.
+- A difference of a few runs in a few hundred is noise. Batches of 24 to
+  32 runs gave opposite results for the same change. Confirm a small gain
+  on new seeds (`first-seed=N`) before you keep it.
+- The number of cycles is a better measure of cost than the CPU time,
+  which changes with the load of the computer.
+
+## Kept
+
+### Strategies
+
+- **Ratio.** Over 52 problems, 8 seeds and 40 rounds, the recovery went
+  from 337 to 378 of 416 runs. `rational`, `hypotenuse`, `pendulum`,
+  `lorentz_factor`, `sum_of_velocities` and `product_with_a_ratio` went
+  from 6 to 48 of 48. The later forms 2, 3 and 4 (residuals, sum with a
+  root, partial fractions), over 65 problems, 16 seeds and 40 rounds:
+  916 of 1040 without, 957 with the weight 0.5, 965 with 1.0 (selected),
+  966 with 1.5. `root_plus_variable`, `sum_of_two_ratios` and
+  `line_plus_two_fractions` went from 0 to 16 of 16; `three_slopes` went
+  from 13 to 9.
+- **Pieces and Reuse.** The failed runs of `limited_polynomial` had
+  smooth polynomials with a loss of about 0.01. The failed runs of
+  `three_outputs_with_a_shared_condition` often had one correct output
+  that the other outputs did not use. With 40 rounds:
+
+  | Problems | Without | `Pieces` 0.2, `Reuse` 0.5 (selected) | Both 0.5 |
+  |---|---|---|---|
+  | `limited_polynomial` | 6 of 16 | 16 of 16 | 16 of 16 |
+  | `three_outputs_with_a_shared_condition` | 1 of 12 | 15 of 16 | 12 of 12 |
+  | `condition_on_a_sum` | 38 of 48 | 40 of 48 | 30 of 48 |
+  | 6 new problems | 31 of 72 | 32 of 72 | 30 of 72 |
+
+  A larger weight of `Pieces` decreased the recovery of a condition on a
+  sum, because `Pieces` then had only conditions on one column.
+- **Conditions on two columns and the scan of the shapes.** With 40
+  rounds:
+
+  | Problems | Before | Conditions on two columns | With the scan (selected) |
+  |---|---|---|---|
+  | 6 problems that guided the work | 42 of 96 | 58 of 96 | 74 of 96 |
+  | `condition_on_a_sum`, `quadratic_formula` | 55 of 64 | 61 of 64 | 63 of 64 |
+  | 7 new problems | 40 of 84 | 45 of 84 | 47 of 84 |
+
+  With no limit on the loss, the scan put approximations with many nodes
+  into the population, and one new problem went from 11 to 5 of 12. The
+  limit is 1e-6. Two new problems had 0 of 12 in each version:
+  `a / (1 + root(b * c, 2))`, and two outputs that use `a / (b + c)`.
+- **A limit with a column factor in Pieces.** `product_with_a_limit` went
+  from 6 to 16 of 16 seeds.
+- **Ratio in Reuse.** `root_and_ratio_of_a_shared_sum` went from 10 to 15
+  of 16 seeds.
+- **Shapes.** 40 rounds, 8 seeds, 9 problems with a low recovery, and 3
+  problems with 5 columns that no version recovered:
+
+  | Weight | Recovered, 9 problems | Median loss, 3 problems | Cycles |
+  |---|---|---|---|
+  | 0 | 37 of 72 | 0.024, 0.032, 0.041 | 1858 G |
+  | 0.3 (selected) | 50 of 72 | 0.023, 0.024, 0.050 | 1981 G |
+
+  With a weight of 1 the 9 problems recovered 82 of 108, and 65 with a
+  weight of 0 and 64 rounds (a similar cost). But the losses of the 3
+  problems became worse: 0.031, 0.043, 0.041 against 0.009, 0.017, 0.035.
+  A limit that accepted only a large decrease of the loss did not help.
+  The strategy does not use `make_subject` of minicas, because Newton's
+  method also works for a part below `max`, `abs` or an even power.
+- **Linearize and Step.** Many failed runs have a smooth approximation of
+  the correct structure: a square with a large offset instead of a linear
+  function, or a steep function instead of a condition. One use made 2 of
+  10 such results exact. The effect on the recovery is not larger than the
+  noise: over 6 difficult problems and 16 seeds, weight 0 gave 77 of 96,
+  0.5 gave 75 and 1 gave 73. Over `condition_on_a_sum` and
+  `limited_polynomial` and 40 seeds, weight 0 gave 47 of 80 and 0.3 gave
+  51. The default is 0.3.
+- **Geometry.** The distance alone: `coulomb_pair` from the coordinates
+  recovered with each seed, and the loss of `lennard_jones_pair` went
+  from 0.28 to 3.6e-3. Norms and dot products: `cosine_of_angle` went from
+  0 to 15 of 16. The quadratic of a shared power: the best loss of
+  `lennard_jones_pair` went from 3.1e-3 to 1.2e-3. With one common factor
+  `b` and the shared table of the radii in `Dependence`, it recovered 6 of
+  32 seeds at the default penalty, against none.
+- **A scale for each variant in Dependence (minicas 0.7.0).** `coulomb_pair`
+  is found in 6 rounds instead of 12.
+- **Terms of an output.** 6 seeds, 4 problems with 5 columns and two terms:
+
+  | Version | Rounds | Recovered | Cycles |
+  |---|---|---|---|
+  | No terms | 40 | 4 of 24 | 778 G |
+  | No terms | 80 | 7 of 24 | 1407 G |
+  | 25 rounds for each term, sum after every 5 | 60 | 15 of 24 | 1249 G |
+  | 25 rounds for each term, one sum | 60 | 12 of 24 | 1565 G |
+  | 40 rounds for each term, sum after every 5 (selected) | 60 | 18 of 24 | 1378 G |
+
+  With 3 seeds and 40 rounds, all the problems went from 228 to 232 of
+  261, and no problem lost a recovery. The groups take about 0.7 s of CPU
+  time for 5 columns and 300 rows.
+- **Tune the thresholds after the fit.** With 4 seconds for each run on
+  two problems with a condition, 44 of 48 runs recovered the formula with
+  this step and 36 of 48 without. `tune_thresholds` of minicas 0.5.4 finds
+  a threshold one row from the correct position; `three_slopes` went from
+  8 to 16 of 16 seeds (40 rounds).
+
+### Selection and weights
+
+- **Select again if a strategy does not apply.** The first version used
+  `Mutation`, which was about 29% of the jobs. Over 13 difficult problems
+  and 48 seeds:
+
+  | Selection | Recovered of 624 |
+  |---|---|
+  | `Mutation` if the strategy does not apply | 501 |
+  | Select again (selected) | 511 |
+  | Select again, weights from the residuals | 512 |
+  | Select again, stronger weights from the residuals | 496 |
+  | Select again, weights from the last strategy | 506 |
+  | Select again, weights from both | 508 |
+
+- **Factors from a step in the residuals.** A trace of the ancestors of
+  894 solutions shows that a step in the residuals increases the part of
+  `Ratio` and `Affine`, and decreases the part of `Fit`, `Snap` and
+  `Prune`. 21% of the ancestors did not improve their parent.
+  `three_slopes` with 96 seeds and 100 rounds, and 13 difficult problems
+  with 48 seeds and 40 rounds: no factors 65 and 503, half factors
+  (selected) 72 and 503, full factors 68 and 507. These differences are
+  not larger than the noise.
+- **Edit weights.** Over 8 difficult problems and 40 seeds, the weights and
+  the new edits recovered 195 of 320 runs, and the first 9 edits with
+  equal weights 175.
+- **WrapLimit weight 4.** Of 15 changes of the strategy and edit weights
+  (13 problems, 16 seeds), the defaults recovered 151 of 208 and the
+  changes 142 to 157. Only `WrapLimit` had a clear effect on new seeds:
+  over 40 seeds, 1 gave 385 of 520, 2.5 gave 399, 4 gave 408. Over all
+  problems and 20 more seeds, 1 gave 1129 of 1260 and 4 gave 1142.
+- **Edit weights from the solutions.** The trace of the ancestors gave new
+  weights: `ReplaceSubtree` 1.5 (was 3), `HoistDeep` and `Collapse` 0.7
+  (1.5), `AddProduct` and `ChangeExponent` 1.5 (1), `AddPolynomial` 1
+  (0.5), `WrapPolynomial` 0.8 (0.5). Over 13 difficult problems and 96 new
+  seeds: 1016 of 1248 against 980. Over all problems and 16 seeds: 966
+  against 953 of 1024. `limited_polynomial` went from 24 to 42 of 96.
+- **Node limit.** A start of 32 for each table recovered a sum of 10
+  columns with 2 of 8 seeds; the constant limit with 8 of 8. This is why
+  the limit starts at 1.5 times a sum of the columns. In runs of 150
+  rounds there is no clear difference, but the slow growth saves time:
+  over 8 problems and 32 seeds, constant 206 of 256 in 4953 s of CPU time,
+  `Slowing` from 52 209 in 4393 s, `Slowing` from 40 210 in 4707 s.
+
+### Speed
+
+- **Node statistics on a sample.** A profile (1000 rows, one thread) had
+  30% of the time in `ExprStats::collect`, which only selects the
+  log-scale constants. On a sample of 128 rows, 10 rounds went from 12.1 s
+  to 8.1 s.
+- **Short constants and a sample of 32 rows.** A profile had 42% of the
+  time in the simplification and 26% in its exact fractions. With
+  constants of 20 bits in the simplification before the fit, and a sample
+  of 32 rows, the CPU time for one round over 6 difficult problems and 16
+  seeds fell from 615 ms to 499 ms, and the recovery went from 68 to 74 of
+  96.
+- **Simplify with a probability.** The two simplifications took more than
+  half of the time. Over 8 problems and 32 seeds, "always" recovered 170
+  of 256 runs in 1613 s with 30 rounds; 0.25 recovered 164 in 1087 s with
+  30 rounds and 181 in 1590 s with 45 rounds. 0.1 gave 486 ms per round
+  and 65 of 96, against 499 ms and 74 for 0.25. The default is now 0.35.
+- **Early stop of the fit.** The joint fit made about 26 iterations for
+  each candidate, and 79% decreased the loss by less than 1e-4 of its
+  value. 6 difficult problems, 16 seeds, 40 rounds:
+
+  | Joint fit | Fit of one output | CPU for one round | Recovered of 96 |
+  |---|---|---|---|
+  | 1e-12 | 1e-12 | 381 ms | 77 |
+  | 1e-4 | 1e-12 | 286 ms | 82 |
+  | 1e-4 | 1e-4 (selected) | 219 ms | 76 |
+  | 1e-3 | 1e-3 | 217 ms | 73 |
+
+  With 16 other seeds, 1e-12 and 1e-4 for one output recovered 76 and 79.
+- **BlockEvaluator in the joint fit (minicas 0.6.0).** One round fell from
+  218 ms to 190 ms over the 6 difficult problems, and from 233 ms to
+  189 ms over 3 problems with several outputs. The recovery did not
+  change.
+- **Cancellation with a probability (minicas 0.6.1).** The cancellation
+  step took about 40% of the simplification and changed the expression in
+  0.06% of the passes. Over 6 difficult problems, 16 seeds, 40 rounds:
+  minicas 0.6.0 0.691 G cycles per round and 76 of 96; always cancel
+  0.621 G and 76; probability 0.1 (selected) 0.561 G and 80.
+- **minicas 0.8.1.** The simplification is 2.5 to 5 times faster. The
+  search gives the same results with 12% to 20% less CPU time.
+- **Fit only the fittable constants (minicas 0.8.3).** The backward pass
+  does not calculate the derivative of an exponent. Over the recovery set,
+  658 of 704 runs against 655, with 15% less CPU time.
+- **Subsample of the fit.** On a table of 5000 rows, a subsample of 64
+  rows saved about a quarter of the CPU time. On tables of a few hundred
+  rows it made `coulomb_of_distance` and `exponential` recover less often
+  (23 and 21 of 32 seeds against 30 and 24) and saved little time, so it
+  applies only from 1000 rows. With the size from the width of the table,
+  on tables of 2000 rows: 328 of 352 runs against 330 without, and 42
+  against 39 of 64 on four hard problems, with a quarter less CPU time.
+- **Terms at the same time as the jobs.** On the seven problems with
+  terms, a round takes 26% to 38% less wall-clock time.
+
+## Did not help
+
+- **Adaptive strategy weights.** Every 20 rounds the weight became
+  `base * (0.1 + insertions per job)`. Over 13 difficult problems and 24
+  seeds: 257 of 312 with adaptive weights, 259 with fixed weights. A
+  version that counted the improvements of the parent every 5 rounds gave
+  253. Removed.
+- **Strategy weights from the residuals.** `Split` improves its parent in
+  65% of the jobs with a large step in the residuals and in 13% with a
+  small step, but weights from these rates did not increase the recovery
+  (table above).
+- **Strategy weights from the trace of the solutions.** 493 and 486 of
+  624, with or without the new edit weights.
+- **Higher weights.** `Mutation` 2 (382 of 520) and `Ratio` 1.2 (381 of
+  520) had no effect. `Split` and `Dependence` at 4 and 8: the best of
+  four settings solved 63 of 168 runs on new seeds, the defaults 67.
+- **Turn off one kind.** 50 runs each on five problems. The search is
+  clearly worse without `Split` or `Dependence`. No kind makes it clearly
+  better when it is off.
+- **HoistDeep and Collapse.** With them 80 of 128 runs, without them 83.
+  They stay, with a smaller weight.
+- **A growing node limit for speed.** Over 8 difficult problems, 16 seeds
+  and 40 rounds: constant 80 of 128, `Slowing` from 48 72, `Slowing` from
+  32 66. Over 40 seeds, 1 node every 4 rounds from 40 gave 185 of 320, the
+  constant limit 195. No test was faster.
+- **A bias for stagnation.** When the moving average of the improvement
+  was near 0, the test favoured the strategies that make new structures.
+  Over 12 difficult problems, 48 seeds and 60 rounds: no bias 493 of 576,
+  factor 2 498, factor 4 490, the reverse bias 484, factor 3 with the
+  average of the ancestors 502. Noise.
+- **Fresh random candidates.** Replace old members of the worst 40% with
+  new random candidates. Over 6 difficult problems, 16 seeds and 40
+  rounds: 68 of 96 without, 68 with, 72 with 8 rounds of protection. No
+  solution had a new candidate as an ancestor. About 70% of the worst 40%
+  are at most 1 round old.
+- **A short fit that discards bad candidates early.** In 45000 candidates
+  the fit was 37% of the time of `finish`. A fit of 5 iterations with a
+  cutoff that keeps 98% of the accepted candidates saves 3%.
+- **Keep the analysis of a candidate for speed.** A `Scored` keeps its
+  residuals and node statistics, so `Split`, `Affine` and `Prune` share
+  them. The search is not measurably faster, because the analysis is
+  about 5% of the time. It stays, because the step factors use it.
+- **Share in searches from the seeds.** From correct models that write the
+  shared part in different forms, 12 rounds with `Share` give a better
+  score in 20 of 36 runs and a worse score in 5. From the seeds, 52 of 72
+  runs recover with it and 56 of 72 without. The thresholds 0.9, 0.99 and
+  0.9999 gave no clear difference.
+- **Sums of terms that share a column.** In a test outside the library,
+  sums of such terms recovered 0 of 12 runs of two problems, and the usual
+  search 2 of 12.
+- **Coefficient forms.** On `(a + 1) / (b^2 + 1)` and `3 sqrt(x + 2)`, 200
+  rounds with 24 seeds recover the formula in about 60% of the runs with
+  either coefficient form. `Coefficients::Whole` stays because the fit of
+  a divisor can diverge (seen with `x / 2 + 1/4` fitted to `3x + 2`).

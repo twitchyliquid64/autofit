@@ -38,6 +38,21 @@ A model file has one line `name = expression` for each output. Lines
 `t0 = ...`, `t1 = ...` before the outputs are trunk expressions that the
 outputs share.
 
+## How it works
+
+The search keeps a population of candidate models. In each round, each
+member gets one strategy, chosen at random with a weight. Some strategies
+make random edits or cross two members. Most use the data: they fit the
+constants, split an expression where the residual changes sign, make a
+part depend on a category, or fit a ratio, a limit or a condition to the
+residuals. Every new candidate is simplified, fitted and scored. It joins
+the population if it is better than a similar member, or if it is
+different from the other members. Outputs can share trunk expressions,
+which a joint fit adjusts together with the outputs.
+
+`PLAN.md` describes the design. `EXPERIMENTS.md` has the measurements
+behind it, and the ideas that did not help.
+
 ## Crate map
 
 | Crate | Role |
@@ -62,5 +77,14 @@ To see how often the search recovers each of the synthetic problems in
 ```sh
 cargo run --release --example recovery_report -- 8 60 square
 ```
+
+To see where the search spends its time on one problem:
+
+```sh
+cargo run --release --example profile -- three_slopes
+```
+
+`cargo bench -p autofit-core --bench round` measures one round on a table
+of 1000 rows.
 
 `CLAUDE.md` has the conventions for the code and the commits.

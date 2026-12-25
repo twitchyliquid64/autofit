@@ -20,6 +20,19 @@ the float evaluator, constant fitting and the statistics for each node. If
 minicas needs a change, tell the user. Do not copy its code into this
 repository, and do not change the dependency to a `path` dependency.
 
+## Documents
+
+- `PLAN.md`: the design of the search as it is now, and the open
+  questions. Change it when the design changes.
+- `EXPERIMENTS.md`: the measurements behind the design, and the ideas that
+  did not help. Add each new result, including a negative one. Read it
+  before you try an idea, because many ideas are already tested.
+- `README.md`: the use of the command line, for users.
+
+To compare two versions of the search, use the `recovery_report` example
+(`KIND=WEIGHT` and other settings need no rebuild) and the `profile`
+example. `EXPERIMENTS.md` describes the usual size of a test.
+
 ## Comments and documentation
 
 All code comments (`//`), doc comments (`///`, `//!`) and other prose in the
