@@ -536,6 +536,15 @@ Every candidate that a strategy returns goes through `finish`:
    Marquardt, 50 iterations, log-scale parameters from
    `log_space_candidates`). If the fit returns an error, keep the unfitted
    expression.
+   *(Changed later: for a table with at least 1000 rows, the normal fit
+   first runs on a subsample of the rows at equal distances, then at most
+   10 iterations on all rows. The subsample has 16 rows for each real input
+   and for each variant of each category input, and at least 64 rows. The
+   fit uses it only if the table has at least 4 times as many rows. With
+   tables of 2000 rows, the search recovered as often as without the
+   subsample, with a quarter less CPU time. On tables of 300 rows, a
+   subsample of 64 rows made two problems recover less often and saved
+   little time.)*
 4. `simplify` again (a fitted zero or one can remove a term).
    *(Changed later: each of the two simplifications runs with the
    probability `simplify_probability`, default 0.25. The initial candidates
@@ -707,6 +716,12 @@ usual search recovered 2 of 12.
    order the strategy returned them.
 4. Update the counters and return the report.
 
+*(Changed later: the searches for the terms run one round at the same time
+as step 2, and the searches for different terms run in parallel. They do
+not read the population of the search for the output. Their sum is
+inserted after step 3, so the result does not change. A round of a
+problem with terms takes about a third less wall-clock time.)*
+
 `derive(seed, round, i)` (`rng.rs`) mixes the three numbers with SplitMix64
 into a 64-bit seed. No job reads anything that another job of the same round
 writes, and insertion order is fixed, so the result does not depend on the
@@ -714,7 +729,8 @@ number of threads. `max_time` makes the number of rounds depend on the
 machine; that is the only source of difference, and tests use `max_rounds`.
 
 Test: the same seed with 1 thread and with 4 threads gives the same
-population after 5 rounds (compare the model texts).
+population after 5 rounds (compare the model texts). A second test does the
+same for a table with searches for terms, for 6 rounds.
 
 ## 8. Command line and files
 

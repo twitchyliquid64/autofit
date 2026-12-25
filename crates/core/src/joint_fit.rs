@@ -594,6 +594,35 @@ mod tests {
     }
 
     #[test]
+    fn recovers_the_entries_of_an_embedding_and_the_trunk_constants() {
+        // t0 = 2x - 1, y1 = e[c] * t0 + 1 with e[A] = 3, e[B] = -2,
+        // e[C] = 5, and y2 = t0 * t0.
+        let rows: Vec<String> = (0..30)
+            .map(|i| {
+                let x = f64::from(i) / 10.0 - 1.5;
+                let t = 2.0 * x - 1.0;
+                let (c, e) = [("A", 3.0), ("B", -2.0), ("C", 5.0)][(i % 3) as usize];
+                format!("{x},{c},{},{}", e * t + 1.0, t * t)
+            })
+            .collect();
+        let text = format!("x,c,y1,y2\n{}", rows.join("\n"));
+        let options = CsvOptions {
+            outputs: vec!["y1".to_string(), "y2".to_string()],
+            ..CsvOptions::default()
+        };
+        let table = read_csv(text.as_bytes(), &options).unwrap();
+        let evaluation = Evaluation::new(&table);
+        let start = Candidate::parse(
+            "t0 = 3 * x + -1\ny1 = c[A: 1, B: 1, C: 1] * t0 + 2\ny2 = t0 * t0",
+            &table,
+        )
+        .unwrap();
+        let fitted = joint_fit(&start, &evaluation, 100, 1e-12).unwrap();
+        let loss = evaluation.loss(&fitted).unwrap().total();
+        assert!(loss < 1e-12, "{fitted} has the loss {loss}");
+    }
+
+    #[test]
     fn solves_a_positive_definite_system() {
         let a = vec![vec![4.0, 2.0], vec![2.0, 3.0]];
         let x = solve_cholesky(&a, &[2.0, 1.0]).unwrap();

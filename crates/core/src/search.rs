@@ -724,6 +724,64 @@ mod tests {
         assert_eq!(texts(1), texts(4));
     }
 
+    #[test]
+    fn number_of_threads_does_not_change_the_result_with_searches_for_terms() {
+        // y = a * b + c with random inputs: a sum of two terms with
+        // different columns.
+        let mut rng = <SearchRng as rand::SeedableRng>::seed_from_u64(42);
+        let rows: Vec<Vec<f64>> = (0..200)
+            .map(|_| {
+                let [a, b, c] = [(); 3].map(|()| rng.random_range(-2.0..2.0));
+                vec![a, b, c, a * b + c]
+            })
+            .collect();
+        let table = table("a,b,c,y", rows.into_iter());
+        let texts = |threads| {
+            let options = SearchOptions {
+                population: PopulationOptions {
+                    capacity: 30,
+                    ..PopulationOptions::default()
+                },
+                seed: 5,
+                threads,
+                ..SearchOptions::default()
+            };
+            let mut search =
+                Search::new(&table, Box::new(NodeCountPenalty::default()), options).unwrap();
+            assert!(search.terms.as_ref().is_some_and(|terms| terms.len() > 1));
+            // The fifth round inserts the first sum of the terms.
+            (0..6).for_each(|_| {
+                search.round();
+            });
+            search
+                .population()
+                .iter()
+                .map(|m| m.candidate().to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(texts(1), texts(4));
+    }
+
+    #[test]
+    fn a_round_reports_the_time_of_the_jobs_and_of_their_steps() {
+        let rows = (0..20).map(|i| {
+            let x = f64::from(i) / 4.0;
+            vec![x, x * x + 1.0]
+        });
+        let table = table("x,y", rows);
+        let report = search(&table, 20).round();
+        let finish: FinishTimes =
+            report
+                .strategies
+                .iter()
+                .fold(FinishTimes::default(), |mut total, (_, count)| {
+                    total += count.finish;
+                    total
+                });
+        assert!(report.times.jobs > Duration::ZERO);
+        assert!(finish.total() > Duration::ZERO);
+    }
+
     /// Returns the largest number of nodes that a search uses for a table
     /// with 20 input columns.
     fn node_limit_of_a_wide_table(max_nodes: Option<usize>) -> Option<usize> {

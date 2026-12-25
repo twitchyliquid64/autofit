@@ -98,6 +98,12 @@ impl TermSearches {
         sum
     }
 
+    /// Returns the number of searches that are not complete.
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.searches.len()
+    }
+
     /// Returns the sum of the best expression of each search.
     fn sum(&self) -> Option<Candidate> {
         self.searches

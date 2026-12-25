@@ -690,6 +690,75 @@ mod tests {
         });
     }
 
+    /// Returns the result of `finish` with a normal fit of the candidate
+    /// on the table.
+    fn finish_on(text: &str, table: &Table) -> Option<Scored> {
+        let candidate = Candidate::parse(text, table).unwrap();
+        finish(
+            &candidate,
+            FitEffort::Normal,
+            Simplifications::ALL,
+            &Evaluation::new(table),
+            &NodeCountPenalty::default(),
+            &StrategyOptions::default(),
+            &mut Events::default(),
+        )
+    }
+
+    /// Returns a table with 1280 rows, the real input `x`, the category
+    /// input `c` with 4 variants, and the output `y = e[c] * x + 2` with
+    /// `e = [3, -1, 5, 2]`. The variant of the row `i` is `i % 4`.
+    fn large_category_table() -> Table {
+        let body: String = (0..1280_u32)
+            .map(|i| {
+                let x = f64::from(i % 37) / 10.0 - 1.5;
+                let (c, e) = [("A", 3.0), ("B", -1.0), ("C", 5.0), ("D", 2.0)][(i % 4) as usize];
+                format!("{x},{c},{}\n", e * x + 2.0)
+            })
+            .collect();
+        let options = CsvOptions {
+            outputs: vec!["y".to_string()],
+            ..CsvOptions::default()
+        };
+        read_csv(format!("x,c,y\n{body}").as_bytes(), &options).unwrap()
+    }
+
+    #[test]
+    fn fits_the_constants_of_a_large_table_with_the_subsample() {
+        let body: String = (0..2000_u32)
+            .map(|i| {
+                let x = f64::from(i) / 100.0 - 10.0;
+                format!("{x},{}\n", 3.0 * x + 2.0)
+            })
+            .collect();
+        let options = CsvOptions {
+            outputs: vec!["y".to_string()],
+            ..CsvOptions::default()
+        };
+        let table = read_csv(format!("x,y\n{body}").as_bytes(), &options).unwrap();
+        assert!(Evaluation::new(&table).fit_sample().is_some());
+        let scored = finish_on("y = 3/4 * x + 1/4", &table).unwrap();
+        let loss = scored.loss().total();
+        assert!(loss < 1e-20, "{} has the loss {loss}", scored.candidate());
+    }
+
+    #[test]
+    fn fits_an_entry_of_a_variant_that_the_subsample_does_not_have() {
+        // The subsample has 80 rows, one row in each 16, so it has only
+        // the variant A. The fit on all rows must find the other entries.
+        let table = large_category_table();
+        let sample = Evaluation::new(&table);
+        let sample = sample.fit_sample().unwrap().table();
+        let variants = match sample.input("c").unwrap().values() {
+            crate::table::Values::Category { variants, .. } => variants.clone(),
+            crate::table::Values::Real(_) => unreachable!("c is a category column"),
+        };
+        assert!(variants.windows(2).all(|pair| pair[0] == pair[1]));
+        let scored = finish_on("y = c[A: 1, B: 2, C: 3, D: 4] * x + 1", &table).unwrap();
+        let loss = scored.loss().total();
+        assert!(loss < 1e-12, "{} has the loss {loss}", scored.candidate());
+    }
+
     #[test]
     fn fits_a_unit_fraction_coefficient() {
         // The simplification keeps `1/2` as a factor of `x`, so the fit
