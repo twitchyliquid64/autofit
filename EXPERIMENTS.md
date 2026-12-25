@@ -389,6 +389,16 @@ new result here, with the problems, the seeds, the rounds and the numbers.
 - **Breakpoints of `Pieces` from the residuals** were not tried: a
   condition already tries 15 positions on each column and on the sums,
   differences and products of two columns.
+- **A nested shape in `Shapes`.** With the probability 0.5, `Shapes` took
+  its best new expression (even if worse than the output), put the
+  unknown in the place of a random subexpression of the new part, and fit
+  the shapes again. Both steps used the same test rows. 25 hard problems,
+  16 seeds, 40 rounds: 188 and 191 of 400 before, 182 and 180 after (seeds
+  1 and 101). All problems with 8 seeds: 844 and 845 of 992. The nested
+  problems did not improve: `ratio_of_roots` 1 and 0 of 32,
+  `continued_fraction_of_depth_3` 1 and 1, `root_plus_ratio` 2 and 2. The
+  best shape of the first step is often not the correct outer shape, so
+  the second step starts from a wrong structure.
 - **Coefficient forms.** On `(a + 1) / (b^2 + 1)` and `3 sqrt(x + 2)`, 200
   rounds with 24 seeds recover the formula in about 60% of the runs with
   either coefficient form. `Coefficients::Whole` stays because the fit of
