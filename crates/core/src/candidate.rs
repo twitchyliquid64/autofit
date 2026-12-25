@@ -4,11 +4,12 @@ use std::fmt;
 use std::str::FromStr;
 use std::sync::Arc;
 
-use minicas::core::ast::{Node, NodeIndex};
+use minicas::core::ast::Node;
 
 use crate::analysis::Analysis;
 use crate::error::ModelError;
 use crate::evaluate::{Evaluated, Loss};
+use crate::expr::node_count;
 use crate::identity::CandidateSignature;
 use crate::objective::Objective;
 use crate::table::{Table, Values, is_trunk_name};
@@ -364,11 +365,7 @@ impl Candidate {
     /// Returns the number of nodes of the trunk expressions and the
     /// outputs. Each trunk expression counts one time.
     pub fn node_count(&self) -> usize {
-        self.trunk
-            .iter()
-            .chain(&self.outputs)
-            .map(|node| NodeIndex::new(node).node_count())
-            .sum()
+        self.trunk.iter().chain(&self.outputs).map(node_count).sum()
     }
 
     /// Returns the model of the candidate.
@@ -486,7 +483,7 @@ mod tests {
         [2f64.powi(-104), -3.0 * 2f64.powi(70), 1e-300, 6.02e23, 0.0]
             .into_iter()
             .for_each(|value| {
-                let node = crate::mutate::constant(value) * Node::var("x");
+                let node = crate::expr::constant(value) * Node::var("x");
                 let candidate = Candidate::from_parts(
                     Vec::new(),
                     vec![node, Node::var("y")],

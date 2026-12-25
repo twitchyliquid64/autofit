@@ -8,15 +8,16 @@
 //! tests that directly with linear regressions. The regression of a ratio
 //! is the regression of the `Ratio` strategy.
 
-use minicas::core::ast::{Node, NodeIndex};
+use minicas::core::ast::Node;
 use rand::seq::SliceRandom;
 
 use super::ratio::ratios_of;
-use super::regression::{Feature, Regression, Use, all_values, terms};
+use super::regression::{Feature, Regression, Use, terms};
 use super::similar::sampled_rows;
 use super::{Context, pick_index};
 use crate::candidate::{Candidate, Scored, trunk_name};
-use crate::evaluate::values;
+use crate::evaluate::{all_values, values};
+use crate::expr::{node_count, uses_variable};
 use crate::finish::drop_unused_trunk;
 use crate::identity::inline_trunk;
 use crate::rng::SearchRng;
@@ -30,10 +31,6 @@ const MIN_NODES: usize = 3;
 
 /// The part of the loss of an output that one node is worth.
 const NODE_COST: f64 = 1e-3;
-
-fn node_count(node: &Node) -> usize {
-    NodeIndex::new(node).node_count()
-}
 
 /// Returns the candidate with one output or one trunk expression as the
 /// shared expression, and with each other output replaced by a sum of terms
@@ -137,7 +134,7 @@ pub(super) fn propose(
                     let score = loss + NODE_COST * node_count(&node) as f64;
                     (node, score)
                 })
-                .filter(|(node, score)| *score < old && node.variables().any(|v| v.ident() == name))
+                .filter(|(node, score)| *score < old && uses_variable(node, &name))
                 .min_by(|a, b| a.1.total_cmp(&b.1))
                 .map(|(node, _)| (k, node))
         })

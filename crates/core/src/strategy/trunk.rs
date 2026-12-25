@@ -4,15 +4,16 @@
 use std::collections::BTreeMap;
 
 use minicas::core::Path;
-use minicas::core::ast::{Binary, Node, NodeIndex, Order};
+use minicas::core::ast::{Node, NodeIndex};
 use minicas::stats::StructureKey;
 use rand::seq::IndexedRandom;
 
 use super::Context;
 use crate::candidate::{Candidate, trunk_name};
 use crate::evaluate::values;
+use crate::expr::{affine, constant, is_real, node_count, substitute};
 use crate::finish::drop_unused_trunk;
-use crate::mutate::{constant, is_real, mutate, random_expression};
+use crate::mutate::{mutate, random_expression};
 use crate::rng::SearchRng;
 use crate::table::is_trunk_name;
 
@@ -84,7 +85,7 @@ pub(super) fn hoist(
                 let eligible = is_real(part)
                     && part.as_const().is_none()
                     && !uses_trunk(part)
-                    && NodeIndex::new(part).node_count() >= MIN_HOIST_NODES;
+                    && node_count(part) >= MIN_HOIST_NODES;
                 if let (true, Some(path)) = (eligible, index.path(id)) {
                     groups.entry(StructureKey::of(part)).or_default().push((
                         output,
@@ -110,7 +111,7 @@ pub(super) fn hoist(
             let variable = Node::var(name.as_str());
             let replacement = match affine_fit(&first_values, &values(part, inputs)) {
                 Some((offset, scale)) if (offset, scale) != (0.0, 1.0) => {
-                    Binary::add(Binary::mul(constant(scale), variable), constant(offset)).into()
+                    affine(scale, variable, offset)
                 }
                 _ => variable,
             };
@@ -143,15 +144,7 @@ pub(super) fn inline(candidate: &Candidate, rng: &mut SearchRng) -> Option<Candi
     let outputs = candidate
         .outputs()
         .iter()
-        .map(|output| {
-            let mut output = output.clone();
-            output.walk_mut(Order::Pre, &mut |n| {
-                if n.as_var().is_some_and(|var| var.ident() == name) {
-                    *n = expression.clone();
-                }
-            });
-            output
-        })
+        .map(|output| substitute(output, |used| (used == name).then(|| expression.clone())))
         .collect();
     let inlined = Candidate::from_parts(
         candidate.trunk().to_vec(),
@@ -177,8 +170,8 @@ pub(super) fn new(
     let name = trunk_name(candidate.trunk().len());
     let outputs: Vec<usize> = (0..candidate.outputs().len()).collect();
     let output = *outputs.choose(rng)?;
-    let term = Binary::mul(constant(NEW_COEFFICIENT), Node::var(name.as_str()));
-    let changed = Binary::add(candidate.outputs()[output].clone(), term).into();
+    let term = constant(NEW_COEFFICIENT) * Node::var(name.as_str());
+    let changed = candidate.outputs()[output].clone() + term;
     let trunk = candidate
         .trunk()
         .iter()

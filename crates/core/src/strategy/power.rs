@@ -26,8 +26,8 @@ use minicas::core::ast::{Binary, Node};
 use minicas::stats::Batch;
 use rand::seq::SliceRandom;
 
-use crate::joint_fit::solve_cholesky;
-use crate::mutate::constant;
+use crate::expr::constant;
+use crate::linalg::{dot, solve_cholesky};
 use crate::rng::SearchRng;
 
 /// The largest denominator of an exponent.
@@ -231,7 +231,6 @@ fn sign(targets: &[f64]) -> Option<f64> {
 /// a sum of the regressors, or `None` if the normal equations have no
 /// solution.
 fn least_squares(regressors: &[Vec<f64>], targets: &[f64]) -> Option<Vec<f64>> {
-    let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
     let matrix: Vec<Vec<f64>> = regressors
         .iter()
         .enumerate()

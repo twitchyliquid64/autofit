@@ -20,16 +20,17 @@
 //! `1 / (x + m)` from a list of values of `m`. The fit of the constants in
 //! the post-processing then finds the exact `m`.
 
-use minicas::core::ast::{Binary, BinaryOp, Node};
+use minicas::core::ast::{Binary, Node};
 use minicas::stats::Batch;
 use rand::RngExt;
 use rand::seq::SliceRandom;
 
-use super::regression::{Feature, Regression, Term, Use, all_values, roots, terms};
+use super::regression::{Feature, Regression, Term, Use, roots, terms};
 use super::similar::sampled_rows;
 use super::{Context, Offspring, Site};
 use crate::candidate::Scored;
-use crate::mutate::constant;
+use crate::evaluate::all_values;
+use crate::expr::{constant, without_a_term};
 use crate::rng::SearchRng;
 
 /// The largest number of columns that the terms of one proposal use.
@@ -242,32 +243,6 @@ impl Sample {
 /// the targets. Each term has one value for each target.
 pub(super) fn ratios_of(terms: Vec<Term>, targets: Vec<f64>, rng: &mut SearchRng) -> Vec<Node> {
     Sample { terms, targets }.ratios(Form::Plain, rng)
-}
-
-/// Returns the terms of the sum. An expression that is not an addition is
-/// one term.
-fn addends(node: &Node) -> Vec<&Node> {
-    match node.as_binary() {
-        Some(sum) if sum.op() == BinaryOp::Add => [addends(sum.lhs()), addends(sum.rhs())].concat(),
-        _ => vec![node],
-    }
-}
-
-/// Returns the expression without one random term, if it is a sum. With the
-/// same probability as each term, returns the expression unchanged.
-pub(super) fn without_a_term(node: &Node, rng: &mut SearchRng) -> Node {
-    let terms = addends(node);
-    let removed = rng.random_range(0..=terms.len());
-    if terms.len() == 1 || removed == terms.len() {
-        return node.clone();
-    }
-    terms
-        .into_iter()
-        .enumerate()
-        .filter(|(i, _)| *i != removed)
-        .map(|(_, term)| term.clone())
-        .reduce(|sum, term| sum + term)
-        .expect("a sum has at least two terms")
 }
 
 /// Returns the expressions that can replace `node`, for the targets of the

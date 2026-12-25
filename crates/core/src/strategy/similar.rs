@@ -9,13 +9,14 @@
 use std::ops::Range;
 
 use minicas::core::Path;
-use minicas::core::ast::{Binary, Node, NodeId, NodeIndex};
+use minicas::core::ast::{Node, NodeId, NodeIndex};
 use minicas::stats::{Batch, Program};
 
 use super::{Context, pick_weighted};
 use crate::candidate::{Candidate, trunk_name};
 use crate::evaluate::values;
-use crate::mutate::{constant, is_real};
+use crate::expr::{affine, is_real};
+use crate::linalg::dot;
 use crate::rng::SearchRng;
 use crate::table::is_trunk_name;
 
@@ -64,7 +65,7 @@ impl Profile {
 
     /// Returns the correlation of the two columns.
     pub(super) fn correlation(&self, other: &Self) -> f64 {
-        self.unit.iter().zip(&other.unit).map(|(a, b)| a * b).sum()
+        dot(&self.unit, &other.unit)
     }
 
     /// Returns the replacement for the expression `other`: the least
@@ -77,8 +78,7 @@ impl Profile {
         if (scale - 1.0).abs() < ROUNDING && offset.abs() < ROUNDING * other.norm {
             return Some(variable);
         }
-        (scale.is_finite() && offset.is_finite())
-            .then(|| Binary::add(Binary::mul(constant(scale), variable), constant(offset)).into())
+        (scale.is_finite() && offset.is_finite()).then(|| affine(scale, variable, offset))
     }
 }
 

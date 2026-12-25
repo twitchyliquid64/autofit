@@ -7,6 +7,7 @@ use rand::seq::IndexedRandom;
 
 use super::{Context, Offspring, Site};
 use crate::candidate::Candidate;
+use crate::expr::replace_at;
 use crate::rng::SearchRng;
 
 /// Returns the value of the constant that makes its parent operation have
@@ -52,12 +53,7 @@ pub(super) fn propose(
         .iter()
         .filter_map(|(id, weight)| neutral_value(node, &index, *id).map(|v| (*id, *weight, v)))
         .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
-        .and_then(|(id, _, value)| {
-            let path = index.path(id)?;
-            let mut changed = node.clone();
-            *changed.get_mut(path.iter())? = Node::constant(value);
-            Some(changed)
-        })
+        .and_then(|(id, _, value)| replace_at(node, index.path(id)?, Node::constant(value)))
         .map(|changed| vec![Offspring::normal(site.replace(candidate, changed))])
         .unwrap_or_default()
 }

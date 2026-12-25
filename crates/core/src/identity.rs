@@ -5,11 +5,12 @@
 //! with the trunk expressions inlined, so a subexpression that moves into
 //! the trunk does not change the identity.
 
-use minicas::core::ast::{Node, Order};
+use minicas::core::ast::Node;
 use minicas::rules::Cancellation;
 use minicas::stats::{StructureKey, StructureSignature};
 
 use crate::candidate::{Candidate, trunk_name};
+use crate::expr::{node_count, substitute};
 use crate::finish::{shorten_constants, simplify};
 
 /// The largest number of nodes of an inlined output that the identity
@@ -22,25 +23,14 @@ use crate::finish::{shorten_constants, simplify};
 /// structure as such an output.
 const MAX_SIMPLIFIED_NODES: usize = 100;
 
-/// Returns the number of nodes of the expression.
-fn node_count(node: &Node) -> usize {
-    1 + node.children().map(node_count).sum::<usize>()
-}
-
 /// Returns the expression with each use of a trunk expression replaced by
 /// the expression.
 pub(crate) fn inline_trunk(node: &Node, trunk: &[Node]) -> Node {
     let names: Vec<String> = (0..trunk.len()).map(trunk_name).collect();
-    let mut node = node.clone();
-    node.walk_mut(Order::Pre, &mut |n| {
-        let position = n
-            .as_var()
-            .and_then(|var| names.iter().position(|name| name == var.ident()));
-        if let Some(i) = position {
-            *n = trunk[i].clone();
-        }
-    });
-    node
+    substitute(node, |name| {
+        let index = names.iter().position(|used| used == name)?;
+        Some(trunk[index].clone())
+    })
 }
 
 /// Returns the outputs of the candidate with each use of a trunk

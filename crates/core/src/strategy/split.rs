@@ -6,7 +6,7 @@ use minicas::stats::residual_splits;
 
 use super::{Context, Offspring, Site, pick_weighted};
 use crate::candidate::Scored;
-use crate::mutate::constant;
+use crate::expr::constant;
 use crate::rng::SearchRng;
 
 /// Returns candidates where one expression `e` becomes

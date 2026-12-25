@@ -23,8 +23,8 @@ use rand::seq::IndexedRandom;
 
 use super::{Context, Offspring};
 use crate::candidate::{Candidate, Scored, trunk_name};
-use crate::evaluate::values;
-use crate::mutate::constant;
+use crate::evaluate::all_values;
+use crate::expr::constant;
 use crate::rng::SearchRng;
 
 /// The axis letters of a point, in order.
@@ -238,9 +238,7 @@ fn choices_for(
     let batches = ctx.evaluation.batches(candidate).ok()?;
     let batch = &batches[output];
     let targets = batch.targets()?;
-    let d: Vec<f64> = values(expression, batch)
-        .into_iter()
-        .collect::<Option<_>>()?;
+    let d = all_values(expression, batch)?;
     let mean = d.iter().map(|d| d.abs()).sum::<f64>() / d.len() as f64;
     if !(mean > 0.0 && mean.is_finite()) {
         return None;
@@ -346,10 +344,7 @@ fn shared_choices(
     let Ok(batches) = ctx.evaluation.batches(candidate) else {
         return Vec::new();
     };
-    let Some(q) = values(quantity, &batches[output])
-        .into_iter()
-        .collect::<Option<Vec<f64>>>()
-    else {
+    let Some(q) = all_values(quantity, &batches[output]) else {
         return Vec::new();
     };
     let c = q.iter().map(|q| q.abs()).sum::<f64>() / q.len() as f64;

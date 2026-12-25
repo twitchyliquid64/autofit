@@ -5,7 +5,7 @@ use rand::seq::IndexedRandom;
 
 use super::{Context, Offspring};
 use crate::candidate::{Candidate, trunk_name};
-use crate::mutate::is_real;
+use crate::expr::{is_real, node_count, replace_at};
 use crate::rng::SearchRng;
 use crate::table::is_trunk_name;
 
@@ -45,13 +45,11 @@ pub(super) fn propose(
     let Some(path) = targets.choose(rng).and_then(|id| index.path(*id)) else {
         return Vec::new();
     };
-    let mut changed = node.clone();
-    let Some(target) = changed.get_mut(path.iter()) else {
+    let Some(changed) = replace_at(node, path, part.clone()) else {
         return Vec::new();
     };
-    *target = part.clone();
     let valid = changed != *node
-        && NodeIndex::new(&changed).node_count() <= ctx.options.node_limit()
+        && node_count(&changed) <= ctx.options.node_limit()
         && typecheck(&changed).is_ok();
     if valid {
         vec![Offspring::normal(candidate.with_output(output, changed))]

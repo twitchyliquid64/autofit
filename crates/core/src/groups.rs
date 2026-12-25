@@ -14,6 +14,7 @@
 
 use rayon::prelude::*;
 
+use crate::linalg::dot;
 use crate::table::{Input, Output, Table, Values};
 
 /// The largest number of rows for the estimates. The time of one estimate is
@@ -59,11 +60,6 @@ const MIN_VARIANCE: f64 = 1e-3;
 
 /// A symmetric matrix with one row and one column for each row of the table.
 type Matrix = Vec<Vec<f64>>;
-
-/// Returns the sum of the products of the values.
-fn dot(a: &[f64], b: &[f64]) -> f64 {
-    a.iter().zip(b).map(|(a, b)| a * b).sum()
-}
 
 /// Returns the mean of the values.
 fn mean(values: &[f64]) -> f64 {

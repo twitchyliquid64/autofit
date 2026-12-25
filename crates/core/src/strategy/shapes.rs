@@ -6,17 +6,16 @@
 //! calculates these values, fits an expression of each shape to them, and
 //! compares the results on rows that the fits do not use.
 
-use minicas::core::ast::{Node, NodeIndex, Order};
+use minicas::core::ast::Node;
 use minicas::stats::{Batch, BlockEvaluator, Pass, Program};
 use rand::RngExt;
 
-use super::ratio::without_a_term;
 use super::scan::{NODE_COST, SHAPES};
 use super::{Context, Offspring};
 use crate::candidate::{Candidate, Scored, trunk_name};
-use crate::evaluate::values;
+use crate::evaluate::{all_values, values};
+use crate::expr::{is_real, node_count, substitute, without_a_term};
 use crate::focus::{Focus, choose_path};
-use crate::mutate::is_real;
 use crate::rng::SearchRng;
 
 /// The probability that the new expression is a term that the strategy adds
@@ -55,13 +54,7 @@ fn with_part(node: &Node, focus: Option<&Focus>, rng: &mut SearchRng) -> Option<
 /// of the part.
 fn filled(output: &Node, part: &Node) -> Node {
     let name = trunk_name(PART);
-    let mut node = output.clone();
-    node.walk_mut(Order::Pre, &mut |n| {
-        if n.as_var().is_some_and(|var| var.ident() == name) {
-            *n = part.clone();
-        }
-    });
-    node
+    substitute(output, |variable| (variable == name).then(|| part.clone()))
 }
 
 /// The state of the solution for one row.
@@ -124,7 +117,7 @@ fn needed(
     ctx: &Context<'_>,
 ) -> Option<(Vec<f64>, Vec<f64>)> {
     let targets = batch.targets()?;
-    let start: Vec<f64> = values(present, batch).into_iter().collect::<Option<_>>()?;
+    let start = all_values(present, batch)?;
     let name = trunk_name(PART);
     let columns: Vec<(String, Vec<f64>)> = (0..candidate.trunk().len())
         .map(trunk_name)
@@ -255,7 +248,7 @@ fn propose_nodes(
             .try_fold(0.0, |sum, ((value, y), _)| {
                 Some(sum + scale * (value? - y).powi(2))
             })?;
-        let nodes = NodeIndex::new(node).node_count() as f64;
+        let nodes = node_count(node) as f64;
         loss.is_finite().then_some(loss + NODE_COST * nodes)
     };
     let mut found: Vec<(f64, Node)> = SHAPES

@@ -3,11 +3,12 @@
 use std::borrow::Cow;
 
 use minicas::core::ast::{Binary, BinaryOp, Embed, Node, NodeIndex, Unary, typecheck};
-use minicas::core::{EnumTy, Path, Ty, TyValue};
+use minicas::core::{EnumTy, Path};
 use rand::RngExt;
 use rand::seq::IndexedRandom;
 
 use crate::candidate::trunk_name;
+use crate::expr::{constant, is_real, node_count};
 use crate::focus::{Focus, choose_path};
 use crate::rng::SearchRng;
 use crate::strategy::{Point, pick_index, points};
@@ -69,15 +70,6 @@ impl Variables {
         variables.reals.extend((0..count).map(trunk_name));
         Cow::Owned(variables)
     }
-}
-
-/// Returns the constant with the exact value of the float.
-///
-/// # Panics
-///
-/// Panics if the value is NaN or infinite.
-pub(crate) fn constant(value: f64) -> Node {
-    Node::constant(TyValue::try_from(value).expect("the constant is finite"))
 }
 
 /// Returns a random constant `k / 4` in `[-2, 2]`, with `k` not zero. The
@@ -144,12 +136,6 @@ pub(crate) fn random_expression(rng: &mut SearchRng, variables: &Variables, dept
         7 => Binary::min(operand(rng), operand(rng)).into(),
         _ => Binary::max(operand(rng), operand(rng)).into(),
     }
-}
-
-/// Returns true if the node can have a real value. A comparison has a
-/// boolean value, and an edit must not change it to a real expression.
-pub(crate) fn is_real(node: &Node) -> bool {
-    !matches!(node.returns(), Some(Ty::Bool | Ty::Enum(_)))
 }
 
 /// Returns the path of a random node for which `select` is true, or `None`
@@ -468,9 +454,7 @@ pub(crate) fn mutate(
     let index = pick_index(rng, &EDITS.map(Edit::weight)).expect("the list of edits is not empty");
     let edit = EDITS[index];
     edit.apply(rng, node, variables, focus).filter(|result| {
-        result != node
-            && NodeIndex::new(result).node_count() <= max_nodes
-            && typecheck(result).is_ok()
+        result != node && node_count(result) <= max_nodes && typecheck(result).is_ok()
     })
 }
 

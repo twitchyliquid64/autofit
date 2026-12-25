@@ -19,13 +19,13 @@ use minicas::stats::Batch;
 use rand::RngExt;
 use rand::seq::SliceRandom;
 
-use super::ratio::without_a_term;
-use super::regression::{Feature, RIDGE, Regression, Term, Use, all_values};
+use super::regression::{Feature, RIDGE, Regression, Term, Use};
 use super::similar::sampled_rows;
 use super::{Context, Offspring, Site};
 use crate::candidate::Scored;
-use crate::joint_fit::solve_cholesky;
-use crate::mutate::constant;
+use crate::evaluate::all_values;
+use crate::expr::{constant, without_a_term};
+use crate::linalg::{dot, solve_cholesky};
 use crate::rng::SearchRng;
 
 /// The largest number of columns that the polynomials of one proposal use.
@@ -231,7 +231,7 @@ impl Design {
             .collect();
         let right: Vec<f64> = active.iter().map(|&i| sums.moments[i] / norms[i]).collect();
         let solution = solve_cholesky(&matrix, &right)?;
-        let explained: f64 = solution.iter().zip(&right).map(|(c, m)| c * m).sum();
+        let explained = dot(&solution, &right);
         let constants =
             active
                 .iter()
@@ -248,7 +248,7 @@ impl Design {
     fn predict(&self, constants: &[f64]) -> Vec<f64> {
         self.values
             .chunks(self.width)
-            .map(|phi| phi.iter().zip(constants).map(|(v, c)| v * c).sum())
+            .map(|phi| dot(phi, constants))
             .collect()
     }
 }

@@ -17,7 +17,7 @@ use super::similar::Profile;
 use super::{Context, Offspring, Site, pick_weighted};
 use crate::candidate::Candidate;
 use crate::evaluate::values;
-use crate::mutate::{constant, is_real};
+use crate::expr::{constant, is_real, replace_at};
 use crate::rng::SearchRng;
 
 /// The smallest square of the correlation between an operation and its
@@ -48,7 +48,7 @@ fn varies(node: &Node) -> bool {
 
 /// Returns the value of the expression for each row, or `None` if a row has
 /// no finite value.
-fn all_values(node: &Node, batch: &Batch) -> Option<Vec<f64>> {
+fn finite_values(node: &Node, batch: &Batch) -> Option<Vec<f64>> {
     values(node, batch)
         .into_iter()
         .map(|value| value.filter(|v| v.is_finite()))
@@ -76,13 +76,13 @@ fn linear_forms(node: &Node, batch: &Batch) -> Vec<(Node, f64)> {
     if !is_nonlinear(node) {
         return Vec::new();
     }
-    let Some(profile) = all_values(node, batch).and_then(|v| Profile::new(&v)) else {
+    let Some(profile) = finite_values(node, batch).and_then(|v| Profile::new(&v)) else {
         return Vec::new();
     };
     node.children()
         .filter(|operand| varies(operand))
         .filter_map(|operand| {
-            let other = Profile::new(&all_values(operand, batch)?)?;
+            let other = Profile::new(&finite_values(operand, batch)?)?;
             let explained = other.correlation(&profile).powi(2);
             let form = other.replacement(&profile, operand.clone())?;
             (explained >= MIN_LINEAR).then_some((form, explained))
@@ -109,7 +109,7 @@ fn limited(node: &Node) -> Vec<&Node> {
 /// nearest to the values `targets`, with the part of the variance that it
 /// explains.
 fn best_step(operand: &Node, targets: &[f64], batch: &Batch) -> Option<(Node, f64)> {
-    let mut rows: Vec<(f64, f64)> = all_values(operand, batch)?
+    let mut rows: Vec<(f64, f64)> = finite_values(operand, batch)?
         .into_iter()
         .zip(targets.iter().copied())
         .collect();
@@ -150,7 +150,7 @@ fn step_forms(node: &Node, batch: &Batch) -> Vec<(Node, f64)> {
     if !is_limit(node) {
         return Vec::new();
     }
-    let Some(targets) = all_values(node, batch) else {
+    let Some(targets) = finite_values(node, batch) else {
         return Vec::new();
     };
     limited(node)
@@ -196,11 +196,8 @@ fn propose(
         ctx.options.proposals_per_strategy,
     )
     .into_iter()
-    .filter_map(|replacement| {
-        let mut changed = node.clone();
-        *changed.get_mut(replacement.path.iter())? = replacement.node;
-        Some(Offspring::normal(site.replace(candidate, changed)))
-    })
+    .filter_map(|replacement| replace_at(node, &replacement.path, replacement.node))
+    .map(|changed| Offspring::normal(site.replace(candidate, changed)))
     .collect()
 }
 

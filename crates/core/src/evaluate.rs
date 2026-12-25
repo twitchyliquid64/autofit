@@ -100,6 +100,12 @@ pub(crate) fn values(node: &Node, batch: &Batch) -> Vec<Option<f64>> {
     values
 }
 
+/// Returns the value of the expression for each row of the batch, or `None`
+/// if a row has no real value.
+pub(crate) fn all_values(node: &Node, batch: &Batch) -> Option<Vec<f64>> {
+    values(node, batch).into_iter().collect()
+}
+
 /// The data that the evaluation of every candidate uses: the table, a
 /// batch of the inputs, and one batch for each output. A search builds it
 /// one time and all threads read it.

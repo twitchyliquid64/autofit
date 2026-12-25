@@ -118,7 +118,7 @@ pub(crate) fn choose_path(
 mod tests {
     use super::*;
     use crate::csv::{CsvOptions, read_csv};
-    use crate::mutate::is_real;
+    use crate::expr::is_real;
     use minicas::stats::{Batch, Loss};
     use rand::SeedableRng;
 
@@ -159,8 +159,8 @@ mod tests {
             .map(|(x, t)| (x - mx) * (t - mt))
             .sum();
         let scale = sxt / sxx;
-        crate::mutate::constant(scale) * Node::var("x")
-            + crate::mutate::constant(mt - scale * mx)
+        crate::expr::constant(scale) * Node::var("x")
+            + crate::expr::constant(mt - scale * mx)
             + Node::var("z")
     }
 

@@ -6,7 +6,7 @@ use minicas::core::ast::{Binary, Embed, Node};
 use minicas::stats::Batch;
 
 use super::regression::{Term, roots, terms};
-use crate::mutate::constant;
+use crate::expr::constant;
 
 /// The largest number of expressions that the shape returns.
 const MAX_RESULTS: usize = 2;

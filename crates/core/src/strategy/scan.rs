@@ -11,13 +11,14 @@
 
 use std::sync::Arc;
 
-use minicas::core::ast::{Binary, Node, NodeIndex};
+use minicas::core::ast::{Binary, Node};
 use minicas::stats::Batch;
 use rand::RngExt;
 
 use super::{pieces, power, ratio, scaled};
 use crate::candidate::{Candidate, trunk_name};
-use crate::evaluate::{Evaluation, values};
+use crate::evaluate::{Evaluation, all_values, values};
+use crate::expr::{node_count, uses_variable};
 use crate::rng::SearchRng;
 use crate::table::Table;
 
@@ -161,7 +162,7 @@ fn score(node: &Node, batch: &Batch, variance: f64) -> Option<f64> {
         .zip(targets)
         .try_fold(0.0, |sum, (value, y)| Some(sum + (value? - y).powi(2)))?;
     let loss = sum / (targets.len() as f64 * variance);
-    let nodes = NodeIndex::new(node).node_count() as f64;
+    let nodes = node_count(node) as f64;
     (loss <= MAX_LOSS).then_some(loss + NODE_COST * nodes)
 }
 
@@ -221,16 +222,16 @@ impl Rows<'_> {
     fn with_shared(&self, index: usize, shared: &Node, rng: &mut SearchRng) -> Option<(Node, f64)> {
         let batch = |table: &Table| {
             let inputs = table.batch_for(None, &[]).ok()?;
-            let column: Option<Vec<f64>> = values(shared, &inputs).into_iter().collect();
+            let column = all_values(shared, &inputs)?;
             table
-                .batch_for(Some(index), &[(trunk_name(0), column?)])
+                .batch_for(Some(index), &[(trunk_name(0), column)])
                 .ok()
         };
         let (fit, test) = (batch(self.fit)?, batch(self.test)?);
         let variance = self.evaluation.variances()[index];
         (0..SHARED_DRAWS)
             .flat_map(|_| ratio::whole(ratio::Part::Whole, &fit, rng))
-            .filter(|node| node.variables().any(|v| v.ident() == trunk_name(0)))
+            .filter(|node| uses_variable(node, &trunk_name(0)))
             .filter_map(|node| {
                 let score = score(&node, &test, variance)?;
                 Some((node, score))

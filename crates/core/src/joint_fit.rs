@@ -12,6 +12,7 @@ use minicas::stats::{Block, BlockEvaluator, Pass, Program, fittable_constants};
 
 use crate::candidate::{Candidate, trunk_name};
 use crate::evaluate::Evaluation;
+use crate::linalg::solve_cholesky;
 
 /// The damping at the start of the fit.
 const INITIAL_DAMPING: f64 = 1e-3;
@@ -412,42 +413,6 @@ impl<'a> Problem<'a> {
     }
 }
 
-/// Returns the solution `x` of `a x = b` for a symmetric positive definite
-/// matrix `a`, by the Cholesky decomposition, or `None` if `a` is not
-/// positive definite. The function does not read the values above the
-/// diagonal of `a`.
-pub(crate) fn solve_cholesky(a: &[Vec<f64>], b: &[f64]) -> Option<Vec<f64>> {
-    let n = b.len();
-    // The lower triangular factor `l` with `a = l l^T`.
-    let mut l = vec![vec![0.0; n]; n];
-    for i in 0..n {
-        for j in 0..=i {
-            let sum: f64 = l[i][..j].iter().zip(&l[j][..j]).map(|(x, y)| x * y).sum();
-            if i == j {
-                let d = a[i][i] - sum;
-                if !(d > 0.0 && d.is_finite()) {
-                    return None;
-                }
-                l[i][i] = d.sqrt();
-            } else {
-                l[i][j] = (a[i][j] - sum) / l[j][j];
-            }
-        }
-    }
-    // Solve `l y = b`, then `l^T x = y`.
-    let mut y = vec![0.0; n];
-    for i in 0..n {
-        let sum: f64 = l[i][..i].iter().zip(&y[..i]).map(|(x, v)| x * v).sum();
-        y[i] = (b[i] - sum) / l[i][i];
-    }
-    let mut x = vec![0.0; n];
-    for i in (0..n).rev() {
-        let sum: f64 = ((i + 1)..n).map(|k| l[k][i] * x[k]).sum();
-        x[i] = (y[i] - sum) / l[i][i];
-    }
-    Some(x)
-}
-
 /// Returns the step of one Levenberg-Marquardt iteration with the
 /// damping, or `None` if the damped matrix is not positive definite.
 fn step(linearisation: &Linearisation, damping: f64) -> Option<Vec<f64>> {
@@ -620,12 +585,5 @@ mod tests {
         let fitted = joint_fit(&start, &evaluation, 100, 1e-12).unwrap();
         let loss = evaluation.loss(&fitted).unwrap().total();
         assert!(loss < 1e-12, "{fitted} has the loss {loss}");
-    }
-
-    #[test]
-    fn solves_a_positive_definite_system() {
-        let a = vec![vec![4.0, 2.0], vec![2.0, 3.0]];
-        let x = solve_cholesky(&a, &[2.0, 1.0]).unwrap();
-        assert!((x[0] - 0.5).abs() < 1e-12 && x[1].abs() < 1e-12);
     }
 }

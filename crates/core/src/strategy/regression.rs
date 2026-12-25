@@ -2,11 +2,9 @@
 //! strategies that build an expression from the data use it.
 
 use minicas::core::ast::{Binary, Node};
-use minicas::stats::Batch;
 
-use crate::evaluate::values;
-use crate::joint_fit::solve_cholesky;
-use crate::mutate::constant;
+use crate::expr::constant;
+use crate::linalg::{dot, inverse_cholesky, solve_cholesky};
 
 /// The number of terms after the forward selection.
 const FORWARD_TERMS: usize = 6;
@@ -151,10 +149,6 @@ impl Feature {
     }
 }
 
-fn dot(a: &[f64], b: &[f64]) -> f64 {
-    a.iter().zip(b).map(|(x, y)| x * y).sum()
-}
-
 /// The regression of `z` on the features.
 pub(super) struct Regression {
     features: Vec<Feature>,
@@ -297,54 +291,6 @@ impl Regression {
             })
             .reduce(|sum, term| Some(sum? + term?))?
     }
-}
-
-/// Returns the inverse of a symmetric positive definite matrix by the
-/// Cholesky decomposition, or `None` if the matrix is not positive
-/// definite.
-fn inverse_cholesky(a: &[Vec<f64>]) -> Option<Vec<Vec<f64>>> {
-    let n = a.len();
-    // The lower triangular factor `l` with `a = l l^T`.
-    let mut l = vec![vec![0.0; n]; n];
-    for i in 0..n {
-        for j in 0..=i {
-            let sum: f64 = l[i][..j].iter().zip(&l[j][..j]).map(|(x, y)| x * y).sum();
-            if i == j {
-                let d = a[i][i] - sum;
-                if !(d > 0.0 && d.is_finite()) {
-                    return None;
-                }
-                l[i][i] = d.sqrt();
-            } else {
-                l[i][j] = (a[i][j] - sum) / l[j][j];
-            }
-        }
-    }
-    // The inverse of `l`, which is also lower triangular.
-    let mut m = vec![vec![0.0; n]; n];
-    for i in 0..n {
-        m[i][i] = 1.0 / l[i][i];
-        for j in 0..i {
-            let sum: f64 = (j..i).map(|k| l[i][k] * m[k][j]).sum();
-            m[i][j] = -sum / l[i][i];
-        }
-    }
-    // The inverse of `a` is `m^T m`.
-    Some(
-        (0..n)
-            .map(|i| {
-                (0..n)
-                    .map(|j| (i.max(j)..n).map(|k| m[k][i] * m[k][j]).sum())
-                    .collect()
-            })
-            .collect(),
-    )
-}
-
-/// Returns the value of the expression for each row, or `None` if a row has
-/// no real value.
-pub(super) fn all_values(node: &Node, batch: &Batch) -> Option<Vec<f64>> {
-    values(node, batch).into_iter().collect()
 }
 
 #[cfg(test)]

@@ -5,7 +5,7 @@ use std::ops::AddAssign;
 use std::time::{Duration, Instant};
 
 use minicas::core::TyValue;
-use minicas::core::ast::{Coefficients, Node, NodeIndex, Order, fold};
+use minicas::core::ast::{Coefficients, Node, Order, fold};
 use minicas::rules::{Cancellation, RuleSet, SimplifyError, SimplifyOptions, simplify_with};
 use minicas::stats::{
     Batch, BatchTrace, ExprStats, FitOptions, Loss, Parameters, fit_constants, fittable_constants,
@@ -15,8 +15,8 @@ use rand::RngExt;
 
 use crate::candidate::{Candidate, Scored, trunk_name};
 use crate::evaluate::Evaluation;
+use crate::expr::{constant, node_count, substitute, uses_variable};
 use crate::joint_fit::{JointFitError, joint_fit};
-use crate::mutate::constant;
 use crate::objective::Objective;
 use crate::rng::SearchRng;
 use crate::strategy::{StrategyOptions, tune_all};
@@ -343,7 +343,7 @@ pub(crate) fn drop_unused_trunk(candidate: &Candidate) -> Candidate {
             candidate
                 .outputs()
                 .iter()
-                .any(|output| output.variables().any(|var| var.ident() == name))
+                .any(|output| uses_variable(output, name))
         })
         .collect();
     if used.iter().all(|u| *u) {
@@ -370,17 +370,10 @@ pub(crate) fn drop_unused_trunk(candidate: &Candidate) -> Candidate {
         .outputs()
         .iter()
         .map(|output| {
-            let mut output = output.clone();
-            output.walk_mut(Order::Pre, &mut |n| {
-                let new_name = n
-                    .as_var()
-                    .and_then(|var| names.iter().position(|name| name == var.ident()))
-                    .and_then(|i| renamed[i].clone());
-                if let Some(name) = new_name {
-                    *n = Node::var(name);
-                }
-            });
-            output
+            substitute(output, |name| {
+                let index = names.iter().position(|old| old == name)?;
+                renamed[index].as_deref().map(Node::var)
+            })
         })
         .collect();
     Candidate::from_parts(trunk, outputs, candidate.shared_names().clone())
@@ -513,7 +506,7 @@ pub(crate) fn finish(
             .trunk()
             .iter()
             .chain(prepared.outputs())
-            .any(|node| NodeIndex::new(node).node_count() > options.node_limit());
+            .any(|node| node_count(node) > options.node_limit());
     events.times.prepare += start.elapsed();
     if too_large {
         events.too_large += 1;
