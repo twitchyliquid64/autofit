@@ -409,6 +409,20 @@ new result here, with the problems, the seeds, the rounds and the numbers.
 - **Breakpoints of `Pieces` from the residuals** were not tried: a
   condition already tries 15 positions on each column and on the sums,
   differences and products of two columns.
+- **Probation after stagnation.** When the best score did not improve by
+  1 % for `patience` rounds, a candidate from a strategy that changes the
+  structure (`Shapes`, `Ratio`, `Pieces`, `Dependence`, `Split`,
+  `Crossover` and the trunk strategies) could replace a non-elite member
+  with a score up to `1 + tolerance` times worse. Such a candidate was on
+  probation for some rounds: a new niche could not evict it, and at most
+  10 % of the population was on probation. 25 hard problems, 16 seeds, 40
+  rounds (seeds 1 and 101): 208 and 211 of 400 without, 205 and 204 with
+  patience 5, tolerance 0.5 and 5 rounds, 203 and 210 with patience 5,
+  tolerance 2 and 8 rounds. The rule was active: with 4 seeds,
+  `category_scale_on_a_root` had 88 stagnant rounds of 160 and 196
+  candidates on probation, `root_plus_ratio` 75 and 172,
+  `two_outputs_with_a_shared_ratio` 35 and 90. The intermediate
+  expressions survive, but no strategy makes the second step from them.
 - **A nested shape in `Shapes`.** With the probability 0.5, `Shapes` took
   its best new expression (even if worse than the output), put the
   unknown in the place of a random subexpression of the new part, and fit
