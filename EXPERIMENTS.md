@@ -130,6 +130,12 @@ new result here, with the problems, the seeds, the rounds and the numbers.
   more CPU time. `zigzag_of_5_pieces` went from 4 to 2, but on 16 new
   seeds it went from 9 to 11, and four other problems with one less
   recovery had none less on new seeds.
+- **A power of a linear function in the power-law shape.** For each
+  exponent of the list, a regression of `y^(1/p)` on the columns gives
+  `(c0 + c1 * a + ...)^p`. 25 hard problems, 16 seeds, 40 rounds: 173 and
+  173 of 400 before, 188 and 191 after (seeds 1 and 101), with the same
+  CPU time. `power_of_a_sum` went from 0 to 16 of 16. `exponential` did not
+  change: a power of `x + m` does not reach its target.
 - **Tune the thresholds after the fit.** With 4 seconds for each run on
   two problems with a condition, 44 of 48 runs recovered the formula with
   this step and 36 of 48 without. `tune_thresholds` of minicas 0.5.4 finds

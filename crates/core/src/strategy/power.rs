@@ -7,7 +7,7 @@
 //! neighbours, and the search does not leave it. This shape estimates the
 //! exponent from the targets and writes it as an exact fraction.
 //!
-//! The shape has two forms:
+//! The shape has three forms:
 //!
 //! - A product of powers of the columns, `c * x^p * z^q`. A linear
 //!   regression of `ln |y|` on the `ln x` of each column gives the
@@ -16,6 +16,11 @@
 //!   column, or a product or a quotient of two columns. The exponent comes
 //!   from a list of fractions: the exponent with the smallest error of a
 //!   linear regression of `y` on `w^p` is the result.
+//! - A power of a linear function of the columns, `(c0 + c1 * x + ...)^p`.
+//!   For each exponent of the list, a linear regression of `y^(1/p)` on the
+//!   columns gives the linear function. The exponent with the smallest
+//!   error of `y` is the result. With one column, this form is a power of a
+//!   shifted column, such as `(x + m)^p`.
 
 use minicas::core::ast::{Binary, Node};
 use minicas::stats::Batch;
@@ -188,67 +193,117 @@ pub(super) fn expressions(batch: &Batch, rng: &mut SearchRng) -> Vec<Node> {
     let step = targets.len().div_ceil(MAX_ROWS).max(1);
     let sample = |values: &[f64]| values.iter().step_by(step).copied().collect::<Vec<f64>>();
     let targets = sample(targets);
-    let mut columns: Vec<(&str, Vec<f64>)> = batch
+    let mut real: Vec<(&str, Vec<f64>)> = batch
         .names()
         .filter_map(|name| Some((name, sample(batch.column(name)?))))
-        .filter(|(_, x)| x.iter().all(|v| *v > 0.0 && v.is_finite()))
+        .filter(|(_, x)| x.iter().all(|v| v.is_finite()))
         .collect();
-    columns.shuffle(rng);
-    columns.truncate(MAX_COLUMNS);
-    let mut bases = bases(&columns);
+    real.shuffle(rng);
+    real.truncate(MAX_COLUMNS);
+    let positive: Vec<(&str, Vec<f64>)> = real
+        .iter()
+        .filter(|(_, x)| x.iter().all(|v| *v > 0.0))
+        .cloned()
+        .collect();
+    let mut bases = bases(&positive);
     bases.shuffle(rng);
     bases.truncate(MAX_BASES);
-    product(&columns, &targets)
+    product(&positive, &targets)
         .into_iter()
         .chain(offset(&bases, &targets))
+        .chain(power_of_a_sum(&real, &targets))
         .collect()
+}
+
+/// Returns the sign of the targets: 1 if each target is positive, -1 if
+/// each target is negative, or `None` if not.
+fn sign(targets: &[f64]) -> Option<f64> {
+    if targets.iter().all(|y| *y > 0.0) {
+        Some(1.0)
+    } else if targets.iter().all(|y| *y < 0.0) {
+        Some(-1.0)
+    } else {
+        None
+    }
+}
+
+/// Returns the coefficients of the least squares solution of `targets` as
+/// a sum of the regressors, or `None` if the normal equations have no
+/// solution.
+fn least_squares(regressors: &[Vec<f64>], targets: &[f64]) -> Option<Vec<f64>> {
+    let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+    let matrix: Vec<Vec<f64>> = regressors
+        .iter()
+        .enumerate()
+        .map(|(i, a)| {
+            regressors
+                .iter()
+                .enumerate()
+                .map(|(j, b)| if i == j { dot(a, b) + RIDGE } else { dot(a, b) })
+                .collect()
+        })
+        .collect();
+    let right: Vec<f64> = regressors.iter().map(|a| dot(a, targets)).collect();
+    solve_cholesky(&matrix, &right)
+}
+
+/// Returns the power of a linear function of the columns, times the sign
+/// of the targets, that approximates the targets with the smallest squared
+/// error. The exponents are the exponents of [`fractions`]. Returns `None`
+/// if the targets do not all have the same sign, or if no linear function
+/// is positive in each row.
+fn power_of_a_sum(columns: &[(&str, Vec<f64>)], targets: &[f64]) -> Option<Node> {
+    let sign = sign(targets)?;
+    let regressors: Vec<Vec<f64>> = std::iter::once(vec![1.0; targets.len()])
+        .chain(columns.iter().map(|(_, x)| x.clone()))
+        .collect();
+    let (_, exponent, coefficients) = fractions()
+        .filter_map(|exponent| {
+            let p = exponent.value();
+            let inner: Vec<f64> = targets.iter().map(|y| (sign * y).powf(1.0 / p)).collect();
+            let coefficients = least_squares(&regressors, &inner)?;
+            let error = (0..targets.len()).try_fold(0.0, |sum, row| {
+                let value: f64 = regressors
+                    .iter()
+                    .zip(&coefficients)
+                    .map(|(x, c)| c * x[row])
+                    .sum();
+                (value > 0.0).then(|| sum + (sign * value.powf(p) - targets[row]).powi(2))
+            })?;
+            error.is_finite().then_some((error, exponent, coefficients))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))?;
+    let sum = columns
+        .iter()
+        .zip(&coefficients[1..])
+        .map(|((name, _), c)| constant(*c) * Node::var(*name))
+        .fold(constant(coefficients[0]), |sum, term| sum + term);
+    let power = exponent.apply(sum);
+    Some(if sign > 0.0 {
+        power
+    } else {
+        constant(-1.0) * power
+    })
 }
 
 /// Returns the product of powers of the columns, times a constant, that
 /// approximates the targets. Returns `None` if the targets do not all have
 /// the same sign, or if each exponent is near zero.
 fn product(columns: &[(&str, Vec<f64>)], targets: &[f64]) -> Option<Node> {
-    let sign = if targets.iter().all(|y| *y > 0.0) {
-        1.0
-    } else if targets.iter().all(|y| *y < 0.0) {
-        -1.0
-    } else {
-        return None;
-    };
+    let sign = sign(targets)?;
     if columns.is_empty() {
         return None;
     }
     // The regressors are 1 and the logarithm of each column.
-    let regressors: Vec<Vec<f64>> = std::iter::once(vec![0.0; targets.len()])
+    let regressors: Vec<Vec<f64>> = std::iter::once(vec![1.0; targets.len()])
         .chain(
             columns
                 .iter()
                 .map(|(_, x)| x.iter().map(|v| v.ln()).collect()),
         )
         .collect();
-    let value = |k: usize, row: usize| if k == 0 { 1.0 } else { regressors[k][row] };
     let logs: Vec<f64> = targets.iter().map(|y| (sign * y).ln()).collect();
-    let matrix: Vec<Vec<f64>> = (0..regressors.len())
-        .map(|i| {
-            (0..regressors.len())
-                .map(|j| {
-                    let sum: f64 = (0..targets.len())
-                        .map(|row| value(i, row) * value(j, row))
-                        .sum();
-                    if i == j { sum + RIDGE } else { sum }
-                })
-                .collect()
-        })
-        .collect();
-    let right: Vec<f64> = (0..regressors.len())
-        .map(|i| {
-            logs.iter()
-                .enumerate()
-                .map(|(row, l)| value(i, row) * l)
-                .sum()
-        })
-        .collect();
-    let solution = solve_cholesky(&matrix, &right)?;
+    let solution = least_squares(&regressors, &logs)?;
     let factors: Vec<(&[f64], Node, Exponent)> = columns
         .iter()
         .zip(&solution[1..])
@@ -422,6 +477,20 @@ mod tests {
     #[test]
     fn finds_a_negative_exponent() {
         let batch = batch(|a, _| 3.0 - 2.0 * a.powf(-2.0 / 3.0));
+        let error = best_error(&batch);
+        assert!(error < 1e-20, "{error}");
+    }
+
+    #[test]
+    fn finds_a_power_of_a_sum() {
+        let batch = batch(|a, b| (a + 2.0 * b).powf(0.75));
+        let error = best_error(&batch);
+        assert!(error < 1e-20, "{error}");
+    }
+
+    #[test]
+    fn finds_a_power_of_a_shifted_column() {
+        let batch = batch(|a, _| -3.0 * (a - 0.3).powf(1.5));
         let error = best_error(&batch);
         assert!(error < 1e-20, "{error}");
     }
