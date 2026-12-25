@@ -379,6 +379,16 @@ new result here, with the problems, the seeds, the rounds and the numbers.
   terms, `lorentz_factor` went from 8 to 0 of 8 and `hill_curve` from 8 to
   2. The version that keeps the test gives no gain, so the limit stays 4.
   `continued_fraction_of_depth_3` did not improve with any version.
+- **The term to replace by the curvature gain.** `Ratio`, `Pieces` and
+  `Shapes` remove a uniform random term of a sum and fit the residuals. A
+  version chose the term by its curvature gain in half of the choices. 25
+  hard problems, 16 seeds, 40 rounds: 188 and 191 of 400 before, 195 and
+  181 after (seeds 1 and 101). All problems with 8 seeds: 844 and 858 of
+  992. The two seed sets of the hard problems disagree, so the change is
+  not kept.
+- **Breakpoints of `Pieces` from the residuals** were not tried: a
+  condition already tries 15 positions on each column and on the sums,
+  differences and products of two columns.
 - **Coefficient forms.** On `(a + 1) / (b^2 + 1)` and `3 sqrt(x + 2)`, 200
   rounds with 24 seeds recover the formula in about 60% of the runs with
   either coefficient form. `Coefficients::Whole` stays because the fit of
