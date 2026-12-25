@@ -5,7 +5,7 @@ use minicas::core::ast::{BinaryOp, Node, NodeId, NodeIndex};
 use minicas::stats::{BatchTrace, RedundancyOptions, redundant_directions};
 use rand::seq::IndexedRandom;
 
-use super::{Context, Offspring, Site};
+use super::{Context, Site};
 use crate::candidate::Candidate;
 use crate::expr::replace_at;
 use crate::rng::SearchRng;
@@ -29,31 +29,25 @@ fn neutral_value(node: &Node, index: &NodeIndex, id: NodeId) -> Option<i64> {
 /// replaced by its neutral value. The strategy selects a redundant
 /// direction at random, then the constant with the largest weight in the
 /// direction that has a neutral value. The post-processing simplifies the
-/// result, which removes the operation.
+/// result, which removes the operation. Returns `None` if the expression
+/// has no such constant.
 pub(super) fn propose(
     candidate: &Candidate,
     site: Site,
     ctx: &Context<'_>,
     rng: &mut SearchRng,
-) -> Vec<Offspring> {
-    let Some(batch) = site.batch(candidate, ctx.evaluation) else {
-        return Vec::new();
-    };
+) -> Option<Candidate> {
+    let batch = site.batch(candidate, ctx.evaluation)?;
     let node = site.node(candidate);
     let trace = BatchTrace::collect(node, &batch);
-    let Ok(directions) = redundant_directions(&trace, &RedundancyOptions::default()) else {
-        return Vec::new();
-    };
-    let Some(direction) = directions.choose(rng) else {
-        return Vec::new();
-    };
+    let directions = redundant_directions(&trace, &RedundancyOptions::default()).ok()?;
+    let direction = directions.choose(rng)?;
     let index = NodeIndex::new(node);
-    direction
+    let (id, _, value) = direction
         .weights
         .iter()
         .filter_map(|(id, weight)| neutral_value(node, &index, *id).map(|v| (*id, *weight, v)))
-        .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
-        .and_then(|(id, _, value)| replace_at(node, index.path(id)?, Node::constant(value)))
-        .map(|changed| vec![Offspring::normal(site.replace(candidate, changed))])
-        .unwrap_or_default()
+        .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))?;
+    let changed = replace_at(node, index.path(id)?, Node::constant(value))?;
+    Some(site.replace(candidate, changed))
 }

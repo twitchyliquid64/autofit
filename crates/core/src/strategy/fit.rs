@@ -40,21 +40,24 @@ fn perturb(node: &Node, rng: &mut SearchRng) -> Option<Node> {
 
 /// Returns the candidate unchanged, for a fit with more iterations, and
 /// copies with random starting values for the constants of one
-/// expression. Returns nothing if the expression has no fittable constant.
+/// expression. Returns `None` if the expression has no fittable constant.
 ///
 /// A copy that reaches the same minimum has the same structure and a
 /// score that is not better, so the population rejects it.
-pub(super) fn propose(candidate: &Candidate, site: Site, rng: &mut SearchRng) -> Vec<Offspring> {
+pub(super) fn propose(
+    candidate: &Candidate,
+    site: Site,
+    rng: &mut SearchRng,
+) -> Option<Vec<Offspring>> {
     let node = site.node(candidate);
     if fittable_constants(node).is_empty() {
-        return Vec::new();
+        return None;
     }
     let long = Offspring {
         candidate: candidate.clone(),
         effort: FitEffort::Long,
     };
-    let restarts = (0..RESTARTS).filter_map(|_| {
-        perturb(node, rng).map(|start| Offspring::normal(site.replace(candidate, start)))
-    });
-    std::iter::once(long).chain(restarts).collect()
+    let starts = (0..RESTARTS).filter_map(|_| perturb(node, rng));
+    let restarts = site.offspring(candidate, starts);
+    Some(std::iter::once(long).chain(restarts).collect())
 }

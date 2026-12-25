@@ -2,7 +2,7 @@
 
 use minicas::stats::{SnapOptions, snap_constants};
 
-use super::{Context, Offspring, Site};
+use super::{Context, Site};
 use crate::candidate::Candidate;
 
 /// The increase of the mean loss that the strategy accepts. A model that
@@ -11,21 +11,14 @@ use crate::candidate::Candidate;
 const MAX_INCREASE: f64 = 1e-9;
 
 /// Returns the candidate with the constants of one expression replaced by
-/// simple fractions where the loss stays almost the same, or nothing if no
+/// simple fractions where the loss stays almost the same, or `None` if no
 /// constant changes.
-pub(super) fn propose(candidate: &Candidate, site: Site, ctx: &Context<'_>) -> Vec<Offspring> {
-    let Some(batch) = site.batch(candidate, ctx.evaluation) else {
-        return Vec::new();
-    };
-    let node = site.node(candidate);
+pub(super) fn propose(candidate: &Candidate, site: Site, ctx: &Context<'_>) -> Option<Candidate> {
+    let batch = site.batch(candidate, ctx.evaluation)?;
     let options = SnapOptions {
         max_increase: MAX_INCREASE,
         ..SnapOptions::default()
     };
-    match snap_constants(node, &batch, &options) {
-        Ok(report) if !report.snaps.is_empty() => {
-            vec![Offspring::normal(site.replace(candidate, report.expr))]
-        }
-        _ => Vec::new(),
-    }
+    let report = snap_constants(site.node(candidate), &batch, &options).ok()?;
+    (!report.snaps.is_empty()).then(|| site.replace(candidate, report.expr))
 }

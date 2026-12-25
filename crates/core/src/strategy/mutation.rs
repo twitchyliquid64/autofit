@@ -1,7 +1,7 @@
 //! The `Mutation` strategy: one random edit of one output.
 
-use super::{Context, Offspring};
-use crate::candidate::Scored;
+use super::Context;
+use crate::candidate::{Candidate, Scored};
 use crate::focus::Focus;
 use crate::mutate::mutate;
 use crate::rng::SearchRng;
@@ -9,14 +9,14 @@ use crate::rng::SearchRng;
 /// The number of edits to try before the strategy gives up.
 const ATTEMPTS: usize = 10;
 
-/// Returns the candidate after one random edit of one output, or nothing
+/// Returns the candidate after one random edit of one output, or `None`
 /// if no edit applies after several attempts.
 pub(super) fn propose(
     member: &Scored,
     output: usize,
     ctx: &Context<'_>,
     rng: &mut SearchRng,
-) -> Vec<Offspring> {
+) -> Option<Candidate> {
     let candidate = member.candidate();
     let node = &candidate.outputs()[output];
     let stats = member.analysis.stats(output, candidate, ctx.evaluation);
@@ -33,6 +33,5 @@ pub(super) fn propose(
                 focus.as_ref(),
             )
         })
-        .map(|changed| vec![Offspring::normal(candidate.with_output(output, changed))])
-        .unwrap_or_default()
+        .map(|changed| candidate.with_output(output, changed))
 }

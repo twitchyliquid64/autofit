@@ -169,10 +169,8 @@ fn propose(
     ctx: &Context<'_>,
     rng: &mut SearchRng,
     forms: impl Fn(&Node, &Batch) -> Vec<(Node, f64)>,
-) -> Vec<Offspring> {
-    let Some(batch) = site.batch(candidate, ctx.evaluation) else {
-        return Vec::new();
-    };
+) -> Option<Vec<Offspring>> {
+    let batch = site.batch(candidate, ctx.evaluation)?;
     let node = site.node(candidate);
     let index = NodeIndex::new(node);
     let replacements: Vec<Replacement> = index
@@ -189,16 +187,16 @@ fn propose(
                 })
         })
         .collect();
-    pick_weighted(
+    let chosen = pick_weighted(
         rng,
         replacements,
         |r| r.explained,
         ctx.options.proposals_per_strategy,
-    )
-    .into_iter()
-    .filter_map(|replacement| replace_at(node, &replacement.path, replacement.node))
-    .map(|changed| Offspring::normal(site.replace(candidate, changed)))
-    .collect()
+    );
+    let changed = chosen
+        .into_iter()
+        .filter_map(|replacement| replace_at(node, &replacement.path, replacement.node));
+    Some(site.offspring(candidate, changed))
 }
 
 /// Returns candidates with a nonlinear operation replaced by a linear
@@ -208,7 +206,7 @@ pub(super) fn linearize(
     site: Site,
     ctx: &Context<'_>,
     rng: &mut SearchRng,
-) -> Vec<Offspring> {
+) -> Option<Vec<Offspring>> {
     propose(candidate, site, ctx, rng, linear_forms)
 }
 
@@ -219,6 +217,6 @@ pub(super) fn step(
     site: Site,
     ctx: &Context<'_>,
     rng: &mut SearchRng,
-) -> Vec<Offspring> {
+) -> Option<Vec<Offspring>> {
     propose(candidate, site, ctx, rng, step_forms)
 }

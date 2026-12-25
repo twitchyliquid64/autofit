@@ -11,7 +11,7 @@ use minicas::stats::{Batch, BlockEvaluator, Pass, Program};
 use rand::RngExt;
 
 use super::scan::{NODE_COST, SHAPES};
-use super::{Context, Offspring};
+use super::{Context, Offspring, Site};
 use crate::candidate::{Candidate, Scored, trunk_name};
 use crate::evaluate::{all_values, values};
 use crate::expr::{is_real, node_count, substitute, without_a_term};
@@ -192,24 +192,7 @@ pub(super) fn propose(
     index: usize,
     ctx: &Context<'_>,
     rng: &mut SearchRng,
-) -> Vec<Offspring> {
-    let candidate = member.candidate();
-    propose_nodes(member, index, ctx, rng)
-        .unwrap_or_default()
-        .into_iter()
-        .take(ctx.options.proposals_per_strategy)
-        .map(|node| Offspring::normal(candidate.with_output(index, node)))
-        .collect()
-}
-
-/// Returns the new expressions for the output at `index`, the best one
-/// first. See [`propose`].
-fn propose_nodes(
-    member: &Scored,
-    index: usize,
-    ctx: &Context<'_>,
-    rng: &mut SearchRng,
-) -> Option<Vec<Node>> {
+) -> Option<Vec<Offspring>> {
     let candidate = member.candidate();
     let node = &candidate.outputs()[index];
     let batches = ctx.evaluation.batches(candidate).ok()?;
@@ -263,5 +246,9 @@ fn propose_nodes(
         })
         .collect();
     found.sort_by(|a, b| a.0.total_cmp(&b.0));
-    Some(found.into_iter().map(|(_, node)| node).collect())
+    let best = found
+        .into_iter()
+        .map(|(_, node)| node)
+        .take(ctx.options.proposals_per_strategy);
+    Some(Site::Output(index).offspring(candidate, best))
 }

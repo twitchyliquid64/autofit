@@ -7,6 +7,7 @@ use minicas::core::ast::{Node, NodeId};
 use minicas::stats::{Batch, ExprStats, Loss, Program};
 use rand::RngExt;
 
+use super::Offspring;
 use crate::candidate::{Candidate, Scored, trunk_name};
 use crate::evaluate::{Evaluation, values};
 use crate::rng::SearchRng;
@@ -83,9 +84,20 @@ impl Site {
             }
         }
     }
-}
 
-impl Site {
+    /// Returns one new candidate for each expression, with the expression
+    /// at the site.
+    pub(super) fn offspring(
+        self,
+        candidate: &Candidate,
+        nodes: impl IntoIterator<Item = Node>,
+    ) -> Vec<Offspring> {
+        nodes
+            .into_iter()
+            .map(|node| Offspring::normal(self.replace(candidate, node)))
+            .collect()
+    }
+
     /// Returns the statistics of each node of the expression at the site, or
     /// `None` if [`Site::batch`] returns `None`. The strategies share the
     /// statistics of an output.

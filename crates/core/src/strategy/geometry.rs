@@ -121,9 +121,12 @@ enum Use {
     Term,
 }
 
-/// One way to use the distance: the new output expression and the sum of
-/// its squared residuals before the post-processing.
+/// One way to use a quantity: the trunk and the new output expression of
+/// the new candidate, and the sum of the squared residuals of the output
+/// before the post-processing.
 struct Choice {
+    /// The trunk of the new candidate.
+    trunk: Vec<Node>,
     /// The new output expression.
     output: Node,
     /// The sum of the squared residuals of the new output.
@@ -154,6 +157,8 @@ fn power(name: &str, scale: f64, exponent: i32) -> Node {
 
 /// The data of one output that each choice uses.
 struct Data<'a> {
+    /// The trunk of the new candidate.
+    trunk: &'a [Node],
     /// The output expression.
     output: &'a Node,
     /// The name of the trunk variable of the quantity.
@@ -164,16 +169,32 @@ struct Data<'a> {
     targets: &'a [f64],
     /// The residuals of the output: the target minus the value.
     residuals: &'a [f64],
+    /// The sum of the squares of the residuals.
+    current: f64,
+}
+
+/// Returns the sum of the squares of the values.
+fn sum_of_squares(values: impl IntoIterator<Item = f64>) -> f64 {
+    values.into_iter().map(|v| v * v).sum()
 }
 
 impl Data<'_> {
+    /// Returns the choice with the new output and the sum of its squared
+    /// residuals, or `None` if the sum is not less than the sum of the
+    /// squared residuals of the output at present.
+    fn improved(&self, squares: f64, output: impl FnOnce() -> Node) -> Option<Choice> {
+        (squares < self.current).then(|| Choice {
+            trunk: self.trunk.to_vec(),
+            output: output(),
+            squares,
+        })
+    }
+
     /// Returns the choice for the use and the exponent, with the constants
-    /// of the least squares fit, or `None` if the fit has no valid result.
-    /// `g` is the value of `pow(d / mean, exponent)` for each row, where
-    /// `d` is the quantity.
+    /// of the least squares fit, or `None` if the fit has no valid result
+    /// or does not decrease the squared residuals. `g` is the value of
+    /// `pow(d / mean, exponent)` for each row, where `d` is the quantity.
     fn choice(&self, kind: Use, exponent: i32, g: &[f64]) -> Option<Choice> {
-        let sum_of_squares =
-            |errors: &mut dyn Iterator<Item = f64>| -> f64 { errors.map(|e| e * e).sum() };
         match kind {
             Use::Term => {
                 // The fit of `residual ≈ c * g`.
@@ -183,12 +204,12 @@ impl Data<'_> {
                     .zip(g)
                     .fold((0.0, 0.0), |(rg, gg), (r, g)| (rg + r * g, gg + g * g));
                 let c = rg / gg;
-                let term = Binary::mul(constant(c), power(self.name, 1.0 / self.mean, exponent));
-                c.is_finite().then(|| Choice {
-                    output: Binary::add(self.output.clone(), term).into(),
-                    squares: sum_of_squares(
-                        &mut self.residuals.iter().zip(g).map(|(r, g)| r - c * g),
-                    ),
+                if !c.is_finite() {
+                    return None;
+                }
+                let squares = sum_of_squares(self.residuals.iter().zip(g).map(|(r, g)| r - c * g));
+                self.improved(squares, || {
+                    self.output.clone() + constant(c) * power(self.name, 1.0 / self.mean, exponent)
                 })
             }
             Use::Factor => {
@@ -212,27 +233,29 @@ impl Data<'_> {
                 let root = a.abs().powf(1.0 / f64::from(exponent)) / self.mean;
                 let scale = if a > 0.0 { root } else { -root };
                 let real = a > 0.0 || (a < 0.0 && exponent % 2 != 0);
-                (real && scale.is_finite() && scale != 0.0).then(|| Choice {
-                    output: Binary::mul(self.output.clone(), power(self.name, scale, exponent))
-                        .into(),
-                    squares: sum_of_squares(
-                        &mut self.targets.iter().zip(&products).map(|(y, p)| y - a * p),
-                    ),
+                if !(real && scale.is_finite() && scale != 0.0) {
+                    return None;
+                }
+                let squares =
+                    sum_of_squares(self.targets.iter().zip(&products).map(|(y, p)| y - a * p));
+                self.improved(squares, || {
+                    self.output.clone() * power(self.name, scale, exponent)
                 })
             }
         }
     }
 }
 
-/// Returns the choices for one quantity in a random output, with the trunk
-/// of the new candidate, or nothing if the trunk is full or the quantity has
-/// no use. `output` is the index of the output.
-fn choices_for(
+/// Returns the choices with the quantity `expression` in the trunk and a
+/// power of it in the output at `output`, for each exponent of
+/// [`EXPONENTS`]. Returns `None` if the trunk is full or the quantity has no
+/// value for a row.
+fn powers(
     member: &Scored,
     expression: &Node,
     output: usize,
     ctx: &Context<'_>,
-) -> Option<(Vec<Node>, Vec<Choice>)> {
+) -> Option<Vec<Choice>> {
     let candidate = member.candidate();
     let (trunk, index) = with_trunk(candidate, expression, ctx)?;
     let batches = ctx.evaluation.batches(candidate).ok()?;
@@ -243,15 +266,16 @@ fn choices_for(
     if !(mean > 0.0 && mean.is_finite()) {
         return None;
     }
-    let residuals = member.analysis.residuals(output);
-    let current: f64 = residuals.iter().map(|r| r * r).sum();
     let name = trunk_name(index);
+    let residuals = member.analysis.residuals(output);
     let data = Data {
+        trunk: &trunk,
         output: &candidate.outputs()[output],
         name: &name,
         mean,
         targets,
         residuals,
+        current: sum_of_squares(residuals.iter().copied()),
     };
     let choices = EXPONENTS
         .iter()
@@ -264,9 +288,8 @@ fn choices_for(
                 .filter_map(|kind| data.choice(kind, *exponent, &g))
                 .collect::<Vec<_>>()
         })
-        .filter(|choice| choice.squares < current)
         .collect();
-    Some((trunk, choices))
+    Some(choices)
 }
 
 /// Returns the trunk with the expression added, or with the index of an
@@ -328,28 +351,24 @@ fn quadratic_fit(u: &[f64], r: &[f64]) -> Option<(f64, f64, f64, f64)> {
 /// Returns the choices with a shared power `u = pow(c / q, m)` of the
 /// quantity `q` in the trunk and `a0 + b * (u^2 + p * u)` added to the
 /// output at `output`, for each exponent of [`SHARED_EXPONENTS`]. `c` is the mean of
-/// the absolute value of `q`, so `u` is near 1. Each choice has the trunk of
-/// its new candidate.
-fn shared_choices(
+/// the absolute value of `q`, so `u` is near 1. Returns `None` if the
+/// quantity has no value for a row.
+fn shared_powers(
     member: &Scored,
     quantity: &Node,
     output: usize,
     ctx: &Context<'_>,
-) -> Vec<(Vec<Node>, Choice)> {
+) -> Option<Vec<Choice>> {
     let candidate = member.candidate();
-    let Ok(batches) = ctx.evaluation.batches(candidate) else {
-        return Vec::new();
-    };
-    let Some(q) = all_values(quantity, &batches[output]) else {
-        return Vec::new();
-    };
+    let batches = ctx.evaluation.batches(candidate).ok()?;
+    let q = all_values(quantity, &batches[output])?;
     let c = q.iter().map(|q| q.abs()).sum::<f64>() / q.len() as f64;
     if !(c > 0.0 && c.is_finite()) {
-        return Vec::new();
+        return None;
     }
     let residuals = member.analysis.residuals(output);
-    let current: f64 = residuals.iter().map(|r| r * r).sum();
-    SHARED_EXPONENTS
+    let current = sum_of_squares(residuals.iter().copied());
+    let choices = SHARED_EXPONENTS
         .iter()
         .filter_map(|m| {
             let u: Vec<f64> = q.iter().map(|q| (c / q).powi(*m)).collect();
@@ -378,13 +397,14 @@ fn shared_choices(
             let inner = Node::from(square) + constant(a / b) * variable();
             let bracket = constant(b) * inner;
             let node = &candidate.outputs()[output];
-            let choice = Choice {
-                output: Binary::add(node.clone() + constant(a0), bracket).into(),
+            Some(Choice {
+                trunk,
+                output: node.clone() + constant(a0) + bracket,
                 squares,
-            };
-            Some((trunk, choice))
+            })
         })
-        .collect()
+        .collect();
+    Some(choices)
 }
 
 /// Returns candidates with a quantity of the points in the trunk and a power
@@ -395,36 +415,34 @@ fn shared_choices(
 /// the loss of the output. The fit of each choice has a closed form, so the
 /// strategy can try all of them.
 ///
-/// Returns nothing if the table has no point, or if the trunk is full.
-pub(super) fn propose(member: &Scored, ctx: &Context<'_>, rng: &mut SearchRng) -> Vec<Offspring> {
+/// Returns no candidate if the table has no point, or if the trunk is full.
+pub(super) fn propose(
+    member: &Scored,
+    ctx: &Context<'_>,
+    rng: &mut SearchRng,
+) -> Option<Vec<Offspring>> {
     let candidate = member.candidate();
     let outputs: Vec<usize> = (0..candidate.outputs().len()).collect();
-    let Some(&output) = outputs.choose(rng) else {
-        return Vec::new();
-    };
+    let output = *outputs.choose(rng)?;
     let quantities = quantities(&ctx.variables.points);
-    let powers = quantities
-        .iter()
-        .filter_map(|expression| choices_for(member, expression, output, ctx))
-        .flat_map(|(trunk, choices)| {
-            choices
-                .into_iter()
-                .map(move |choice| (trunk.clone(), choice))
-        });
-    let shared = quantities
-        .iter()
-        .flat_map(|expression| shared_choices(member, expression, output, ctx));
-    let mut found: Vec<(Vec<Node>, Choice)> = powers.chain(shared).collect();
-    found.sort_by(|a, b| a.1.squares.total_cmp(&b.1.squares));
-    found
+    let choices = |find: fn(&Scored, &Node, usize, &Context<'_>) -> Option<Vec<Choice>>| {
+        quantities
+            .iter()
+            .filter_map(move |quantity| find(member, quantity, output, ctx))
+            .flatten()
+    };
+    let mut found: Vec<Choice> = choices(powers).chain(choices(shared_powers)).collect();
+    found.sort_by(|a, b| a.squares.total_cmp(&b.squares));
+    let offspring = found
         .into_iter()
         .take(ctx.options.proposals_per_strategy)
-        .map(|(trunk, choice)| {
+        .map(|choice| {
             let mut outputs = candidate.outputs().to_vec();
             outputs[output] = choice.output;
-            Offspring::normal(candidate.with_parts(trunk, outputs))
+            Offspring::normal(candidate.with_parts(choice.trunk, outputs))
         })
-        .collect()
+        .collect();
+    Some(offspring)
 }
 
 #[cfg(test)]

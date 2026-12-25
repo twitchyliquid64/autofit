@@ -1,7 +1,7 @@
 //! The `Split` strategy: make an expression a piecewise function where the
 //! mean residual changes sign.
 
-use minicas::core::ast::{Binary, Node, Piecewise};
+use minicas::core::ast::{Binary, Piecewise};
 use minicas::stats::residual_splits;
 
 use super::{Context, Offspring, Site, pick_weighted};
@@ -19,27 +19,21 @@ pub(super) fn propose(
     site: Site,
     ctx: &Context<'_>,
     rng: &mut SearchRng,
-) -> Vec<Offspring> {
-    let Some(stats) = site.stats(member, ctx.evaluation) else {
-        return Vec::new();
-    };
+) -> Option<Vec<Offspring>> {
+    let stats = site.stats(member, ctx.evaluation)?;
     let candidate = member.candidate();
     let node = site.node(candidate);
     let splits = residual_splits(&stats)
         .into_iter()
         .filter(|s| s.gain > 0.0 && s.at.is_finite() && s.below.is_finite() && s.above.is_finite())
         .collect();
-    pick_weighted(rng, splits, |s| s.gain, ctx.options.proposals_per_strategy)
-        .iter()
-        .filter_map(|split| {
-            let value = stats.index().node(node, split.id)?.clone();
-            let condition = Binary::lt(value, constant(split.at));
-            let below = Binary::add(node.clone(), constant(split.below));
-            let above = Binary::add(node.clone(), constant(split.above));
-            let piecewise = Piecewise::new(vec![(below.into(), condition.into())], above.into());
-            Some(Offspring::normal(
-                site.replace(candidate, Node::from(piecewise)),
-            ))
-        })
-        .collect()
+    let chosen = pick_weighted(rng, splits, |s| s.gain, ctx.options.proposals_per_strategy);
+    let pieces = chosen.iter().filter_map(|split| {
+        let value = stats.index().node(node, split.id)?.clone();
+        let condition = Binary::lt(value, constant(split.at));
+        let below = node.clone() + constant(split.below);
+        let above = node.clone() + constant(split.above);
+        Some(Piecewise::new(vec![(below, condition.into())], above).into())
+    });
+    Some(site.offspring(candidate, pieces))
 }

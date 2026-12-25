@@ -42,27 +42,21 @@ pub(super) fn propose(
     site: Site,
     ctx: &Context<'_>,
     rng: &mut SearchRng,
-) -> Vec<Offspring> {
-    let Some(batch) = site.batch(candidate, ctx.evaluation) else {
-        return Vec::new();
-    };
+) -> Option<Vec<Offspring>> {
+    let batch = site.batch(candidate, ctx.evaluation)?;
     let node = site.node(candidate);
     let options = DependenceOptions {
         regressors: regressors(&batch, ctx.variables),
         ..DependenceOptions::default()
     };
-    let Ok(found) = dependences(node, &batch, &options) else {
-        return Vec::new();
-    };
+    let found = dependences(node, &batch, &options).ok()?;
     let useful: Vec<_> = found.into_iter().filter(|d| d.advantage() > 0.0).collect();
-    pick_weighted(
+    let chosen = pick_weighted(
         rng,
         useful,
         |d| d.advantage(),
         ctx.options.proposals_per_strategy,
-    )
-    .iter()
-    .filter_map(|d| d.proposal.apply(node))
-    .map(|changed| Offspring::normal(site.replace(candidate, changed)))
-    .collect()
+    );
+    let changed = chosen.iter().filter_map(|d| d.proposal.apply(node));
+    Some(site.offspring(candidate, changed))
 }

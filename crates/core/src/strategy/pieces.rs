@@ -607,17 +607,13 @@ pub(super) fn propose(
     site: Site,
     ctx: &Context<'_>,
     rng: &mut SearchRng,
-) -> Vec<Offspring> {
+) -> Option<Vec<Offspring>> {
     let candidate = member.candidate();
     let node = site.node(candidate);
     let kept = rng.random_bool(0.3).then(|| without_a_term(node, rng));
     let form = Form::choose(rng);
-    let Some(batch) = site.batch(candidate, ctx.evaluation) else {
-        return Vec::new();
-    };
-    expressions(form, kept.as_ref(), &batch, rng)
-        .into_iter()
-        .take(ctx.options.proposals_per_strategy)
-        .map(|new| Offspring::normal(site.replace(candidate, new)))
-        .collect()
+    let batch = site.batch(candidate, ctx.evaluation)?;
+    let found = expressions(form, kept.as_ref(), &batch, rng);
+    let new = found.into_iter().take(ctx.options.proposals_per_strategy);
+    Some(site.offspring(candidate, new))
 }

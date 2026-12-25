@@ -337,19 +337,15 @@ pub(super) fn propose(
     site: Site,
     ctx: &Context<'_>,
     rng: &mut SearchRng,
-) -> Vec<Offspring> {
+) -> Option<Vec<Offspring>> {
     let candidate = member.candidate();
-    let Some(batch) = site.batch(candidate, ctx.evaluation) else {
-        return Vec::new();
-    };
+    let batch = site.batch(candidate, ctx.evaluation)?;
     let known = match site {
         Site::Output(index) => Some(member.analysis.residuals(index)),
         // The batch of a trunk expression has different rows.
         Site::Trunk(_) => None,
     };
-    expressions(site.node(candidate), known, Part::choose(rng), &batch, rng)
-        .into_iter()
-        .take(ctx.options.proposals_per_strategy)
-        .map(|node| Offspring::normal(site.replace(candidate, node)))
-        .collect()
+    let found = expressions(site.node(candidate), known, Part::choose(rng), &batch, rng);
+    let kept = found.into_iter().take(ctx.options.proposals_per_strategy);
+    Some(site.offspring(candidate, kept))
 }

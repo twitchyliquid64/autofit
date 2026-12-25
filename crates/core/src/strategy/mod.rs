@@ -489,6 +489,9 @@ impl Offspring {
 /// `Crossover` change a random output. `Hoist`, `Share`, `Reuse`, `Geometry`,
 /// `Inline`, `TrunkNew` and `TrunkMutation` change the trunk. Each other strategy
 /// changes a random output or trunk expression.
+///
+/// A strategy returns `None` if it does not apply. A strategy that makes one
+/// candidate returns the candidate, and the candidate gets the usual fit.
 pub(crate) fn propose(
     kind: StrategyKind,
     member: &Scored,
@@ -498,12 +501,12 @@ pub(crate) fn propose(
     let candidate = member.candidate();
     let output = |rng: &mut SearchRng| rng.random_range(0..candidate.outputs().len());
     let site = |rng: &mut SearchRng| Site::choose(candidate, rng);
-    let one = |changed: Option<Candidate>| changed.map(Offspring::normal).into_iter().collect();
-    match kind {
+    let one = |changed: Candidate| vec![Offspring::normal(changed)];
+    let proposed = match kind {
         StrategyKind::Fit => fit::propose(candidate, site(rng), rng),
-        StrategyKind::Thresholds => thresholds::propose(candidate, site(rng), ctx),
-        StrategyKind::Prune => prune::propose(member, site(rng), ctx),
-        StrategyKind::Redundancy => redundancy::propose(candidate, site(rng), ctx, rng),
+        StrategyKind::Thresholds => thresholds::tune(candidate, site(rng), ctx.evaluation).map(one),
+        StrategyKind::Prune => prune::propose(member, site(rng), ctx).map(one),
+        StrategyKind::Redundancy => redundancy::propose(candidate, site(rng), ctx, rng).map(one),
         StrategyKind::Affine => affine::propose(member, site(rng), ctx, rng),
         StrategyKind::Split => split::propose(member, site(rng), ctx, rng),
         StrategyKind::Dependence => dependence::propose(candidate, site(rng), ctx, rng),
@@ -512,17 +515,18 @@ pub(crate) fn propose(
         StrategyKind::Shapes => shapes::propose(member, output(rng), ctx, rng),
         StrategyKind::Linearize => reshape::linearize(candidate, site(rng), ctx, rng),
         StrategyKind::Step => reshape::step(candidate, site(rng), ctx, rng),
-        StrategyKind::Snap => snap::propose(candidate, site(rng), ctx),
-        StrategyKind::Mutation => mutation::propose(member, output(rng), ctx, rng),
-        StrategyKind::Crossover => crossover::propose(candidate, output(rng), ctx, rng),
-        StrategyKind::Hoist => one(trunk::hoist(candidate, ctx, rng)),
-        StrategyKind::Share => one(similar::share(candidate, ctx, rng)),
-        StrategyKind::Reuse => one(reuse::propose(member, ctx, rng)),
+        StrategyKind::Snap => snap::propose(candidate, site(rng), ctx).map(one),
+        StrategyKind::Mutation => mutation::propose(member, output(rng), ctx, rng).map(one),
+        StrategyKind::Crossover => crossover::propose(candidate, output(rng), ctx, rng).map(one),
+        StrategyKind::Hoist => trunk::hoist(candidate, ctx, rng).map(one),
+        StrategyKind::Share => similar::share(candidate, ctx, rng).map(one),
+        StrategyKind::Reuse => reuse::propose(member, ctx, rng).map(one),
         StrategyKind::Geometry => geometry::propose(member, ctx, rng),
-        StrategyKind::Inline => one(trunk::inline(candidate, rng)),
-        StrategyKind::TrunkNew => one(trunk::new(candidate, ctx, rng)),
-        StrategyKind::TrunkMutation => one(trunk::mutate_trunk(candidate, ctx, rng)),
-    }
+        StrategyKind::Inline => trunk::inline(candidate, rng).map(one),
+        StrategyKind::TrunkNew => trunk::new(candidate, ctx, rng).map(one),
+        StrategyKind::TrunkMutation => trunk::mutate_trunk(candidate, ctx, rng).map(one),
+    };
+    proposed.unwrap_or_default()
 }
 
 /// Selects a random strategy for the member, and returns its kind and its
