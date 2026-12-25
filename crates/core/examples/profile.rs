@@ -11,14 +11,16 @@
 //! The first table gives, for each strategy, the number of jobs, the time
 //! to make the candidates and the time of each step of the
 //! post-processing. These times are summed over the threads. The second
-//! table gives the wall-clock time of each phase of the rounds. The
+//! table gives the wall-clock time of the rounds and of each phase of the
+//! rounds. The searches for the terms run at the same time as the jobs,
+//! so their times overlap. The
 //! utilization is the sum of the times of the jobs divided by the
 //! wall-clock time of the parallel phase times the number of threads.
 
 use std::num::NonZero;
 use std::process::ExitCode;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 // The example uses only the tables of the problems.
 #[allow(dead_code)]
@@ -94,6 +96,7 @@ fn main() -> ExitCode {
         vec![StrategyCount::default(); StrategyKind::ALL.len()],
         RoundTimes::default(),
     );
+    let started = Instant::now();
     let (counts, times) = (0..rounds).fold(empty, |(counts, times), _| {
         let report = search.round();
         let counts = counts
@@ -104,6 +107,7 @@ fn main() -> ExitCode {
         (counts, add_times(times, report.times))
     });
 
+    let wall = started.elapsed();
     let job_time = |count: &StrategyCount| count.propose + count.finish.total();
     let all: Duration = counts.iter().map(job_time).sum();
     println!(
@@ -171,7 +175,6 @@ fn main() -> ExitCode {
         0 => thread::available_parallelism().map_or(1, NonZero::get),
         n => n,
     };
-    let wall = times.snapshot + times.jobs + times.insert + times.terms;
     println!();
     println!(
         "wall {:.1} ms: snapshot {:.1}, jobs {:.1}, insert {:.1}, terms {:.1}",

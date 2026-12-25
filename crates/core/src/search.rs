@@ -92,10 +92,12 @@ pub struct RoundTimes {
     /// The jobs, which run in parallel. The phase ends when the last job
     /// ends.
     pub jobs: Duration,
-    /// The insertion of the new candidates, in the order of the members.
+    /// The insertion of the new candidates, in the order of the members,
+    /// and the insertion of the sum of the terms.
     pub insert: Duration,
-    /// The rounds of the searches for the terms of the output, and the
-    /// insertion of their sum.
+    /// The rounds of the searches for the terms of the output. These
+    /// rounds run at the same time as the jobs, so this time and the time
+    /// of the jobs overlap.
     pub terms: Duration,
 }
 
@@ -411,17 +413,29 @@ impl Search {
             variables: &self.variables,
         };
         let (seed, round) = (self.options.seed, self.round);
+        let terms = &mut self.terms;
         // Each job reads only the snapshot and its own generator, and
-        // `collect` keeps the order of the members.
-        let start = Instant::now();
-        let jobs: Vec<Job> = self.pool.install(|| {
-            snapshot
-                .par_iter()
-                .enumerate()
-                .map(|(i, member)| run_job(member, &ctx, &mut member_rng(seed, round, i)))
-                .collect()
+        // `collect` keeps the order of the members. The searches for the
+        // terms do not read the population, so they run at the same time
+        // as the jobs.
+        let ((jobs, jobs_time), (sum, terms_time)) = self.pool.install(|| {
+            rayon::join(
+                || {
+                    let start = Instant::now();
+                    let jobs: Vec<Job> = snapshot
+                        .par_iter()
+                        .enumerate()
+                        .map(|(i, member)| run_job(member, &ctx, &mut member_rng(seed, round, i)))
+                        .collect();
+                    (jobs, start.elapsed())
+                },
+                || {
+                    let start = Instant::now();
+                    let sum = terms.as_mut().and_then(TermSearches::round);
+                    (sum, start.elapsed())
+                },
+            )
         });
-        let jobs_time = start.elapsed();
         let start = Instant::now();
         let mut counts = [StrategyCount::default(); StrategyKind::ALL.len()];
         let mut events = Events::default();
@@ -438,16 +452,14 @@ impl Search {
                 }
             }
         }
-        let insert_time = start.elapsed();
-        let start = Instant::now();
-        if let Some(sum) = self.terms.as_mut().and_then(TermSearches::round) {
+        if let Some(sum) = sum {
             self.finish_and_insert(&sum, &mut events);
         }
         let times = RoundTimes {
             snapshot: snapshot_time,
             jobs: jobs_time,
-            insert: insert_time,
-            terms: start.elapsed(),
+            insert: start.elapsed(),
+            terms: terms_time,
         };
         let best = self.best();
         RoundReport {

@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use minicas::core::ast::{Binary, Node};
 use rayon::ThreadPool;
+use rayon::prelude::*;
 
 use crate::candidate::Candidate;
 use crate::groups::term_tables;
@@ -79,11 +80,14 @@ impl TermSearches {
         })
     }
 
-    /// Runs one round of each search. Returns the sum of the best terms
-    /// after each interval, and `None` after the other rounds. When the
-    /// searches are complete, the function has no effect.
+    /// Runs one round of each search. The searches run in parallel. Each
+    /// search has its own seed and population, so the result does not
+    /// depend on the order in which they run. Returns the sum of the best
+    /// terms after each interval, and `None` after the other rounds. When
+    /// the searches are complete, the function has no effect.
     pub(crate) fn round(&mut self) -> Option<Candidate> {
-        self.searches.iter_mut().for_each(|search| {
+        self.searches.par_iter_mut().for_each(|search| {
+            // The report of a round of a term search has no use here.
             search.round();
         });
         let rounds = self.searches.first()?.rounds();
