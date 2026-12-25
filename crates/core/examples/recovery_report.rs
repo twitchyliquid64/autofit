@@ -9,7 +9,8 @@
 //! of the strategies: `KIND=WEIGHT` sets the weight of a strategy, for
 //! example `pieces=0.5`, `simplify=P` sets the probability of the
 //! simplification, `complexity=P` sets the penalty of the objective for
-//! each node, and `first-seed=N` makes the seeds `N` to `N + SEEDS - 1`
+//! each node, `rows=N` gives each problem a table of `N` rows, and
+//! `first-seed=N` makes the seeds `N` to `N + SEEDS - 1`
 //! instead of 1 to `SEEDS`. The seeds run at the same
 //! time, with one thread for each search. The number of recovered seeds and
 //! the losses are the same for each run. The times are not.
@@ -79,6 +80,9 @@ struct Settings {
     objective: NodeCountPenalty,
     /// The first seed.
     first_seed: u64,
+    /// The number of rows of each table, or `None` for the number of the
+    /// problem.
+    rows: Option<usize>,
 }
 
 /// Returns the settings with the setting `KEY=VALUE` applied, or a message
@@ -90,6 +94,7 @@ fn apply(mut settings: Settings, setting: &str) -> Result<Settings, String> {
     let invalid = |error: &dyn std::fmt::Display| format!("`{setting}`: {error}");
     match key {
         "first-seed" => settings.first_seed = value.parse().map_err(|e| invalid(&e))?,
+        "rows" => settings.rows = Some(value.parse().map_err(|e| invalid(&e))?),
         "complexity" => settings.objective.per_node = value.parse().map_err(|e| invalid(&e))?,
         "simplify" => {
             settings.strategy.simplify_probability = value.parse().map_err(|e| invalid(&e))?;
@@ -123,6 +128,7 @@ fn main() -> ExitCode {
         strategy: StrategyOptions::default(),
         objective: NodeCountPenalty::default(),
         first_seed: 1,
+        rows: None,
     };
     let settings = match settings
         .iter()
@@ -137,6 +143,10 @@ fn main() -> ExitCode {
     let selected: Vec<_> = problems::all()
         .into_iter()
         .filter(|p| names.is_empty() || names.iter().any(|name| p.name.contains(name.as_str())))
+        .map(|p| match settings.rows {
+            Some(rows) => p.rows(rows),
+            None => p,
+        })
         .collect();
     let first = settings.first_seed;
     let jobs: Vec<(usize, u64)> = (0..selected.len())

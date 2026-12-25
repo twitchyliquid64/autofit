@@ -86,7 +86,8 @@ impl Problem {
         }
     }
 
-    fn rows(self, rows: usize) -> Self {
+    /// Returns the problem with a table of `rows` rows.
+    pub fn rows(self, rows: usize) -> Self {
         Self { rows, ..self }
     }
 

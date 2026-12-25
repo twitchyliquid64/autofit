@@ -123,8 +123,13 @@ pub struct Evaluation {
 /// The largest number of rows of a sample batch.
 const SAMPLE_ROWS: usize = 32;
 
-/// The number of rows of the subsample for the first stage of the fit.
-const FIT_SAMPLE_ROWS: usize = 64;
+/// The smallest number of rows of the subsample for the first stage of
+/// the fit.
+const MIN_FIT_SAMPLE_ROWS: usize = 64;
+
+/// The number of rows of the subsample for each unit of the width of the
+/// table. See [`fit_sample_rows`].
+const FIT_SAMPLE_ROWS_PER_WIDTH: usize = 16;
 
 /// The smallest number of rows of a table for which the fit uses the
 /// subsample. On a table with a few hundred rows, the fit on the subsample
@@ -132,11 +137,36 @@ const FIT_SAMPLE_ROWS: usize = 64;
 /// stop after a few iterations.
 const MIN_FIT_SAMPLE_TABLE_ROWS: usize = 1000;
 
+/// The fit uses the subsample only if the table has at least this factor
+/// times the rows of the subsample.
+const MIN_FIT_SAMPLE_REDUCTION: usize = 4;
+
+/// Returns the number of rows of the subsample for the fit of the table:
+/// [`FIT_SAMPLE_ROWS_PER_WIDTH`] times the width of the table, and at least
+/// [`MIN_FIT_SAMPLE_ROWS`]. The width is the number of real input columns
+/// plus the number of variants of each category input column. An
+/// expression can have about one constant for each real input and one
+/// entry for each variant, so a wider table can need more constants and
+/// more rows to fit them.
+fn fit_sample_rows(table: &Table) -> usize {
+    let width: usize = table
+        .inputs()
+        .iter()
+        .map(|input| match input.values() {
+            Values::Real(_) => 1,
+            Values::Category { ty, .. } => ty.len(),
+        })
+        .sum();
+    (FIT_SAMPLE_ROWS_PER_WIDTH * width).max(MIN_FIT_SAMPLE_ROWS)
+}
+
 impl Evaluation {
     /// Returns the evaluation for the table.
     pub fn new(table: &Table) -> Self {
-        let fit_sample = (table.rows() >= MIN_FIT_SAMPLE_TABLE_ROWS)
-            .then(|| Box::new(Self::without_fit_sample(&table.subsample(FIT_SAMPLE_ROWS))));
+        let sample_rows = fit_sample_rows(table);
+        let fit_sample = (table.rows() >= MIN_FIT_SAMPLE_TABLE_ROWS
+            && table.rows() >= MIN_FIT_SAMPLE_REDUCTION * sample_rows)
+            .then(|| Box::new(Self::without_fit_sample(&table.subsample(sample_rows))));
         Self {
             fit_sample,
             ..Self::without_fit_sample(table)
@@ -202,8 +232,10 @@ impl Evaluation {
         &self.sample_batches
     }
 
-    /// Returns the evaluation of a subsample of 64 rows of the table, at
-    /// equal distances, or `None` if the table has fewer than 1000 rows. The
+    /// Returns the evaluation of a subsample of the rows of the table, at
+    /// equal distances, or `None` if the table has fewer than 1000 rows or
+    /// fewer than 4 times the rows of the subsample. See
+    /// [`fit_sample_rows`] for the number of rows. The
     /// fit of the constants first fits on this subsample, because an
     /// iteration on fewer rows costs less, and then fits on all rows.
     pub(crate) fn fit_sample(&self) -> Option<&Evaluation> {
@@ -437,6 +469,48 @@ mod tests {
             ..CsvOptions::default()
         };
         read_csv(text.as_bytes(), &options).unwrap()
+    }
+
+    /// Returns a table with `rows` rows, the real inputs `a` and `b`, the
+    /// category input `kind` with `variants` variants, and the output `y`.
+    fn wide_table(rows: usize, variants: usize) -> Table {
+        let body: String = (0..rows)
+            .map(|i| format!("{i},{},v{},{}\n", i % 7, i % variants, i % 5))
+            .collect();
+        table(&format!("a,b,kind,y\n{body}"), &["y"])
+    }
+
+    #[test]
+    fn the_fit_sample_has_rows_in_proportion_to_the_width() {
+        // 2 real inputs and 10 variants: a width of 12.
+        assert_eq!(fit_sample_rows(&wide_table(20, 10)), 12 * 16);
+    }
+
+    #[test]
+    fn a_narrow_table_has_the_smallest_fit_sample() {
+        assert_eq!(fit_sample_rows(&wide_table(20, 2)), 64);
+    }
+
+    #[test]
+    fn a_large_table_has_a_fit_sample() {
+        let evaluation = Evaluation::new(&wide_table(2000, 3));
+        assert_eq!(evaluation.fit_sample().map(|e| e.table().rows()), Some(80));
+    }
+
+    #[test]
+    fn a_small_table_has_no_fit_sample() {
+        assert!(Evaluation::new(&wide_table(500, 3)).fit_sample().is_none());
+    }
+
+    #[test]
+    fn a_table_with_few_rows_for_its_width_has_no_fit_sample() {
+        // A width of 102 gives a subsample of 1632 rows, more than a
+        // quarter of the 2000 rows.
+        assert!(
+            Evaluation::new(&wide_table(2000, 100))
+                .fit_sample()
+                .is_none()
+        );
     }
 
     #[test]
