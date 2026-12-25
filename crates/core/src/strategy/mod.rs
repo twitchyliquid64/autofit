@@ -15,6 +15,7 @@ mod redundancy;
 mod regression;
 mod reshape;
 mod reuse;
+mod scaled;
 mod scan;
 mod shapes;
 mod similar;

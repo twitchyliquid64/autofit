@@ -15,7 +15,7 @@ use minicas::core::ast::{Binary, Node, NodeIndex};
 use minicas::stats::Batch;
 use rand::RngExt;
 
-use super::{pieces, power, ratio};
+use super::{pieces, power, ratio, scaled};
 use crate::candidate::{Candidate, trunk_name};
 use crate::evaluate::{Evaluation, values};
 use crate::rng::SearchRng;
@@ -56,10 +56,12 @@ pub(super) enum Shape {
     Pieces(pieces::Form),
     /// A power law with an exponent that is a fraction.
     Power,
+    /// A table over a category column times a term of the real columns.
+    Scaled,
 }
 
 /// The shapes of the scan.
-pub(super) const SHAPES: [Shape; 8] = [
+pub(super) const SHAPES: [Shape; 9] = [
     Shape::Ratio(ratio::Part::Whole),
     Shape::Ratio(ratio::Part::SumAndRoot),
     Shape::Ratio(ratio::Part::Fractions),
@@ -68,6 +70,7 @@ pub(super) const SHAPES: [Shape; 8] = [
     Shape::Pieces(pieces::Form::Min),
     Shape::Pieces(pieces::Form::Condition),
     Shape::Power,
+    Shape::Scaled,
 ];
 
 impl Shape {
@@ -77,6 +80,7 @@ impl Shape {
             Self::Ratio(part) => ratio::whole(part, batch, rng),
             Self::Pieces(form) => pieces::expressions(form, None, batch, rng),
             Self::Power => power::expressions(batch, rng),
+            Self::Scaled => scaled::expressions(batch),
         }
     }
 }
