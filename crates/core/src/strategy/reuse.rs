@@ -9,11 +9,10 @@
 //! is the regression of the `Ratio` strategy.
 
 use minicas::core::ast::Node;
-use rand::seq::SliceRandom;
 
 use super::ratio::ratios_of;
 use super::regression::{Feature, Regression, Use, terms};
-use super::similar::sampled_rows;
+use super::sample::{Column, random_subset, real_columns, sampled_rows, select};
 use super::{Context, pick_index};
 use crate::candidate::{Candidate, Scored, trunk_name};
 use crate::evaluate::{all_values, values};
@@ -79,7 +78,6 @@ pub(super) fn propose(
     let name = trunk_name(shared);
     let inputs = ctx.evaluation.inputs();
     let rows: Vec<usize> = sampled_rows(inputs.sample_count()).collect();
-    let sample = |values: &[f64]| rows.iter().map(|row| values[*row]).collect::<Vec<f64>>();
     let shared_values = all_values(&trunk[shared], inputs)?;
     // A batch of the inputs and the shared values gives the values of a
     // ratio.
@@ -88,20 +86,18 @@ pub(super) fn propose(
         .table()
         .batch_for(None, &[(name.clone(), shared_values.clone())])
         .ok()?;
-    let sampled = sample(&shared_values);
-    let mut columns: Vec<(&str, Vec<f64>)> = inputs
-        .names()
-        .filter_map(|column| Some((column, sample(inputs.column(column)?))))
-        .collect();
-    columns.shuffle(rng);
-    columns.truncate(MAX_COLUMNS);
-    columns.push((&name, sampled));
+    let columns = real_columns(inputs, |values| select(values, &rows));
+    let mut columns = random_subset(columns, MAX_COLUMNS, rng);
+    columns.push(Column {
+        name: &name,
+        values: select(&shared_values, &rows),
+    });
     let terms = terms(&columns, rows.len());
     let batches = ctx.evaluation.batches(candidate).ok()?;
     let changes: Vec<(usize, Node)> = (0..outputs.len())
         .filter(|k| *k != source)
         .filter_map(|k| {
-            let targets = sample(batches[k].targets()?);
+            let targets = select(batches[k].targets()?, &rows);
             let features = terms
                 .iter()
                 .filter_map(|term| Feature::new(term, Use::Alone, &[]))

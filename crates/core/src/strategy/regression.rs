@@ -3,6 +3,7 @@
 
 use minicas::core::ast::{Binary, Node};
 
+use super::sample::Column;
 use crate::expr::constant;
 use crate::linalg::{dot, inverse_cholesky, solve_cholesky};
 
@@ -33,44 +34,46 @@ impl Term {
             values: vec![1.0; rows],
         }
     }
+
+    /// Returns true if each value of the term is finite.
+    pub(super) fn is_finite(&self) -> bool {
+        self.values.iter().all(|v| v.is_finite())
+    }
 }
 
 /// Returns the terms of the columns: 1, each `x`, `x^2` and `1 / x`, and
 /// each `x * z` and `x / z`. A term with a value that is not finite is not
 /// in the list.
-pub(super) fn terms(columns: &[(&str, Vec<f64>)], rows: usize) -> Vec<Term> {
-    let single = columns.iter().flat_map(|(name, x)| {
-        let variable = || Node::var(*name);
+pub(super) fn terms(columns: &[Column<'_>], rows: usize) -> Vec<Term> {
+    let single = columns.iter().flat_map(|x| {
         [
             Term {
-                node: variable(),
-                values: x.clone(),
+                node: x.variable(),
+                values: x.values.clone(),
             },
             Term {
-                node: Binary::pow(variable(), Node::constant(2)).into(),
-                values: x.iter().map(|v| v * v).collect(),
+                node: Binary::pow(x.variable(), Node::constant(2)).into(),
+                values: x.map(|v| v * v),
             },
             Term {
-                node: Binary::div(Node::constant(1), variable()).into(),
-                values: x.iter().map(|v| 1.0 / v).collect(),
+                node: Binary::div(Node::constant(1), x.variable()).into(),
+                values: x.map(|v| 1.0 / v),
             },
         ]
     });
-    let pairs = columns.iter().enumerate().flat_map(|(i, (name, x))| {
+    let pairs = columns.iter().enumerate().flat_map(|(i, x)| {
         columns
             .iter()
             .enumerate()
             .filter(move |(j, _)| *j != i)
-            .flat_map(move |(j, (other, z))| {
-                let zip =
-                    |f: fn(f64, f64) -> f64| x.iter().zip(z).map(|(a, b)| f(*a, *b)).collect();
+            .flat_map(move |(j, z)| {
                 let product = (i < j).then(|| Term {
-                    node: Binary::mul(Node::var(*name), Node::var(*other)).into(),
-                    values: zip(|a, b| a * b),
+                    node: x.variable() * z.variable(),
+                    values: x.zip(z, |a, b| a * b),
                 });
                 let quotient = Term {
-                    node: Binary::div(Node::var(*name), Node::var(*other)).into(),
-                    values: zip(|a, b| a / b),
+                    node: Binary::div(x.variable(), z.variable()).into(),
+                    values: x.zip(z, |a, b| a / b),
                 };
                 product.into_iter().chain([quotient])
             })
@@ -78,30 +81,24 @@ pub(super) fn terms(columns: &[(&str, Vec<f64>)], rows: usize) -> Vec<Term> {
     std::iter::once(Term::one(rows))
         .chain(single)
         .chain(pairs)
-        .filter(|term| term.values.iter().all(|v| v.is_finite()))
+        .filter(Term::is_finite)
         .collect()
 }
 
 /// Returns the roots of the columns with only positive values: each
 /// `root(x, 2)` and `root(x, 3)`, and each `root(x * z, 2)`.
-pub(super) fn roots(columns: &[(&str, Vec<f64>)]) -> Vec<Term> {
-    let positive: Vec<&(&str, Vec<f64>)> = columns
-        .iter()
-        .filter(|(_, x)| x.iter().all(|v| *v > 0.0))
-        .collect();
-    let single = positive.iter().flat_map(|(name, x)| {
+pub(super) fn roots(columns: &[Column<'_>]) -> Vec<Term> {
+    let positive: Vec<&Column<'_>> = columns.iter().filter(|x| x.is_positive()).collect();
+    let single = positive.iter().flat_map(|x| {
         [(2, f64::sqrt as fn(f64) -> f64), (3, f64::cbrt)].map(|(index, root)| Term {
-            node: Binary::root(Node::var(*name), Node::constant(index)).into(),
-            values: x.iter().map(|v| root(*v)).collect(),
+            node: Binary::root(x.variable(), Node::constant(index)).into(),
+            values: x.map(root),
         })
     });
-    let pairs = positive.iter().enumerate().flat_map(|(i, (name, x))| {
-        positive.iter().skip(i + 1).map(move |(other, z)| {
-            let product: Node = Binary::mul(Node::var(*name), Node::var(*other)).into();
-            Term {
-                node: Binary::root(product, Node::constant(2)).into(),
-                values: x.iter().zip(z).map(|(a, b)| (a * b).sqrt()).collect(),
-            }
+    let pairs = positive.iter().enumerate().flat_map(|(i, x)| {
+        positive.iter().skip(i + 1).map(move |z| Term {
+            node: Binary::root(x.variable() * z.variable(), Node::constant(2)).into(),
+            values: x.zip(z, |a, b| (a * b).sqrt()),
         })
     });
     single.chain(pairs).collect()

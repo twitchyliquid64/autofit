@@ -17,10 +17,9 @@
 use minicas::core::ast::{Binary, Node, Piecewise};
 use minicas::stats::Batch;
 use rand::RngExt;
-use rand::seq::SliceRandom;
 
 use super::regression::{Feature, RIDGE, Regression, Term, Use};
-use super::similar::sampled_rows;
+use super::sample::{Column, random_subset, real_columns, sampled_rows, select};
 use super::{Context, Offspring, Site};
 use crate::candidate::Scored;
 use crate::evaluate::all_values;
@@ -47,13 +46,20 @@ const POSITIONS: usize = 15;
 /// is a part of the variance of the targets. Each value gives one proposal.
 const REMOVE_LIMITS: [f64; 2] = [3e-3, 1e-4];
 
-/// How an expression joins the two polynomials.
-#[derive(Debug, Clone)]
-enum Join {
+/// A limit that joins the two polynomials.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Limit {
     /// The larger value of the two polynomials.
     Max,
     /// The smaller value of the two polynomials.
     Min,
+}
+
+/// How an expression joins the two polynomials.
+#[derive(Debug, Clone)]
+enum Join {
+    /// The limit of the two polynomials.
+    Limit(Limit),
     /// The first polynomial where the value is less than the constant.
     Condition { variable: Node, at: f64 },
 }
@@ -62,14 +68,12 @@ enum Join {
 type Sides = Vec<bool>;
 
 /// The rows and the terms of one proposal.
-struct Data {
-    /// The names and the values of the columns.
-    columns: Vec<(String, Vec<f64>)>,
+struct Data<'a> {
+    columns: Vec<Column<'a>>,
     terms: Vec<Term>,
     targets: Vec<f64>,
-    /// The name and the values of the column that is a factor of the
-    /// limit, if the limit has one.
-    factor: Option<(String, Vec<f64>)>,
+    /// The column that is a factor of the limit, if the limit has one.
+    factor: Option<Column<'a>>,
     /// The design of the terms.
     plain: Design,
     /// The design of the terms and of each term times the factor, if the
@@ -78,26 +82,26 @@ struct Data {
 }
 
 /// Returns the terms 1, each `x`, `x^2` and `x^3`, and each `x * z`.
-fn polynomial_terms(columns: &[(String, Vec<f64>)], rows: usize) -> Vec<Term> {
-    let powers = columns.iter().flat_map(|(name, x)| {
+fn polynomial_terms(columns: &[Column<'_>], rows: usize) -> Vec<Term> {
+    let powers = columns.iter().flat_map(|x| {
         (1..=3).map(move |exponent| Term {
             node: match exponent {
-                1 => Node::var(name.as_str()),
-                _ => Binary::pow(Node::var(name.as_str()), Node::constant(exponent)).into(),
+                1 => x.variable(),
+                _ => Binary::pow(x.variable(), Node::constant(exponent)).into(),
             },
-            values: x.iter().map(|v| v.powi(exponent)).collect(),
+            values: x.map(|v| v.powi(exponent)),
         })
     });
-    let products = columns.iter().enumerate().flat_map(|(i, (name, x))| {
-        columns.iter().skip(i + 1).map(move |(other, z)| Term {
-            node: Binary::mul(Node::var(name.as_str()), Node::var(other.as_str())).into(),
-            values: x.iter().zip(z).map(|(a, b)| a * b).collect(),
+    let products = columns.iter().enumerate().flat_map(|(i, x)| {
+        columns.iter().skip(i + 1).map(move |z| Term {
+            node: x.variable() * z.variable(),
+            values: x.zip(z, |a, b| a * b),
         })
     });
     std::iter::once(Term::one(rows))
         .chain(powers)
         .chain(products)
-        .filter(|term| term.values.iter().all(|v| v.is_finite()))
+        .filter(Term::is_finite)
         .collect()
 }
 
@@ -253,21 +257,17 @@ impl Design {
     }
 }
 
-impl Data {
+impl<'a> Data<'a> {
     /// Returns the data of a proposal. The terms are the polynomial terms
     /// of the columns.
-    fn new(
-        columns: Vec<(String, Vec<f64>)>,
-        targets: Vec<f64>,
-        factor: Option<(String, Vec<f64>)>,
-    ) -> Self {
+    fn new(columns: Vec<Column<'a>>, targets: Vec<f64>, factor: Option<Column<'a>>) -> Self {
         let rows = targets.len();
         let terms = polynomial_terms(&columns, rows);
         let plain = Design::new(terms.iter().map(|t| t.values.as_slice()), rows);
-        let factored = factor.as_ref().map(|(_, w)| {
+        let factored = factor.as_ref().map(|w| {
             let times: Vec<Vec<f64>> = terms
                 .iter()
-                .map(|t| t.values.iter().zip(w).map(|(v, w)| v * w).collect())
+                .map(|t| t.values.iter().zip(&w.values).map(|(v, w)| v * w).collect())
                 .collect();
             Design::new(
                 terms
@@ -291,7 +291,7 @@ impl Data {
     /// `select` if the limit has no factor.
     fn with_factor(&self, select: &[f64]) -> Vec<f64> {
         match &self.factor {
-            Some((_, w)) => select.iter().zip(w).map(|(s, w)| s * w).collect(),
+            Some(w) => select.iter().zip(&w.values).map(|(s, w)| s * w).collect(),
             None => select.to_vec(),
         }
     }
@@ -329,7 +329,7 @@ impl Data {
 
     /// Returns the sets of a random condition on a random column.
     fn random_sides(&self, rng: &mut SearchRng) -> Sides {
-        let (_, x) = &self.columns[rng.random_range(0..self.columns.len())];
+        let x = &self.columns[rng.random_range(0..self.columns.len())].values;
         let at = x[rng.random_range(0..x.len())];
         x.iter().map(|v| *v < at).collect()
     }
@@ -340,13 +340,13 @@ impl Data {
     /// The function fits a polynomial to each set, then moves each row to
     /// the set of the polynomial that the join selects for the row. It
     /// repeats this until no row moves.
-    fn limit_sides(&self, join: &Join, rng: &mut SearchRng) -> Option<Sides> {
+    fn limit_sides(&self, limit: Limit, rng: &mut SearchRng) -> Option<Sides> {
         // With a factor `w`, the first set has `q + w * d`, so `d` has the
         // sign of `(p - q) * w`.
-        let factor = |row: usize| self.factor.as_ref().map_or(1.0, |(_, w)| w[row]);
-        let select = |row: usize, p: f64, q: f64| match join {
-            Join::Min => (p - q) * factor(row) < 0.0,
-            _ => (p - q) * factor(row) > 0.0,
+        let factor = |row: usize| self.factor.as_ref().map_or(1.0, |w| w.values[row]);
+        let select = |row: usize, p: f64, q: f64| match limit {
+            Limit::Min => (p - q) * factor(row) < 0.0,
+            Limit::Max => (p - q) * factor(row) > 0.0,
         };
         (0..STARTS)
             .filter_map(|_| {
@@ -391,16 +391,17 @@ impl Data {
         let single = self
             .columns
             .iter()
-            .map(|(name, x)| (Node::var(name.as_str()), x.clone()));
-        let pairs = self.columns.iter().enumerate().flat_map(|(i, (name, x))| {
-            self.columns.iter().skip(i + 1).flat_map(move |(other, z)| {
-                let zip =
-                    |f: fn(f64, f64) -> f64| x.iter().zip(z).map(|(a, b)| f(*a, *b)).collect();
-                let (a, b) = (Node::var(name.as_str()), Node::var(other.as_str()));
+            .map(|x| (x.variable(), x.values.clone()));
+        let pairs = self.columns.iter().enumerate().flat_map(|(i, x)| {
+            self.columns.iter().skip(i + 1).flat_map(move |z| {
+                let (a, b) = (x.variable(), z.variable());
                 [
-                    (a.clone() + b.clone(), zip(|a, b| a + b)),
-                    (Binary::sub(a.clone(), b.clone()).into(), zip(|a, b| a - b)),
-                    (a * b, zip(|a, b| a * b)),
+                    (a.clone() + b.clone(), x.zip(z, |a, b| a + b)),
+                    (
+                        Binary::sub(a.clone(), b.clone()).into(),
+                        x.zip(z, |a, b| a - b),
+                    ),
+                    (a * b, x.zip(z, |a, b| a * b)),
                 ]
             })
         });
@@ -497,12 +498,12 @@ impl Data {
                 let rest = regression.sum(&selected, Use::Multiplied, 1.0)?;
                 let zero = Node::constant(0);
                 let times = |limit: Node| match &self.factor {
-                    Some((name, _)) => Node::var(name.as_str()) * limit,
+                    Some(w) => w.variable() * limit,
                     None => limit,
                 };
                 let joined: Node = match (join, side) {
-                    (Join::Max, _) => times(Binary::max(rest, zero).into()),
-                    (Join::Min, _) => times(Binary::min(rest, zero).into()),
+                    (Join::Limit(Limit::Max), _) => times(Binary::max(rest, zero).into()),
+                    (Join::Limit(Limit::Min), _) => times(Binary::min(rest, zero).into()),
                     (Join::Condition { variable, at }, side) => {
                         let condition = Binary::lt(variable.clone(), constant(*at));
                         let (below, above) = if side { (rest, zero) } else { (zero, rest) };
@@ -521,8 +522,9 @@ impl Data {
 /// The form of the expression that joins the two polynomials.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Form {
-    Max,
-    Min,
+    /// A limit joins the polynomials.
+    Limit(Limit),
+    /// A condition on a value selects one of the polynomials.
     Condition,
 }
 
@@ -530,8 +532,8 @@ impl Form {
     /// Returns a random form.
     fn choose(rng: &mut SearchRng) -> Self {
         match rng.random_range(0..4) {
-            0 => Self::Max,
-            1 => Self::Min,
+            0 => Self::Limit(Limit::Max),
+            1 => Self::Limit(Limit::Min),
             _ => Self::Condition,
         }
     }
@@ -550,43 +552,30 @@ pub(super) fn expressions(
         return Vec::new();
     };
     let rows: Vec<usize> = sampled_rows(batch.sample_count()).collect();
-    let targets: Option<Vec<f64>> = match kept {
-        None => Some(rows.iter().map(|row| targets[*row]).collect()),
-        Some(kept) => all_values(kept, batch).map(|values| {
+    let targets = match kept {
+        None => select(targets, &rows),
+        Some(kept) => {
+            let Some(values) = all_values(kept, batch) else {
+                return Vec::new();
+            };
             rows.iter()
                 .map(|row| targets[*row] - values[*row])
                 .collect()
-        }),
+        }
     };
-    let Some(targets) = targets else {
-        return Vec::new();
-    };
-    let mut columns: Vec<(String, Vec<f64>)> = batch
-        .names()
-        .filter_map(|name| {
-            let column = batch.column(name)?;
-            Some((
-                name.to_string(),
-                rows.iter().map(|row| column[*row]).collect(),
-            ))
-        })
-        .collect();
-    columns.shuffle(rng);
-    columns.truncate(MAX_COLUMNS);
+    let columns = real_columns(batch, |values| select(values, &rows));
+    let columns = random_subset(columns, MAX_COLUMNS, rng);
     if columns.is_empty() {
         return Vec::new();
     }
     // A condition has no factor.
-    let factor = (form != Form::Condition && rng.random_bool(FACTOR_PROBABILITY))
+    let factor = (matches!(form, Form::Limit(_)) && rng.random_bool(FACTOR_PROBABILITY))
         .then(|| columns[rng.random_range(0..columns.len())].clone());
     let data = Data::new(columns, targets, factor);
-    let limit = |join: Join, rng: &mut SearchRng| {
-        let sides = data.limit_sides(&join, rng)?;
-        Some((join, sides))
-    };
     let found = match form {
-        Form::Max => limit(Join::Max, rng),
-        Form::Min => limit(Join::Min, rng),
+        Form::Limit(limit) => data
+            .limit_sides(limit, rng)
+            .map(|sides| (Join::Limit(limit), sides)),
         Form::Condition => data.condition_sides(),
     };
     found

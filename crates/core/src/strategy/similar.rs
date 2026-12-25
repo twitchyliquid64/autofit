@@ -12,6 +12,7 @@ use minicas::core::Path;
 use minicas::core::ast::{Node, NodeId, NodeIndex};
 use minicas::stats::{Batch, Program};
 
+use super::sample::sampled_rows;
 use super::{Context, pick_weighted};
 use crate::candidate::{Candidate, trunk_name};
 use crate::evaluate::values;
@@ -27,9 +28,6 @@ const MIN_NODES: usize = 3;
 /// The replacement keeps this fraction of the variance of the
 /// subexpression, so it almost does not change the values.
 const MIN_SIMILARITY: f64 = 0.9999;
-
-/// The largest number of rows that the comparison uses.
-const MAX_ROWS: usize = 128;
 
 /// The number of nodes of `scale * t + offset`.
 const WRAPPED_NODES: usize = 5;
@@ -101,11 +99,6 @@ impl Occurrence<'_> {
             && self.span.start < other.span.end
             && other.span.start < self.span.end
     }
-}
-
-/// Returns at most 128 rows at equal distances.
-pub(super) fn sampled_rows(count: usize) -> impl Iterator<Item = usize> + Clone {
-    (0..count).step_by(count.div_ceil(MAX_ROWS).max(1))
 }
 
 /// Returns the number of nodes of the subexpression.

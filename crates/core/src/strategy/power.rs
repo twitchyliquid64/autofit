@@ -24,8 +24,8 @@
 
 use minicas::core::ast::{Binary, Node};
 use minicas::stats::Batch;
-use rand::seq::SliceRandom;
 
+use super::sample::{Column, random_subset, real_columns, select, spaced_rows};
 use crate::expr::constant;
 use crate::linalg::{dot, solve_cholesky};
 use crate::rng::SearchRng;
@@ -152,31 +152,25 @@ struct Base {
 /// Returns the bases of the form with an offset: each column, and each
 /// product and quotient of two columns. Each column has only positive
 /// values.
-fn bases(columns: &[(&str, Vec<f64>)]) -> Vec<Base> {
-    let logs = |x: &[f64]| x.iter().map(|v| v.ln()).collect::<Vec<f64>>();
-    let single = columns.iter().map(|(name, x)| Base {
-        node: Node::var(*name),
-        logs: logs(x),
+fn bases(columns: &[Column<'_>]) -> Vec<Base> {
+    let single = columns.iter().map(|x| Base {
+        node: x.variable(),
+        logs: x.map(f64::ln),
     });
-    let pairs = columns.iter().enumerate().flat_map(|(i, (name, x))| {
+    let pairs = columns.iter().enumerate().flat_map(|(i, x)| {
         columns
             .iter()
             .enumerate()
             .filter(move |(j, _)| *j != i)
-            .flat_map(move |(j, (other, z))| {
-                let zip = |sign: f64| -> Vec<f64> {
-                    x.iter()
-                        .zip(z)
-                        .map(|(a, b)| a.ln() + sign * b.ln())
-                        .collect()
-                };
+            .flat_map(move |(j, z)| {
+                let logs = |sign: f64| x.zip(z, |a, b| a.ln() + sign * b.ln());
                 let product = (i < j).then(|| Base {
-                    node: Binary::mul(Node::var(*name), Node::var(*other)).into(),
-                    logs: zip(1.0),
+                    node: x.variable() * z.variable(),
+                    logs: logs(1.0),
                 });
                 let quotient = Base {
-                    node: Binary::div(Node::var(*name), Node::var(*other)).into(),
-                    logs: zip(-1.0),
+                    node: Binary::div(x.variable(), z.variable()).into(),
+                    logs: logs(-1.0),
                 };
                 product.into_iter().chain([quotient])
             })
@@ -190,24 +184,15 @@ pub(super) fn expressions(batch: &Batch, rng: &mut SearchRng) -> Vec<Node> {
     let Some(targets) = batch.targets() else {
         return Vec::new();
     };
-    let step = targets.len().div_ceil(MAX_ROWS).max(1);
-    let sample = |values: &[f64]| values.iter().step_by(step).copied().collect::<Vec<f64>>();
-    let targets = sample(targets);
-    let mut real: Vec<(&str, Vec<f64>)> = batch
-        .names()
-        .filter_map(|name| Some((name, sample(batch.column(name)?))))
-        .filter(|(_, x)| x.iter().all(|v| v.is_finite()))
+    let rows: Vec<usize> = spaced_rows(targets.len(), MAX_ROWS).collect();
+    let targets = select(targets, &rows);
+    let real: Vec<Column<'_>> = real_columns(batch, |values| select(values, &rows))
+        .into_iter()
+        .filter(|x| x.values.iter().all(|v| v.is_finite()))
         .collect();
-    real.shuffle(rng);
-    real.truncate(MAX_COLUMNS);
-    let positive: Vec<(&str, Vec<f64>)> = real
-        .iter()
-        .filter(|(_, x)| x.iter().all(|v| *v > 0.0))
-        .cloned()
-        .collect();
-    let mut bases = bases(&positive);
-    bases.shuffle(rng);
-    bases.truncate(MAX_BASES);
+    let real = random_subset(real, MAX_COLUMNS, rng);
+    let positive: Vec<Column<'_>> = real.iter().filter(|x| x.is_positive()).cloned().collect();
+    let bases = random_subset(bases(&positive), MAX_BASES, rng);
     product(&positive, &targets)
         .into_iter()
         .chain(offset(&bases, &targets))
@@ -251,10 +236,10 @@ fn least_squares(regressors: &[Vec<f64>], targets: &[f64]) -> Option<Vec<f64>> {
 /// error. The exponents are the exponents of [`fractions`]. Returns `None`
 /// if the targets do not all have the same sign, or if no linear function
 /// is positive in each row.
-fn power_of_a_sum(columns: &[(&str, Vec<f64>)], targets: &[f64]) -> Option<Node> {
+fn power_of_a_sum(columns: &[Column<'_>], targets: &[f64]) -> Option<Node> {
     let sign = sign(targets)?;
     let regressors: Vec<Vec<f64>> = std::iter::once(vec![1.0; targets.len()])
-        .chain(columns.iter().map(|(_, x)| x.clone()))
+        .chain(columns.iter().map(|x| x.values.clone()))
         .collect();
     let (_, exponent, coefficients) = fractions()
         .filter_map(|exponent| {
@@ -275,7 +260,7 @@ fn power_of_a_sum(columns: &[(&str, Vec<f64>)], targets: &[f64]) -> Option<Node>
     let sum = columns
         .iter()
         .zip(&coefficients[1..])
-        .map(|((name, _), c)| constant(*c) * Node::var(*name))
+        .map(|(x, c)| constant(*c) * x.variable())
         .fold(constant(coefficients[0]), |sum, term| sum + term);
     let power = exponent.apply(sum);
     Some(if sign > 0.0 {
@@ -288,28 +273,24 @@ fn power_of_a_sum(columns: &[(&str, Vec<f64>)], targets: &[f64]) -> Option<Node>
 /// Returns the product of powers of the columns, times a constant, that
 /// approximates the targets. Returns `None` if the targets do not all have
 /// the same sign, or if each exponent is near zero.
-fn product(columns: &[(&str, Vec<f64>)], targets: &[f64]) -> Option<Node> {
+fn product(columns: &[Column<'_>], targets: &[f64]) -> Option<Node> {
     let sign = sign(targets)?;
     if columns.is_empty() {
         return None;
     }
     // The regressors are 1 and the logarithm of each column.
     let regressors: Vec<Vec<f64>> = std::iter::once(vec![1.0; targets.len()])
-        .chain(
-            columns
-                .iter()
-                .map(|(_, x)| x.iter().map(|v| v.ln()).collect()),
-        )
+        .chain(columns.iter().map(|x| x.map(f64::ln)))
         .collect();
     let logs: Vec<f64> = targets.iter().map(|y| (sign * y).ln()).collect();
     let solution = least_squares(&regressors, &logs)?;
     let factors: Vec<(&[f64], Node, Exponent)> = columns
         .iter()
         .zip(&solution[1..])
-        .filter_map(|((name, x), estimate)| {
+        .filter_map(|(x, estimate)| {
             let exponent = Exponent::near(*estimate)?;
             (exponent.numerator.abs() <= MAX_EXPONENT * exponent.denominator)
-                .then(|| (x.as_slice(), Node::var(*name), exponent))
+                .then(|| (x.values.as_slice(), x.variable(), exponent))
         })
         .collect();
     let node = factors

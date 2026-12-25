@@ -6,6 +6,7 @@ use minicas::core::ast::{Binary, Embed, Node};
 use minicas::stats::Batch;
 
 use super::regression::{Term, roots, terms};
+use super::sample::real_columns;
 use crate::expr::constant;
 
 /// The largest number of expressions that the shape returns.
@@ -81,15 +82,11 @@ pub(super) fn expressions(batch: &Batch) -> Vec<Node> {
     let Some(targets) = batch.targets() else {
         return Vec::new();
     };
-    let columns: Vec<(&str, Vec<f64>)> = batch
-        .names()
-        .filter_map(|name| Some((name, batch.column(name)?.to_vec())))
-        .collect();
-    let rows = batch.sample_count();
-    let all: Vec<Term> = terms(&columns, rows)
+    let columns = real_columns(batch, <[f64]>::to_vec);
+    let all: Vec<Term> = terms(&columns, batch.sample_count())
         .into_iter()
         .chain(roots(&columns))
-        .filter(|term| term.values.iter().all(|v| v.is_finite()))
+        .filter(Term::is_finite)
         .collect();
     let mut found: Vec<(f64, Node)> = categories(batch)
         .iter()

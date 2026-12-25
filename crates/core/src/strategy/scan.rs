@@ -53,7 +53,7 @@ pub(super) const NODE_COST: f64 = 1e-3;
 /// A kind of expression that a strategy can fit directly to the targets.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Shape {
-    Ratio(ratio::Part),
+    Ratio(ratio::Kind),
     Pieces(pieces::Form),
     /// A power law with an exponent that is a fraction.
     Power,
@@ -63,12 +63,12 @@ pub(super) enum Shape {
 
 /// The shapes of the scan.
 pub(super) const SHAPES: [Shape; 9] = [
-    Shape::Ratio(ratio::Part::Whole),
-    Shape::Ratio(ratio::Part::SumAndRoot),
-    Shape::Ratio(ratio::Part::Fractions),
-    Shape::Ratio(ratio::Part::Roots),
-    Shape::Pieces(pieces::Form::Max),
-    Shape::Pieces(pieces::Form::Min),
+    Shape::Ratio(ratio::Kind::Ratio),
+    Shape::Ratio(ratio::Kind::SumAndRoot),
+    Shape::Ratio(ratio::Kind::Fractions),
+    Shape::Ratio(ratio::Kind::RatioWithRoots),
+    Shape::Pieces(pieces::Form::Limit(pieces::Limit::Max)),
+    Shape::Pieces(pieces::Form::Limit(pieces::Limit::Min)),
     Shape::Pieces(pieces::Form::Condition),
     Shape::Power,
     Shape::Scaled,
@@ -78,7 +78,7 @@ impl Shape {
     /// Returns expressions of the shape that approximate the targets.
     pub(super) fn expressions(self, batch: &Batch, rng: &mut SearchRng) -> Vec<Node> {
         match self {
-            Self::Ratio(part) => ratio::whole(part, batch, rng),
+            Self::Ratio(kind) => ratio::expressions(kind, batch, rng),
             Self::Pieces(form) => pieces::expressions(form, None, batch, rng),
             Self::Power => power::expressions(batch, rng),
             Self::Scaled => scaled::expressions(batch),
@@ -230,7 +230,7 @@ impl Rows<'_> {
         let (fit, test) = (batch(self.fit)?, batch(self.test)?);
         let variance = self.evaluation.variances()[index];
         (0..SHARED_DRAWS)
-            .flat_map(|_| ratio::whole(ratio::Part::Whole, &fit, rng))
+            .flat_map(|_| ratio::expressions(ratio::Kind::Ratio, &fit, rng))
             .filter(|node| uses_variable(node, &trunk_name(0)))
             .filter_map(|node| {
                 let score = score(&node, &test, variance)?;

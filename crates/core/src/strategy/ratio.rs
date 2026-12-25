@@ -26,7 +26,7 @@ use rand::RngExt;
 use rand::seq::SliceRandom;
 
 use super::regression::{Feature, Regression, Term, Use, roots, terms};
-use super::similar::sampled_rows;
+use super::sample::{Column, random_subset, real_columns, sampled_rows, select};
 use super::{Context, Offspring, Site};
 use crate::candidate::Scored;
 use crate::evaluate::all_values;
@@ -40,35 +40,41 @@ const MAX_COLUMNS: usize = 5;
 /// terms is greedy, so a different set of terms can give a better result.
 const KEEP_TERM: f64 = 0.8;
 
-/// The part of the expression that the ratio is.
+/// The kind of expression that the module fits to the targets of a batch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Part {
-    /// The ratio, or its root, replaces the expression.
-    Whole,
-    /// The ratio, or its root, is added to the expression. If the
-    /// expression is a sum, the ratio can replace one of its terms.
-    Residual,
-    /// A sum plus the root of a ratio replaces the expression.
+pub(super) enum Kind {
+    /// A ratio of two sums, or the square root of such a ratio.
+    Ratio,
+    /// A sum plus the square root of a ratio.
     SumAndRoot,
-    /// A sum of fractions `c / (x + m)` and linear terms replaces the
-    /// expression.
+    /// A sum of fractions `c / (x + m)` and linear terms.
     Fractions,
-    /// The ratio, or its root, replaces the expression, and its terms also
-    /// include roots of the columns with only positive values. The roots
-    /// are not in the terms of the other parts: with them, an approximation
-    /// often has a better selection than the exact terms. Only the shapes
-    /// of the scan and of `Shapes` use this part.
-    Roots,
+    /// A ratio, or its square root, whose terms also include roots of the
+    /// columns with only positive values. The roots are not in the terms of
+    /// the other kinds: with them, an approximation often has a better
+    /// selection than the exact terms. Only the shapes of the scan and of
+    /// `Shapes` use this kind.
+    RatioWithRoots,
 }
 
-impl Part {
-    /// Returns a random part. The part is never [`Part::Roots`].
+/// How the strategy changes an expression.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Change {
+    /// An expression of the kind replaces the expression.
+    Replace(Kind),
+    /// A ratio, or its root, is added to the expression. If the expression
+    /// is a sum, the ratio can replace one of its terms.
+    Add,
+}
+
+impl Change {
+    /// Returns a random change. The kind is never [`Kind::RatioWithRoots`].
     fn choose(rng: &mut SearchRng) -> Self {
         match rng.random_range(0..10) {
-            0..3 => Self::Whole,
-            3..6 => Self::Residual,
-            6..8 => Self::SumAndRoot,
-            _ => Self::Fractions,
+            0..3 => Self::Replace(Kind::Ratio),
+            3..6 => Self::Add,
+            6..8 => Self::Replace(Kind::SumAndRoot),
+            _ => Self::Replace(Kind::Fractions),
         }
     }
 }
@@ -117,9 +123,9 @@ const POLE_DISTANCES: [f64; 5] = [0.05, 0.2, 0.5, 1.0, 2.0];
 /// Returns the term `x` and the terms `1 / (x + m)` for values of `m` where
 /// `x + m` has the same sign in each row. The fit of the constants then
 /// moves `m`. Returns no term if the column is constant.
-fn fractions(name: &str, x: &[f64]) -> Vec<Term> {
-    let low = x.iter().copied().fold(f64::INFINITY, f64::min);
-    let high = x.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+fn fractions(x: &Column<'_>) -> Vec<Term> {
+    let low = x.values.iter().copied().fold(f64::INFINITY, f64::min);
+    let high = x.values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     let range = high - low;
     if !(range > 0.0 && range.is_finite()) {
         return Vec::new();
@@ -128,12 +134,12 @@ fn fractions(name: &str, x: &[f64]) -> Vec<Term> {
         .into_iter()
         .flat_map(|d| [d * range - low, -d * range - high]);
     std::iter::once(Term {
-        node: Node::var(name),
-        values: x.to_vec(),
+        node: x.variable(),
+        values: x.values.clone(),
     })
     .chain(offsets.map(|m| Term {
-        node: Binary::div(Node::constant(1), Node::var(name) + constant(m)).into(),
-        values: x.iter().map(|v| 1.0 / (v + m)).collect(),
+        node: Binary::div(Node::constant(1), x.variable() + constant(m)).into(),
+        values: x.map(|v| 1.0 / (v + m)),
     }))
     .collect()
 }
@@ -245,93 +251,114 @@ pub(super) fn ratios_of(terms: Vec<Term>, targets: Vec<f64>, rng: &mut SearchRng
     Sample { terms, targets }.ratios(Form::Plain, rng)
 }
 
-/// Returns the expressions that can replace `node`, for the targets of the
-/// batch. `known` is the residuals of `node`, if they are known.
-fn expressions(
-    node: &Node,
-    known: Option<&[f64]>,
-    part: Part,
-    batch: &Batch,
-    rng: &mut SearchRng,
-) -> Vec<Node> {
-    let Some(targets) = batch.targets() else {
-        return Vec::new();
-    };
-    let rows: Vec<usize> = sampled_rows(batch.sample_count()).collect();
-    let sample = |values: &[f64]| rows.iter().map(|row| values[*row]).collect::<Vec<f64>>();
-    let targets = sample(targets);
-    // Returns the targets minus the values of the expression.
-    let residuals = |kept: &Node| -> Option<Vec<f64>> {
-        if let Some(known) = known.filter(|_| kept == node) {
-            return Some(sample(known));
+/// The sampled rows of a batch, with some of its real columns.
+struct Rows<'a> {
+    batch: &'a Batch,
+    /// The positions of the rows in the batch.
+    rows: Vec<usize>,
+    /// At most [`MAX_COLUMNS`] real columns, chosen at random.
+    columns: Vec<Column<'a>>,
+    targets: Vec<f64>,
+}
+
+impl<'a> Rows<'a> {
+    /// Returns the sampled rows with random columns, or `None` if the batch
+    /// has no targets.
+    fn new(batch: &'a Batch, rng: &mut SearchRng) -> Option<Self> {
+        let rows: Vec<usize> = sampled_rows(batch.sample_count()).collect();
+        let targets = select(batch.targets()?, &rows);
+        let columns = real_columns(batch, |values| select(values, &rows));
+        Some(Self {
+            batch,
+            columns: random_subset(columns, MAX_COLUMNS, rng),
+            targets,
+            rows,
+        })
+    }
+
+    /// Returns the terms of the columns, with the targets.
+    fn sample(&self, targets: Vec<f64>) -> Sample {
+        Sample {
+            terms: terms(&self.columns, self.rows.len()),
+            targets,
         }
-        let values = sample(&all_values(kept, batch)?);
-        Some(targets.iter().zip(values).map(|(y, v)| y - v).collect())
-    };
-    let mut columns: Vec<(&str, Vec<f64>)> = batch
-        .names()
-        .filter_map(|name| Some((name, sample(batch.column(name)?))))
-        .collect();
-    columns.shuffle(rng);
-    columns.truncate(MAX_COLUMNS);
-    let data = |columns: &[(&str, Vec<f64>)], targets: Vec<f64>| Sample {
-        terms: terms(columns, rows.len()),
-        targets,
-    };
-    // Returns ratios for the targets, or for the residuals of `kept` with
-    // `kept` added to each ratio.
-    let ratios = |columns: &[(&str, Vec<f64>)], kept: Option<&Node>, rng: &mut SearchRng| {
-        let Some(targets) = kept.map_or_else(|| Some(targets.clone()), &residuals) else {
-            return Vec::new();
-        };
+    }
+
+    /// Returns ratios of the terms of the columns, or roots of such ratios,
+    /// that approximate the targets.
+    fn ratios(&self, targets: Vec<f64>, rng: &mut SearchRng) -> Vec<Node> {
         let form = Form::choose(&targets, rng);
-        let found = data(columns, targets).ratios(form, rng);
-        found
-            .into_iter()
-            .map(|ratio| match kept {
-                Some(kept) => kept.clone() + ratio,
-                None => ratio,
-            })
-            .collect::<Vec<Node>>()
-    };
-    match part {
-        Part::Whole => ratios(&columns, None, rng),
-        Part::Residual => ratios(&columns, Some(&without_a_term(node, rng)), rng),
-        Part::SumAndRoot => {
-            let mut found = data(&columns, targets.clone()).sums_and_roots(batch, &rows, rng);
-            found.shuffle(rng);
-            found
+        self.sample(targets).ratios(form, rng)
+    }
+
+    /// Returns expressions of the kind that approximate the targets of the
+    /// batch.
+    fn expressions(&self, kind: Kind, rng: &mut SearchRng) -> Vec<Node> {
+        let targets = self.targets.clone();
+        match kind {
+            Kind::Ratio => self.ratios(targets, rng),
+            Kind::SumAndRoot => {
+                let sample = self.sample(targets);
+                let mut found = sample.sums_and_roots(self.batch, &self.rows, rng);
+                found.shuffle(rng);
+                found
+            }
+            Kind::RatioWithRoots => {
+                let terms: Vec<Term> = terms(&self.columns, self.rows.len())
+                    .into_iter()
+                    .chain(roots(&self.columns))
+                    .filter(Term::is_finite)
+                    .collect();
+                let form = Form::choose(&targets, rng);
+                Sample { terms, targets }.ratios(form, rng)
+            }
+            Kind::Fractions => {
+                let terms: Vec<Term> = std::iter::once(Term::one(self.rows.len()))
+                    .chain(self.columns.iter().flat_map(fractions))
+                    .collect();
+                Sample { terms, targets }.sums(rng)
+            }
         }
-        Part::Roots => {
-            let terms: Vec<Term> = terms(&columns, rows.len())
+    }
+
+    /// Returns the sums of `kept` and a ratio that approximates the
+    /// residuals of `kept`. `known` is the residuals of `kept` for each row
+    /// of the batch, if they are known. Returns no expression if `kept` has
+    /// no value for a row.
+    fn added(&self, kept: &Node, known: Option<&[f64]>, rng: &mut SearchRng) -> Vec<Node> {
+        let residuals = match known {
+            Some(known) => Some(select(known, &self.rows)),
+            None => all_values(kept, self.batch).map(|values| {
+                let values = select(&values, &self.rows);
+                self.targets
+                    .iter()
+                    .zip(values)
+                    .map(|(y, v)| y - v)
+                    .collect()
+            }),
+        };
+        residuals.map_or_else(Vec::new, |residuals| {
+            let ratios = self.ratios(residuals, rng);
+            ratios
                 .into_iter()
-                .chain(roots(&columns))
-                .filter(|term| term.values.iter().all(|v| v.is_finite()))
-                .collect();
-            let form = Form::choose(&targets, rng);
-            Sample { terms, targets }.ratios(form, rng)
-        }
-        Part::Fractions => {
-            let terms: Vec<Term> = std::iter::once(Term::one(rows.len()))
-                .chain(columns.iter().flat_map(|(name, x)| fractions(name, x)))
-                .collect();
-            Sample { terms, targets }.sums(rng)
-        }
+                .map(|ratio| kept.clone() + ratio)
+                .collect()
+        })
     }
 }
 
-/// Returns expressions of the part that approximate the targets of the
-/// batch. The part must not be `Residual`.
-pub(super) fn whole(part: Part, batch: &Batch, rng: &mut SearchRng) -> Vec<Node> {
-    // The expression has an effect only on the part `Residual`.
-    expressions(&Node::constant(0), None, part, batch, rng)
+/// Returns expressions of the kind that approximate the targets of the
+/// batch.
+pub(super) fn expressions(kind: Kind, batch: &Batch, rng: &mut SearchRng) -> Vec<Node> {
+    Rows::new(batch, rng).map_or_else(Vec::new, |rows| rows.expressions(kind, rng))
 }
 
 /// Returns candidates where a ratio of two sums, or the square root of such
 /// a ratio, replaces one expression, is added to it or replaces a term of
 /// it, or where a sum plus such a root or a sum of fractions replaces it.
-/// The sums of a ratio have 2, 3 and 4 terms in total. The part, the columns, the terms and the use of the root are
-/// random. The post-processing discards a root with a negative operand.
+/// The sums of a ratio have 2, 3 and 4 terms in total. The change, the
+/// columns, the terms and the use of the root are random. The
+/// post-processing discards a root with a negative operand.
 pub(super) fn propose(
     member: &Scored,
     site: Site,
@@ -339,13 +366,22 @@ pub(super) fn propose(
     rng: &mut SearchRng,
 ) -> Option<Vec<Offspring>> {
     let candidate = member.candidate();
+    let node = site.node(candidate);
     let batch = site.batch(candidate, ctx.evaluation)?;
-    let known = match site {
-        Site::Output(index) => Some(member.analysis.residuals(index)),
-        // The batch of a trunk expression has different rows.
-        Site::Trunk(_) => None,
+    let change = Change::choose(rng);
+    let rows = Rows::new(&batch, rng)?;
+    let found = match change {
+        Change::Replace(kind) => rows.expressions(kind, rng),
+        Change::Add => {
+            let kept = without_a_term(node, rng);
+            let known = match site {
+                Site::Output(index) if kept == *node => Some(member.analysis.residuals(index)),
+                // The batch of a trunk expression has different rows.
+                _ => None,
+            };
+            rows.added(&kept, known, rng)
+        }
     };
-    let found = expressions(site.node(candidate), known, Part::choose(rng), &batch, rng);
-    let kept = found.into_iter().take(ctx.options.proposals_per_strategy);
-    Some(site.offspring(candidate, kept))
+    let new = found.into_iter().take(ctx.options.proposals_per_strategy);
+    Some(site.offspring(candidate, new))
 }
