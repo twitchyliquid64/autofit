@@ -190,12 +190,10 @@ impl StrategyKind {
         }
     }
 
-    /// Returns the position of the kind in [`StrategyKind::ALL`].
-    fn position(self) -> usize {
-        Self::ALL
-            .iter()
-            .position(|kind| *kind == self)
-            .expect("each kind is in the list of all kinds")
+    /// Returns the position of the kind in [`StrategyKind::ALL`]. The list
+    /// has the order of the declaration of the kinds.
+    pub(crate) fn index(self) -> usize {
+        self as usize
     }
 }
 
@@ -236,12 +234,12 @@ impl Default for Weights {
 impl Weights {
     /// Returns the weight of the kind.
     pub fn get(&self, kind: StrategyKind) -> f64 {
-        self.0[kind.position()]
+        self.0[kind.index()]
     }
 
     /// Sets the weight of the kind.
     pub fn set(&mut self, kind: StrategyKind, weight: f64) {
-        self.0[kind.position()] = weight;
+        self.0[kind.index()] = weight;
     }
 
     /// Returns true if each weight is finite and not negative, and at
@@ -1550,6 +1548,14 @@ mod tests {
         weights.set(StrategyKind::Mutation, 0.0);
         let mut rng = SearchRng::seed_from_u64(0);
         (0..1000).for_each(|_| assert_ne!(weights.choose(&mut rng), StrategyKind::Mutation));
+    }
+
+    #[test]
+    fn the_index_of_a_kind_is_its_position_in_the_list_of_all_kinds() {
+        StrategyKind::ALL
+            .iter()
+            .enumerate()
+            .for_each(|(position, kind)| assert_eq!(kind.index(), position));
     }
 
     #[test]

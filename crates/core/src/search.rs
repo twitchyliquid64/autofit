@@ -330,13 +330,7 @@ impl Search {
     /// Fills the initial population: the seeds, random edits of the seeds,
     /// and the expressions of the scan of the shapes.
     fn initialize(&mut self) {
-        let names: Arc<[String]> = self
-            .evaluation
-            .table()
-            .outputs()
-            .iter()
-            .map(|output| output.name().to_string())
-            .collect();
+        let names = self.evaluation.table().output_names();
         let outputs = names.len();
         let seeds: Vec<Candidate> = Seed::all(&self.variables)
             .iter()
@@ -442,7 +436,7 @@ impl Search {
         let mut counts = [StrategyCount::default(); StrategyKind::ALL.len()];
         let mut events = Events::default();
         for job in jobs {
-            let count = &mut counts[position(job.kind)];
+            let count = &mut counts[job.kind.index()];
             count.jobs += 1;
             count.candidates += job.offspring.len();
             count.propose += job.propose;
@@ -558,14 +552,6 @@ fn thread_pool(options: &SearchOptions) -> Result<Arc<ThreadPool>, SearchError> 
         .build()
         .map(Arc::new)
         .map_err(SearchError::ThreadPool)
-}
-
-/// Returns the position of the kind in [`StrategyKind::ALL`].
-fn position(kind: StrategyKind) -> usize {
-    StrategyKind::ALL
-        .iter()
-        .position(|k| *k == kind)
-        .expect("each kind is in the list of all kinds")
 }
 
 /// The result of one job.

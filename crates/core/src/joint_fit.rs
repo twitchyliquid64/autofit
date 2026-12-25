@@ -405,11 +405,7 @@ impl<'a> Problem<'a> {
             .zip(candidate.outputs())
             .map(|(part, node)| write(part, node))
             .collect::<Option<Vec<_>>>()?;
-        Some(Candidate::from_parts(
-            trunk,
-            outputs,
-            candidate.shared_names().clone(),
-        ))
+        Some(candidate.with_parts(trunk, outputs))
     }
 }
 

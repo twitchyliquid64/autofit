@@ -76,7 +76,7 @@ impl TermSearches {
             .collect::<Result<_, _>>()?;
         Ok(Self {
             searches,
-            names: table.outputs().iter().map(|o| o.name().into()).collect(),
+            names: table.output_names(),
         })
     }
 

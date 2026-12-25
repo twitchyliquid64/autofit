@@ -268,15 +268,7 @@ impl Candidate {
                     .ok_or_else(|| ModelError::MissingOutput(output.name().to_string()))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(Self {
-            trunk,
-            outputs: ordered,
-            names: table
-                .outputs()
-                .iter()
-                .map(|output| output.name().to_string())
-                .collect(),
-        })
+        Ok(Self::from_parts(trunk, ordered, table.output_names()))
     }
 
     /// Returns a candidate from its parts. The caller makes sure that the
@@ -291,16 +283,24 @@ impl Candidate {
         }
     }
 
+    /// Returns a copy of the candidate with a different trunk and different
+    /// outputs. The caller makes sure that each expression uses only the
+    /// variables that the table and the new trunk give.
+    pub(crate) fn with_parts(&self, trunk: Vec<Node>, outputs: Vec<Node>) -> Self {
+        Self::from_parts(trunk, outputs, Arc::clone(&self.names))
+    }
+
+    /// Returns the trunk expressions with one more expression at the end.
+    pub(crate) fn trunk_with(&self, expression: Node) -> Vec<Node> {
+        self.trunk.iter().cloned().chain([expression]).collect()
+    }
+
     /// Returns a copy of the candidate with a different expression for the
     /// output at `index`.
     pub(crate) fn with_output(&self, index: usize, node: Node) -> Self {
         let mut outputs = self.outputs.clone();
         outputs[index] = node;
-        Self {
-            trunk: self.trunk.clone(),
-            outputs,
-            names: Arc::clone(&self.names),
-        }
+        self.with_parts(self.trunk.clone(), outputs)
     }
 
     /// Returns a copy of the candidate with a different trunk expression at
@@ -308,11 +308,7 @@ impl Candidate {
     pub(crate) fn with_trunk(&self, index: usize, node: Node) -> Self {
         let mut trunk = self.trunk.clone();
         trunk[index] = node;
-        Self {
-            trunk,
-            outputs: self.outputs.clone(),
-            names: Arc::clone(&self.names),
-        }
+        self.with_parts(trunk, self.outputs.clone())
     }
 
     /// Returns the candidate with `f` applied to each trunk expression and
@@ -324,17 +320,7 @@ impl Candidate {
             .iter()
             .map(&mut f)
             .collect::<Option<Vec<_>>>()?;
-        Some(Self {
-            trunk,
-            outputs,
-            names: Arc::clone(&self.names),
-        })
-    }
-
-    /// Returns the names of the outputs, shared with each copy of the
-    /// candidate.
-    pub(crate) fn shared_names(&self) -> &Arc<[String]> {
-        &self.names
+        Some(self.with_parts(trunk, outputs))
     }
 
     /// Returns the candidate of the model text for the table.

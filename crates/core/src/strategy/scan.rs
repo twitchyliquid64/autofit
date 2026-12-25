@@ -264,11 +264,7 @@ pub(crate) fn scan(evaluation: &Evaluation, count: usize, rng: &mut SearchRng) -
         fit,
         test,
     };
-    let names: Arc<[String]> = table
-        .outputs()
-        .iter()
-        .map(|output| output.name().to_string())
-        .collect();
+    let names = table.output_names();
     let outputs: Vec<Vec<Found>> = (0..names.len())
         .map(|index| rows.best_shapes(index, rng))
         .collect();

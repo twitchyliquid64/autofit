@@ -376,7 +376,7 @@ pub(crate) fn drop_unused_trunk(candidate: &Candidate) -> Candidate {
             })
         })
         .collect();
-    Candidate::from_parts(trunk, outputs, candidate.shared_names().clone())
+    candidate.with_parts(trunk, outputs)
 }
 
 /// Returns the candidate with its constants fitted, or `None` if the
@@ -436,11 +436,7 @@ fn fit_rows(
             fit_output(node, batch, sample, iterations, tolerance, events)
         })
         .collect();
-    Some(Candidate::from_parts(
-        Vec::new(),
-        outputs,
-        candidate.shared_names().clone(),
-    ))
+    Some(candidate.with_parts(Vec::new(), outputs))
 }
 
 /// Returns the candidate with the constants of its comparisons tuned and

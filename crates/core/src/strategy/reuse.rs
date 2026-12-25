@@ -146,9 +146,5 @@ pub(super) fn propose(
     if source < outputs.len() {
         outputs[source] = Node::var(name.as_str());
     }
-    Some(drop_unused_trunk(&Candidate::from_parts(
-        trunk,
-        outputs,
-        candidate.shared_names().clone(),
-    )))
+    Some(drop_unused_trunk(&candidate.with_parts(trunk, outputs)))
 }

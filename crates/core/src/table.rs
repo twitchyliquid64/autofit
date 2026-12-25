@@ -1,5 +1,7 @@
 //! The table of data: the input columns and the output columns.
 
+use std::sync::Arc;
+
 use minicas::core::ast::Node;
 use minicas::core::{EnumTy, Variant};
 use minicas::stats::{Batch, BatchError};
@@ -300,6 +302,12 @@ impl Table {
             rows
         };
         Ok((self.select(&sorted(train)), self.select(&sorted(test))))
+    }
+
+    /// Returns the name of each output column, in order. Each candidate for
+    /// the table shares the list.
+    pub(crate) fn output_names(&self) -> Arc<[String]> {
+        self.outputs.iter().map(|o| o.name.clone()).collect()
     }
 
     /// Returns the variance of the values of an output column. Returns 1 if

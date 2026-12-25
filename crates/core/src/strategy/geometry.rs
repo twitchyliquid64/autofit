@@ -280,12 +280,8 @@ fn with_trunk(
     match candidate.trunk().iter().position(|t| t == expression) {
         Some(index) => Some((candidate.trunk().to_vec(), index)),
         None if candidate.trunk().len() < ctx.options.max_trunk => {
-            let trunk = candidate
-                .trunk()
-                .iter()
-                .cloned()
-                .chain([expression.clone()]);
-            Some((trunk.collect(), candidate.trunk().len()))
+            let trunk = candidate.trunk_with(expression.clone());
+            Some((trunk, candidate.trunk().len()))
         }
         None => None,
     }
@@ -426,11 +422,7 @@ pub(super) fn propose(member: &Scored, ctx: &Context<'_>, rng: &mut SearchRng) -
         .map(|(trunk, choice)| {
             let mut outputs = candidate.outputs().to_vec();
             outputs[output] = choice.output;
-            Offspring::normal(Candidate::from_parts(
-                trunk,
-                outputs,
-                candidate.shared_names().clone(),
-            ))
+            Offspring::normal(candidate.with_parts(trunk, outputs))
         })
         .collect()
 }

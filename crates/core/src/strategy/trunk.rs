@@ -121,17 +121,7 @@ pub(super) fn hoist(
             outputs
         },
     );
-    let trunk = candidate
-        .trunk()
-        .iter()
-        .cloned()
-        .chain(std::iter::once(trunk_expression))
-        .collect();
-    Some(Candidate::from_parts(
-        trunk,
-        outputs,
-        candidate.shared_names().clone(),
-    ))
+    Some(candidate.with_parts(candidate.trunk_with(trunk_expression), outputs))
 }
 
 /// Replaces each use of a random trunk expression with the expression and
@@ -146,11 +136,7 @@ pub(super) fn inline(candidate: &Candidate, rng: &mut SearchRng) -> Option<Candi
         .iter()
         .map(|output| substitute(output, |used| (used == name).then(|| expression.clone())))
         .collect();
-    let inlined = Candidate::from_parts(
-        candidate.trunk().to_vec(),
-        outputs,
-        candidate.shared_names().clone(),
-    );
+    let inlined = candidate.with_parts(candidate.trunk().to_vec(), outputs);
     Some(drop_unused_trunk(&inlined))
 }
 
@@ -171,20 +157,9 @@ pub(super) fn new(
     let outputs: Vec<usize> = (0..candidate.outputs().len()).collect();
     let output = *outputs.choose(rng)?;
     let term = constant(NEW_COEFFICIENT) * Node::var(name.as_str());
-    let changed = candidate.outputs()[output].clone() + term;
-    let trunk = candidate
-        .trunk()
-        .iter()
-        .cloned()
-        .chain(std::iter::once(expression))
-        .collect();
     let mut outputs = candidate.outputs().to_vec();
-    outputs[output] = changed;
-    Some(Candidate::from_parts(
-        trunk,
-        outputs,
-        candidate.shared_names().clone(),
-    ))
+    outputs[output] = outputs[output].clone() + term;
+    Some(candidate.with_parts(candidate.trunk_with(expression), outputs))
 }
 
 /// Makes a random edit to a random trunk expression. The edit uses only
@@ -205,13 +180,7 @@ pub(super) fn mutate_trunk(
             None,
         )
     })?;
-    let mut trunk = candidate.trunk().to_vec();
-    trunk[chosen] = edited;
-    Some(Candidate::from_parts(
-        trunk,
-        candidate.outputs().to_vec(),
-        candidate.shared_names().clone(),
-    ))
+    Some(candidate.with_trunk(chosen, edited))
 }
 
 #[cfg(test)]

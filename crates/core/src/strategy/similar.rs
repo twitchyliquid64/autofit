@@ -206,11 +206,7 @@ impl Sharing<'_> {
             .chain(self.added.map(|o| o.node))
             .cloned()
             .collect();
-        Some(Candidate::from_parts(
-            trunk,
-            outputs,
-            candidate.shared_names().clone(),
-        ))
+        Some(candidate.with_parts(trunk, outputs))
     }
 }
 
