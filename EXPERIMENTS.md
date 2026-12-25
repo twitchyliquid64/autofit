@@ -409,6 +409,27 @@ new result here, with the problems, the seeds, the rounds and the numbers.
 - **Breakpoints of `Pieces` from the residuals** were not tried: a
   condition already tries 15 positions on each column and on the sums,
   differences and products of two columns.
+- **A chain of strategies in one job.** After a strategy that changes the
+  structure, the job applied 1 or 2 more such strategies to its best
+  candidate, and all candidates of each step went to the population. 25
+  hard problems, 16 seeds (seeds 1 and 101). The baseline with more
+  rounds gives the comparison at the same CPU time:
+
+  | Version | Hard problems | CPU |
+  |---|---|---|
+  | No chain, 40 rounds | 208, 211 of 400 | 1560 s |
+  | No chain, 60 rounds | 232, 238 | 2060 s |
+  | No chain, 80 rounds | 258, 254 | 2550 s |
+  | Chain of 2 in each such job | 233, 237 | 2310 s |
+  | Chain of 3 in each such job | 245, 256 | 3060 s |
+  | Chain of 3 with probability 0.3 | 221, 220 | 2050 s |
+  | Chain of 3 only while the moving average of the relative improvement is below 1 % | 219, 226 | 2000 s |
+  | The same, and probability 0.1 while the search improves | 227, 219 | 2090 s |
+
+  At 40 rounds the chains recover more (for example
+  `two_outputs_with_a_shared_ratio` 4 and 2 to 11 and 9), but more rounds
+  of the search without chains recover as much for the same CPU time. The
+  gain comes from the additional work, not from the chain.
 - **Probation after stagnation.** When the best score did not improve by
   1 % for `patience` rounds, a candidate from a strategy that changes the
   structure (`Shapes`, `Ratio`, `Pieces`, `Dependence`, `Split`,
