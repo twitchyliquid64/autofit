@@ -193,7 +193,9 @@ impl<'a> Problem<'a> {
     }
 
     /// Returns the evaluators of the expressions. The column of each trunk
-    /// expression is 0 until [`Problem::set_trunk`] sets it.
+    /// expression is 0 until [`Problem::set_trunk`] sets it. The backward
+    /// pass of each evaluator calculates the derivatives of the fittable
+    /// constants only.
     fn evaluators(&self) -> Evaluators<'_> {
         let rows = self.evaluation.inputs().sample_count();
         let columns: Vec<(String, Vec<f64>)> = (0..self.trunk.len())
@@ -203,7 +205,11 @@ impl<'a> Problem<'a> {
             trunk: self
                 .trunk
                 .iter()
-                .map(|part| part.program.block_evaluator(self.evaluation.inputs()))
+                .map(|part| {
+                    part.program
+                        .block_evaluator(self.evaluation.inputs())
+                        .with_derivatives_for(part.fittable.iter().copied())
+                })
                 .collect(),
             outputs: self
                 .outputs
@@ -217,6 +223,7 @@ impl<'a> Problem<'a> {
                         .batch_for(Some(k), &columns)
                         .expect("the values are finite and the trunk names are reserved");
                     BlockEvaluator::with_sensitivities(&part.program, &batch, &uses.concat())
+                        .with_derivatives_for(part.fittable.iter().copied())
                 })
                 .collect(),
         }
