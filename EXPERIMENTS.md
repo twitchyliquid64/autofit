@@ -136,6 +136,28 @@ new result here, with the problems, the seeds, the rounds and the numbers.
   173 of 400 before, 188 and 191 after (seeds 1 and 101), with the same
   CPU time. `power_of_a_sum` went from 0 to 16 of 16. `exponential` did not
   change: a power of `x + m` does not reach its target.
+- **A scaled term, and no comparison before the fit in `Shapes`.** The new
+  shape `Scaled` is `e[c] * g(x)`: a table over a category column times a
+  term of the real columns (1, `x`, `x^2`, `1 / x`, `x * z`, `x / z` or a
+  root). A least-squares fit for each category gives the entries. Before,
+  `Shapes` kept a result only if its score before the fit of the constants
+  was better than the score of the output. On
+  `category_scale_on_a_root` the search finds `e[kind] * root(a, 2) - c *
+  b`, where the entries of `e` are wrong because `- c * b` takes the place
+  of `a / (b + 1)`. The correct part has a worse score until the fit of
+  the constants changes the entries, so the comparison removed it. 25 hard
+  problems, 16 seeds, 40 rounds (seeds 1 and 101), and all problems with 8
+  seeds:
+
+  | Version | Hard problems | All problems | CPU, all |
+  |---|---|---|---|
+  | Before | 208, 211 of 400 | 855 of 992 | 1493 s |
+  | `Scaled` | 209, 212 | 858 | 1473 s |
+  | `Scaled` and no comparison (selected) | 219, 227 | 868 | 1495 s |
+
+  `category_scale_on_a_root` went from 0 and 1 to 3 and 3 of 16,
+  `power_plus_variable` from 12 and 10 to 15 and 16, and `root_in_a_ratio`
+  from 13 to 16 and 14.
 - **Roots in the terms of a ratio.** The terms of `Ratio` are `x`, `x^2`,
   `1 / x`, `x * z` and `x / z`. The new part `Ratio(Roots)` also has
   `root(x, 2)`, `root(x, 3)` and `root(x * z, 2)` of the columns with only

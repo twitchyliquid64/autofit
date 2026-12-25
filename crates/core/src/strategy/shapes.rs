@@ -189,9 +189,11 @@ fn needed(
 }
 
 /// Returns candidates where the best expression of a shape replaces a random
-/// part of the output at `index`, or is added to the output. The strategy
-/// returns only expressions with a better score than the output on the test
-/// rows.
+/// part of the output at `index`, or is added to the output. The candidates
+/// are in the order of their score on the test rows. The strategy does not
+/// compare them with the output: the other constants of the output often
+/// must change with the new part, and only the fit of the constants after
+/// the strategy changes them.
 pub(super) fn propose(
     member: &Scored,
     index: usize,
@@ -256,7 +258,6 @@ fn propose_nodes(
         let nodes = NodeIndex::new(node).node_count() as f64;
         loss.is_finite().then_some(loss + NODE_COST * nodes)
     };
-    let present = score(node)?;
     let mut found: Vec<(f64, Node)> = SHAPES
         .iter()
         .filter_map(|shape| {
@@ -267,7 +268,6 @@ fn propose_nodes(
                 .filter_map(|node| Some((score(&node)?, node)))
                 .min_by(|a, b| a.0.total_cmp(&b.0))
         })
-        .filter(|(score, _)| *score < present)
         .collect();
     found.sort_by(|a, b| a.0.total_cmp(&b.0));
     Some(found.into_iter().map(|(_, node)| node).collect())
