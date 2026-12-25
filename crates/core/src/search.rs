@@ -376,6 +376,7 @@ impl Search {
                 &candidate.outputs()[output],
                 &self.variables,
                 self.options.strategy.node_limit(),
+                None,
             )
             .map_or(candidate.clone(), |node| {
                 candidate.with_output(output, node)

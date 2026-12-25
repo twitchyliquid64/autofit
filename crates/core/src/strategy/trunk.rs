@@ -209,6 +209,7 @@ pub(super) fn mutate_trunk(
             &candidate.trunk()[chosen],
             ctx.variables,
             ctx.options.node_limit(),
+            None,
         )
     })?;
     let mut trunk = candidate.trunk().to_vec();

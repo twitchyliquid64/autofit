@@ -9,13 +9,13 @@
 use minicas::core::ast::{Node, NodeIndex, Order};
 use minicas::stats::{Batch, BlockEvaluator, Pass, Program};
 use rand::RngExt;
-use rand::seq::IndexedRandom;
 
 use super::ratio::without_a_term;
 use super::scan::{NODE_COST, SHAPES};
 use super::{Context, Offspring};
 use crate::candidate::{Candidate, trunk_name};
 use crate::evaluate::values;
+use crate::focus::{Focus, choose_path};
 use crate::mutate::is_real;
 use crate::rng::SearchRng;
 
@@ -39,17 +39,12 @@ const PART: usize = 1_000_000;
 /// Returns the output with the variable of the part in the place of a random
 /// subexpression, or with the variable added to it, and the expression that
 /// the part has at present.
-fn with_part(node: &Node, rng: &mut SearchRng) -> Option<(Node, Node)> {
+fn with_part(node: &Node, focus: Option<&Focus>, rng: &mut SearchRng) -> Option<(Node, Node)> {
     let part = Node::var(trunk_name(PART));
     if rng.random_bool(ADD_TERM) {
         return Some((without_a_term(node, rng) + part, Node::constant(0)));
     }
-    let index = NodeIndex::new(node);
-    let ids: Vec<_> = index
-        .ids()
-        .filter(|id| index.node(node, *id).is_some_and(is_real))
-        .collect();
-    let path = index.path(*ids.choose(rng)?)?;
+    let path = choose_path(rng, node, is_real, focus)?;
     let mut output = node.clone();
     let place = output.get_mut(path.iter())?;
     let present = std::mem::replace(place, part);
@@ -220,9 +215,10 @@ fn propose_nodes(
     rng: &mut SearchRng,
 ) -> Option<Vec<Node>> {
     let node = &candidate.outputs()[index];
-    let (output, present) = with_part(node, rng)?;
     let batches = ctx.evaluation.batches(candidate).ok()?;
     let batch = &batches[index];
+    let focus = Focus::of(node, batch, ctx.options.focus);
+    let (output, present) = with_part(node, focus.as_ref(), rng)?;
     let (needed, weights) = needed(&output, &present, batch, candidate, ctx)?;
     let targets = batch.targets()?;
     let test: Vec<bool> = weights

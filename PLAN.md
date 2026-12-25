@@ -267,6 +267,14 @@ again from the other strategies. The weights change with small factors
 
 ### Random edits (`mutate.rs`)
 
+- The subexpression that an edit changes comes from `focus.rs`
+  (`SiteFocus`). By default, half of the choices take a subexpression with
+  a probability in proportion to its curvature gain: the predicted decrease
+  of the squared error from a change `c * v^2` of its value `v`, after an
+  offset and a scale. The other half take each real subexpression with the
+  same probability. `Shapes` chooses its part in the same way. The edits
+  that need a special kind of node (a variable, an operation) choose
+  uniformly.
 - A random expression has leaves that are a real input (70%) or a constant
   in `[-2, 2]` (30%). Inner nodes are `+`, `-`, `*`, `/`, `pow` with an
   exponent in `{2, 3, -1}`, a square root, `abs`, `min` and `max`. An
@@ -472,5 +480,9 @@ autofit completions <shell>
   detect a regression. To compare versions of the search, use the problems
   that do not always recover and the ladders: the largest size that
   recovers, and the number of rounds for the sizes below it.
+- The curvature gain of `focus.rs` needs a second backward pass. minicas
+  can give it from the pass of `ExprStats::collect` (see the request in
+  `EXPERIMENTS.md`). The choice of the site does not apply yet to the
+  trunk expressions, `Ratio`, `Pieces` or `Dependence`.
 - After the cancellation step and the subsample, the largest costs are the
   fit and the exact arithmetic of the simplification.

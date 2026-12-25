@@ -8,7 +8,9 @@
 //! the problems with that text in their name. A `SETTING` changes an option
 //! of the strategies: `KIND=WEIGHT` sets the weight of a strategy, for
 //! example `pieces=0.5`, `simplify=P` sets the probability of the
-//! simplification, `complexity=P` sets the penalty of the objective for
+//! simplification, `focus=uniform`, `focus=affine:P` or
+//! `focus=curvature:P` selects how an edit chooses its subexpression
+//! (`SiteFocus`), `complexity=P` sets the penalty of the objective for
 //! each node, `rows=N` gives each problem a table of `N` rows, and
 //! `first-seed=N` makes the seeds `N` to `N + SEEDS - 1`
 //! instead of 1 to `SEEDS`. The seeds run at the same
@@ -29,7 +31,7 @@ use std::time::Instant;
 #[path = "../tests/problems/mod.rs"]
 mod problems;
 
-use autofit_core::{NodeCountPenalty, StrategyKind, StrategyOptions};
+use autofit_core::{NodeCountPenalty, SiteFocus, StrategyKind, StrategyOptions};
 use problems::{Outcome, Problem};
 
 /// Returns the middle value of a list that is not empty.
@@ -96,6 +98,18 @@ fn apply(mut settings: Settings, setting: &str) -> Result<Settings, String> {
         "first-seed" => settings.first_seed = value.parse().map_err(|e| invalid(&e))?,
         "rows" => settings.rows = Some(value.parse().map_err(|e| invalid(&e))?),
         "complexity" => settings.objective.per_node = value.parse().map_err(|e| invalid(&e))?,
+        "focus" => {
+            settings.strategy.focus = match value.split_once(':') {
+                None if value == "uniform" => SiteFocus::Uniform,
+                Some(("affine", share)) => SiteFocus::Affine {
+                    share: share.parse().map_err(|e| invalid(&e))?,
+                },
+                Some(("curvature", share)) => SiteFocus::Curvature {
+                    share: share.parse().map_err(|e| invalid(&e))?,
+                },
+                _ => return Err(invalid(&"use uniform, affine:P or curvature:P")),
+            };
+        }
         "simplify" => {
             settings.strategy.simplify_probability = value.parse().map_err(|e| invalid(&e))?;
         }

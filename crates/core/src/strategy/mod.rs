@@ -32,6 +32,7 @@ use rand::RngExt;
 use crate::candidate::{Candidate, Scored};
 use crate::evaluate::Evaluation;
 use crate::finish::FitEffort;
+use crate::focus::SiteFocus;
 use crate::mutate::Variables;
 use crate::objective::Objective;
 use crate::rng::SearchRng;
@@ -413,6 +414,9 @@ pub struct StrategyOptions {
     /// simplifies it after the fit. The two choices are independent. The
     /// initial candidates always get both simplifications.
     pub simplify_probability: f64,
+    /// How `Mutation` and `Shapes` choose the subexpression that they
+    /// change.
+    pub focus: SiteFocus,
 }
 
 impl Default for StrategyOptions {
@@ -424,6 +428,7 @@ impl Default for StrategyOptions {
             node_growth: NodeGrowth::default(),
             max_trunk: 4,
             simplify_probability: 0.35,
+            focus: SiteFocus::default(),
         }
     }
 }
@@ -509,7 +514,7 @@ pub(crate) fn propose(
         StrategyKind::Linearize => reshape::linearize(candidate, site(rng), ctx, rng),
         StrategyKind::Step => reshape::step(candidate, site(rng), ctx, rng),
         StrategyKind::Snap => snap::propose(candidate, site(rng), ctx),
-        StrategyKind::Mutation => mutation::propose(candidate, output(rng), ctx, rng),
+        StrategyKind::Mutation => mutation::propose(member, output(rng), ctx, rng),
         StrategyKind::Crossover => crossover::propose(candidate, output(rng), ctx, rng),
         StrategyKind::Hoist => one(trunk::hoist(candidate, ctx, rng)),
         StrategyKind::Share => one(similar::share(candidate, ctx, rng)),

@@ -138,6 +138,35 @@ new result here, with the problems, the seeds, the rounds and the numbers.
 
 ### Selection and weights
 
+- **The choice of the site of an edit by the curvature gain.** `Mutation`
+  and `Shapes` took a uniform random subexpression. `rank_blame` of
+  minicas (the gain of an offset and a scale) pointed at the right
+  subexpression in a few failed models only, because the fit of the
+  constants makes that gain zero where the expression already has an
+  offset and a scale. The curvature gain is the extra gain of `c * v^2`.
+  The site comes from the gain in half of the choices. 16 difficult
+  problems, 16 seeds, 40 rounds:
+
+  | Site | Seeds 1 to 16 | Seeds 101 to 116 | CPU time |
+  |---|---|---|---|
+  | Uniform | 171 of 256 | 171 of 256 | 900 s, 948 s |
+  | Affine gain, share 0.5 | 173 | | 965 s |
+  | Curvature gain, share 0.5 (selected) | 182 | 187 | 957 s, 928 s |
+  | Curvature gain, share 0.8 | | 186 | 933 s |
+
+  The largest changes: `zigzag_of_5_pieces` 7 to 13 (first seeds),
+  `ratio_with_a_root_in_the_divisor` 10 to 15 and `power_plus_variable`
+  10 to 13 (new seeds). Over all problems with 8 seeds: 790 of 864 with
+  uniform sites, 796 with the curvature gain, and the same CPU time. No
+  problem lost more than one seed.
+
+  The prototype calculates the gain with a second backward pass over 128
+  rows. A request to minicas: add the sums `Σ s^2 v^3`, `Σ s^2 v^4` and
+  `Σ s r v^2` to `NodeStats`, and a function next to `rank_blame` that
+  gives the curvature gain of each node from them (`curvature_blame`).
+  autofit then uses the statistics of `Analysis::stats` and needs no
+  second pass.
+
 - **Select again if a strategy does not apply.** The first version used
   `Mutation`, which was about 29% of the jobs. Over 13 difficult problems
   and 48 seeds:

@@ -8,6 +8,7 @@ use rand::RngExt;
 use rand::seq::IndexedRandom;
 
 use crate::candidate::trunk_name;
+use crate::focus::{Focus, choose_path};
 use crate::rng::SearchRng;
 use crate::strategy::{Point, pick_index, points};
 use crate::table::{Table, Values};
@@ -171,13 +172,14 @@ fn edit_at(node: &Node, path: &Path, edit: impl FnOnce(&Node) -> Option<Node>) -
     Some(result)
 }
 
-/// Applies `edit` to a random real subexpression.
+/// Applies `edit` to a real subexpression that `focus` chooses.
 fn edit_random_real(
     rng: &mut SearchRng,
     node: &Node,
+    focus: Option<&Focus>,
     edit: impl FnOnce(&mut SearchRng, &Node) -> Option<Node>,
 ) -> Option<Node> {
-    let path = random_path(rng, node, is_real)?;
+    let path = choose_path(rng, node, is_real, focus)?;
     edit_at(node, &path, |target| edit(rng, target))
 }
 
@@ -301,9 +303,15 @@ impl Edit {
 
     /// Returns the expression with the edit applied, or `None` if the edit
     /// does not apply to the expression.
-    fn apply(self, rng: &mut SearchRng, node: &Node, variables: &Variables) -> Option<Node> {
+    fn apply(
+        self,
+        rng: &mut SearchRng,
+        node: &Node,
+        variables: &Variables,
+        focus: Option<&Focus>,
+    ) -> Option<Node> {
         match self {
-            Self::ReplaceSubtree => edit_random_real(rng, node, |rng, _| {
+            Self::ReplaceSubtree => edit_random_real(rng, node, focus, |rng, _| {
                 Some(random_expression(rng, variables, 2))
             }),
             Self::ReplaceVariable => {
@@ -331,18 +339,18 @@ impl Edit {
             }
             // The constants are not 1 and 0, because the simplification
             // removes `1 * e + 0` before the fit can change the constants.
-            Self::WrapAffine => edit_random_real(rng, node, |rng, target| {
+            Self::WrapAffine => edit_random_real(rng, node, focus, |rng, target| {
                 let scale = constant(*[0.75, 1.25, 1.5, 2.0].choose(rng)?);
                 Some(Binary::add(Binary::mul(scale, target.clone()), random_constant(rng)).into())
             }),
-            Self::WrapNonlinear => edit_random_real(rng, node, |rng, target| {
+            Self::WrapNonlinear => edit_random_real(rng, node, focus, |rng, target| {
                 Some(if rng.random_bool(0.5) {
                     Unary::abs(target.clone()).into()
                 } else {
                     Binary::pow(target.clone(), Node::constant(2)).into()
                 })
             }),
-            Self::CombineVariable => edit_random_real(rng, node, |rng, target| {
+            Self::CombineVariable => edit_random_real(rng, node, focus, |rng, target| {
                 let variable = Node::var(variables.reals.choose(rng)?.as_str());
                 Some(if rng.random_bool(0.5) {
                     Binary::mul(target.clone(), variable).into()
@@ -398,7 +406,7 @@ impl Edit {
                 // The entries differ, because an embedding with equal
                 // entries does not depend on its selector and the fold
                 // removes it.
-                edit_random_real(rng, node, |_, target| {
+                edit_random_real(rng, node, focus, |_, target| {
                     let entries: Vec<Node> = (0..ty.len())
                         .map(|i| {
                             let offset = constant((i + 1) as f64 / 4.0);
@@ -410,28 +418,28 @@ impl Edit {
                         .map(Node::from)
                 })
             }
-            Self::AddPolynomial => edit_random_real(rng, node, |rng, target| {
+            Self::AddPolynomial => edit_random_real(rng, node, focus, |rng, target| {
                 let variable = Node::var(variables.reals.choose(rng)?.as_str());
                 Some(Binary::add(target.clone(), polynomial(rng, &variable)).into())
             }),
-            Self::WrapPolynomial => edit_random_real(rng, node, |rng, target| {
+            Self::WrapPolynomial => edit_random_real(rng, node, focus, |rng, target| {
                 Some(Binary::add(polynomial(rng, target), random_constant(rng)).into())
             }),
-            Self::AddProduct => edit_random_real(rng, node, |rng, target| {
+            Self::AddProduct => edit_random_real(rng, node, focus, |rng, target| {
                 let first = Node::var(variables.reals.choose(rng)?.as_str());
                 let second = Node::var(variables.reals.choose(rng)?.as_str());
                 let product = scaled(rng, Binary::mul(first, second).into());
                 Some(Binary::add(target.clone(), product).into())
             }),
-            Self::MultiplyLinear => edit_random_real(rng, node, |rng, target| {
+            Self::MultiplyLinear => edit_random_real(rng, node, focus, |rng, target| {
                 let variable = Node::var(variables.reals.choose(rng)?.as_str());
                 let linear = Binary::add(scaled(rng, variable), random_constant(rng));
                 Some(Binary::mul(target.clone(), linear).into())
             }),
-            Self::AddEmbedding => edit_random_real(rng, node, |rng, target| {
+            Self::AddEmbedding => edit_random_real(rng, node, focus, |rng, target| {
                 Some(Binary::add(target.clone(), random_embedding(rng, variables)?).into())
             }),
-            Self::WrapLimit => edit_random_real(rng, node, |rng, target| {
+            Self::WrapLimit => edit_random_real(rng, node, focus, |rng, target| {
                 let limit = random_leaf(rng, variables);
                 Some(if rng.random_bool(0.5) {
                     Binary::min(target.clone(), limit).into()
@@ -439,7 +447,7 @@ impl Edit {
                     Binary::max(target.clone(), limit).into()
                 })
             }),
-            Self::MultiplyEmbedding => edit_random_real(rng, node, |rng, target| {
+            Self::MultiplyEmbedding => edit_random_real(rng, node, focus, |rng, target| {
                 Some(Binary::mul(target.clone(), random_embedding(rng, variables)?).into())
             }),
         }
@@ -455,10 +463,11 @@ pub(crate) fn mutate(
     node: &Node,
     variables: &Variables,
     max_nodes: usize,
+    focus: Option<&Focus>,
 ) -> Option<Node> {
     let index = pick_index(rng, &EDITS.map(Edit::weight)).expect("the list of edits is not empty");
     let edit = EDITS[index];
-    edit.apply(rng, node, variables).filter(|result| {
+    edit.apply(rng, node, variables, focus).filter(|result| {
         result != node
             && NodeIndex::new(result).node_count() <= max_nodes
             && typecheck(result).is_ok()
@@ -487,7 +496,7 @@ mod tests {
         let max_nodes = 30;
         let start: Node = "{x if z < 1; otherwise pow(x, 2) * 3}".parse().unwrap();
         let (_, changed) = (0..1000).fold((start, 0), |(node, changed), _| {
-            match mutate(&mut rng, &node, &variables, max_nodes) {
+            match mutate(&mut rng, &node, &variables, max_nodes, None) {
                 Some(next) => {
                     assert!(typecheck(&next).is_ok(), "{next} does not type-check");
                     assert!(NodeIndex::new(&next).node_count() <= max_nodes, "{next}");
@@ -505,7 +514,7 @@ mod tests {
         let node: Node = text.parse().unwrap();
         let mut rng = SearchRng::seed_from_u64(3);
         (0..200)
-            .filter_map(|_| edit.apply(&mut rng, &node, &variables()))
+            .filter_map(|_| edit.apply(&mut rng, &node, &variables(), None))
             .collect()
     }
 
@@ -689,7 +698,7 @@ mod tests {
             Edit::MultiplyEmbedding,
         ]
         .into_iter()
-        .for_each(|edit| assert_eq!(edit.apply(&mut rng, &x(), &variables), None));
+        .for_each(|edit| assert_eq!(edit.apply(&mut rng, &x(), &variables, None), None));
     }
 
     #[test]
