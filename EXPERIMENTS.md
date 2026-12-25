@@ -431,6 +431,16 @@ new result here, with the problems, the seeds, the rounds and the numbers.
 - **Breakpoints of `Pieces` from the residuals** were not tried: a
   condition already tries 15 positions on each column and on the sums,
   differences and products of two columns.
+- **No comparison before the fit in `Reuse`.** `Reuse` keeps the new
+  expression of an output only if its score is better than the score of
+  the present expression, before the fit of the constants. Without this
+  comparison: 25 hard problems, 16 seeds (seeds 1 and 101), 219 and 227
+  of 400 before, 218 and 228 after; all problems with 8 seeds, 868 and
+  868 of 992. Only the problems with several outputs changed, and by
+  less than the noise: `two_outputs_with_a_shared_ratio` 4 and 2 to 3 and
+  4 of 16. `Ratio` and `Pieces` make no such comparison, and the
+  advantage that `Dependence` uses comes from a fit, so no other strategy
+  has the same comparison.
 - **A chain of strategies in one job.** After a strategy that changes the
   structure, the job applied 1 or 2 more such strategies to its best
   candidate, and all candidates of each step went to the population. 25
