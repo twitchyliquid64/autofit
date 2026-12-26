@@ -32,8 +32,8 @@ fn assert_recovers(name: &str, seeds: &[u64], rounds: u64) {
         .take_while(|outcome| !problem.is_recovered(outcome))
         .map(|outcome| {
             format!(
-                "loss {:e}, score {:e} after {} rounds",
-                outcome.loss, outcome.score, outcome.rounds
+                "loss {:e}, score {:e} after {} rounds: {}",
+                outcome.loss, outcome.score, outcome.rounds, outcome.model
             )
         })
         .collect();

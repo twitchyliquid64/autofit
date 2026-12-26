@@ -223,6 +223,7 @@ impl Problem {
             loss,
             score: search.best().score(),
             rounds: search.rounds(),
+            model: search.best().candidate().to_string(),
         }
     }
 }
@@ -236,6 +237,8 @@ pub struct Outcome {
     pub score: f64,
     /// The number of rounds that the search ran.
     pub rounds: u64,
+    /// The text of the best model.
+    pub model: String,
 }
 
 /// Returns every problem.

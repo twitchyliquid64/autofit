@@ -13,7 +13,8 @@
 //! (`SiteFocus`), `complexity=P` sets the penalty of the objective for
 //! each node, `rows=N` gives each problem a table of `N` rows, and
 //! `first-seed=N` makes the seeds `N` to `N + SEEDS - 1`
-//! instead of 1 to `SEEDS`. The seeds run at the same
+//! instead of 1 to `SEEDS`. `models=failed` also prints the loss and the
+//! best model of each run that does not recover. The seeds run at the same
 //! time, with one thread for each search. The number of recovered seeds and
 //! the losses are the same for each run. The times are not.
 //!
@@ -85,6 +86,9 @@ struct Settings {
     /// The number of rows of each table, or `None` for the number of the
     /// problem.
     rows: Option<usize>,
+    /// Whether the report prints the best model of each run that does not
+    /// recover.
+    failed_models: bool,
 }
 
 /// Returns the settings with the setting `KEY=VALUE` applied, or a message
@@ -110,6 +114,8 @@ fn apply(mut settings: Settings, setting: &str) -> Result<Settings, String> {
                 _ => return Err(invalid(&"use uniform, affine:P or curvature:P")),
             };
         }
+        "models" if value == "failed" => settings.failed_models = true,
+        "models" => return Err(invalid(&"use failed")),
         "simplify" => {
             settings.strategy.simplify_probability = value.parse().map_err(|e| invalid(&e))?;
         }
@@ -143,6 +149,7 @@ fn main() -> ExitCode {
         objective: NodeCountPenalty::default(),
         first_seed: 1,
         rows: None,
+        failed_models: false,
     };
     let settings = match settings
         .iter()
@@ -203,6 +210,14 @@ fn main() -> ExitCode {
                 gap,
                 column(|(_, _, seconds)| *seconds),
             );
+            if settings.failed_models {
+                runs.iter()
+                    .filter(|(_, outcome, _)| !problem.is_recovered(outcome))
+                    .for_each(|(_, outcome, _)| {
+                        let model = outcome.model.replace('\n', "; ");
+                        println!("    {:.1e}  {model}", outcome.loss);
+                    });
+            }
             recovered
         })
         .sum();
