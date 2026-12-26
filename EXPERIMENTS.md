@@ -542,6 +542,37 @@ new result here, with the problems, the seeds, the rounds and the numbers.
 - **Several edits in one `Mutation`.** After each edit, `Mutation` made
   one more edit of the result with a probability, up to 4 edits.
   Probability 0.2: 909 and 908. Probability 0.5: 902 and 906.
+- **A better solution for the part in `Shapes`.** A probe ran `Shapes`
+  200 times on the member `min(d, c)` of a table of
+  `min(root(a / (1 + b) + c, 2), d)`. No job gave the exact expression.
+  Three changes together gave it in 20 of 200 jobs. (1) A row where the
+  part has no effect on the output (the other operand of the limit is
+  active) starts Newton's method from a different value. (2) A row where
+  the output stays at the target for a change of the part in one
+  direction gives only a bound, so it has the weight 0. (3) An expression
+  that is exact on the test rows is before each expression that is not,
+  for any number of nodes; before, the cost of the nodes put a smaller
+  approximation first in 23 of 23 cases. All 165 problems, 8 seeds, 40
+  rounds, seeds 1 and 101: (1) and (2) 2099 against 2107 of 2608; all
+  three 2118 against 2128; (3) alone 2123 against 2128.
+  `nesting_of_depth_3` did not change (4 and 5 of 16). The members of a
+  real search at this point are not one such step from the solution.
+- **An edit that copies a subexpression.** A new edit of `Mutation`
+  replaced a random subexpression with a copy of a different operation of
+  the same output, where neither one contains the other. It is for
+  outputs that use one part two times, such as `ratio_of_two_limits`,
+  where the best models have an approximation in the second place. All
+  165 problems, 8 seeds, 40 rounds, seeds 1 and 101: 2128 before, 2134
+  after. `ratio_of_two_limits` did not change, and the largest change of
+  one problem was -6 (`category_scale_on_a_root`). Noise.
+- **More rounds for the new problems.** 8 seeds, 200 rounds. More rounds
+  solve `nesting_of_depth_3` (2 to 8 of 8, median 53 rounds),
+  `ratio_of_two_limits` (1 to 6), `network_with_two_units` (7) and
+  `network_with_two_layers` (8). They do not solve `nesting_of_depth_4`
+  and `nesting_of_depth_5`, `median_of_three`, `range_of_three`,
+  `overlap_of_two_intervals`, `network_with_three_units`, the 2 problems
+  with shared parts in 2 outputs and `median_of_three_ratios` (0 or 1 of
+  8 each).
 - **An outer power in `Shapes`.** `Shapes` fitted the shapes to the values
   of the part, and also to these values with one random outer power
   removed (the exponents of the scan). 4 problems with composed shapes,
