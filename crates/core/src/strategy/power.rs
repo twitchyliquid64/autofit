@@ -27,7 +27,7 @@ use minicas::stats::Batch;
 
 use super::sample::{Column, random_subset, real_columns, select, spaced_rows};
 use crate::expr::constant;
-use crate::linalg::{dot, solve_cholesky};
+use crate::linalg::{LinearFit, dot, solve_cholesky};
 use crate::rng::SearchRng;
 
 /// The largest denominator of an exponent.
@@ -319,28 +319,14 @@ struct Fitted {
     scale: f64,
 }
 
-/// Returns the line `offset + scale * v` with the smallest squared error
-/// from the targets, or `None` if `v` is constant or not finite.
+/// Returns the offset, the scale and the squared error of the line
+/// `offset + scale * v` with the smallest squared error from the targets,
+/// or `None` if `v` is constant or not finite.
 fn line(v: &[f64], targets: &[f64]) -> Option<(f64, f64, f64)> {
-    let count = targets.len() as f64;
-    let (mean_v, mean_y) = (
-        v.iter().sum::<f64>() / count,
-        targets.iter().sum::<f64>() / count,
-    );
-    let (svv, svy, syy) = v
-        .iter()
-        .zip(targets)
-        .fold((0.0, 0.0, 0.0), |(svv, svy, syy), (v, y)| {
-            let (dv, dy) = (v - mean_v, y - mean_y);
-            (svv + dv * dv, svy + dv * dy, syy + dy * dy)
-        });
-    let scale = svy / svv;
-    let error = syy - scale * svy;
-    (svv > 0.0 && scale.is_finite() && error.is_finite()).then_some((
-        mean_y - scale * mean_v,
-        scale,
-        error,
-    ))
+    let fit = LinearFit::of([v], targets)?;
+    let error = fit.squared_error([v], targets);
+    let [scale] = fit.scales;
+    error.is_finite().then_some((fit.offset, scale, error))
 }
 
 /// Returns the expressions `offset + scale * w^p` with the smallest errors

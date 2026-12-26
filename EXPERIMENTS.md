@@ -382,6 +382,30 @@ new result here, with the problems, the seeds, the rounds and the numbers.
   - The first form of the shared ratio (`t0 + b`, `t0 * c`) recovered with
     each seed.
 
+### Code structure
+
+- **One least squares fit (`LinearFit`).** `trunk::affine_fit`,
+  `power::line`, `Profile::replacement` and `geometry::quadratic_fit` each
+  had their own sums. They now use `linalg::LinearFit`: the sums of the
+  values minus their means, then the Cholesky solver. The squared error
+  is the sum over the rows and not `syy - scale * svy`. The results are
+  equal in exact arithmetic, but the order of the floating-point
+  operations changes, so each search takes a different path. All
+  problems, 8 seeds, 40 rounds, before and after:
+
+  | Seeds | Before | After |
+  |---|---|---|
+  | 1 to 8 | 889 of 992 | 877 |
+  | 101 to 108 | 870 | 866 |
+  | 201 to 208 | 877 | 880 |
+
+  28 problems changed, 17 down and 10 up. The 4 problems with the
+  largest change, on new seeds (48 from 301, then 96 from 501 for two of
+  them), before and after: `zigzag_of_5_pieces` 38 and 37 of 48,
+  `harmonic_bond` 36 and 39 of 48, `soft_pair_potential` 9 and 10 of
+  144, `polynomial_of_degree_7` 113 and 118 of 144. The differences are
+  noise. The CPU time of the first run is the same (1360 s and 1359 s).
+
 ## Did not help
 
 - **Adaptive strategy weights.** Every 20 rounds the weight became

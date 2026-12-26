@@ -17,7 +17,7 @@ use super::{Context, pick_weighted};
 use crate::candidate::{Candidate, trunk_name};
 use crate::evaluate::values;
 use crate::expr::{affine, is_real};
-use crate::linalg::dot;
+use crate::linalg::{LinearFit, dot};
 use crate::rng::SearchRng;
 use crate::table::is_trunk_name;
 
@@ -71,12 +71,19 @@ impl Profile {
     /// variable alone if the two columns are equal up to rounding error.
     /// `self` is the profile of the variable.
     pub(super) fn replacement(&self, other: &Self, variable: Node) -> Option<Node> {
-        let scale = self.correlation(other) * other.norm / self.norm;
-        let offset = other.mean - scale * self.mean;
-        if (scale - 1.0).abs() < ROUNDING && offset.abs() < ROUNDING * other.norm {
+        // The sums of the products come from the profiles, so the fit does
+        // not read the values again.
+        let fit = LinearFit::from_sums(
+            [self.mean],
+            other.mean,
+            &[vec![self.norm * self.norm]],
+            &[self.correlation(other) * self.norm * other.norm],
+        )?;
+        let [scale] = fit.scales;
+        if (scale - 1.0).abs() < ROUNDING && fit.offset.abs() < ROUNDING * other.norm {
             return Some(variable);
         }
-        (scale.is_finite() && offset.is_finite()).then(|| affine(scale, variable, offset))
+        Some(affine(scale, variable, fit.offset))
     }
 }
 

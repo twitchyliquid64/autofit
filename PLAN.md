@@ -101,7 +101,8 @@ crates/core/src/
   mutate.rs       random expressions and random edits
   finish.rs       the common post-processing of a new candidate
   joint_fit.rs    Levenberg-Marquardt over the trunk and output constants
-  linalg.rs       the dot product and the Cholesky solvers
+  linalg.rs       the dot product, the Cholesky solvers and the least
+                  squares fit of a column to other columns (LinearFit)
   groups.rs       the input columns that act together
   terms.rs        the searches for the terms of an output
   search.rs       SearchOptions, Search, the initial population, rounds

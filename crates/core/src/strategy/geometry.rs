@@ -25,6 +25,7 @@ use super::{Context, Offspring};
 use crate::candidate::{Candidate, Scored, trunk_name};
 use crate::evaluate::all_values;
 use crate::expr::constant;
+use crate::linalg::LinearFit;
 use crate::rng::SearchRng;
 
 /// The axis letters of a point, in order.
@@ -312,40 +313,13 @@ fn with_trunk(
 
 /// Returns the least squares fit `(a0, a, b)` of `r ≈ a0 + a * u + b * u^2`
 /// and the sum of the squared errors, or `None` if the fit has no finite
-/// result. The fit of `a` and `b` uses the values minus their means, so
-/// `a0` comes from the means.
+/// result.
 fn quadratic_fit(u: &[f64], r: &[f64]) -> Option<(f64, f64, f64, f64)> {
-    let count = u.len() as f64;
-    let mean = |values: &mut dyn Iterator<Item = f64>| values.sum::<f64>() / count;
-    let (mu, mu2, mr) = (
-        mean(&mut u.iter().copied()),
-        mean(&mut u.iter().map(|u| u * u)),
-        mean(&mut r.iter().copied()),
-    );
-    let (s11, s12, s22, s1r, s2r) = u.iter().zip(r).fold(
-        (0.0, 0.0, 0.0, 0.0, 0.0),
-        |(s11, s12, s22, s1r, s2r), (u, r)| {
-            let (x, y, z) = (u - mu, u * u - mu2, r - mr);
-            (
-                s11 + x * x,
-                s12 + x * y,
-                s22 + y * y,
-                s1r + x * z,
-                s2r + y * z,
-            )
-        },
-    );
-    let determinant = s11 * s22 - s12 * s12;
-    let a = (s1r * s22 - s2r * s12) / determinant;
-    let b = (s2r * s11 - s1r * s12) / determinant;
-    let a0 = mr - a * mu - b * mu2;
-    let squares = u
-        .iter()
-        .zip(r)
-        .map(|(u, r)| (r - a0 - a * u - b * u * u).powi(2))
-        .sum();
-    (a0.is_finite() && a.is_finite() && b.is_finite() && determinant > 0.0)
-        .then_some((a0, a, b, squares))
+    let squares: Vec<f64> = u.iter().map(|u| u * u).collect();
+    let columns = [u, squares.as_slice()];
+    let fit = LinearFit::of(columns, r)?;
+    let [a, b] = fit.scales;
+    Some((fit.offset, a, b, fit.squared_error(columns, r)))
 }
 
 /// Returns the choices with a shared power `u = pow(c / q, m)` of the

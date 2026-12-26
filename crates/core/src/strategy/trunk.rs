@@ -13,6 +13,7 @@ use crate::candidate::{Candidate, trunk_name};
 use crate::evaluate::values;
 use crate::expr::{affine, constant, is_real, node_count, substitute};
 use crate::finish::drop_unused_trunk;
+use crate::linalg::LinearFit;
 use crate::mutate::{mutate, random_expression};
 use crate::rng::SearchRng;
 use crate::table::is_trunk_name;
@@ -38,23 +39,11 @@ fn uses_trunk(node: &Node) -> bool {
 /// `b ≈ offset + scale * a` over the rows where both have a value, or
 /// `None` if `a` has no variance or the fit is not finite.
 fn affine_fit(a: &[Option<f64>], b: &[Option<f64>]) -> Option<(f64, f64)> {
-    let pairs: Vec<(f64, f64)> = a.iter().zip(b).filter_map(|(x, y)| x.zip(*y)).collect();
-    let count = pairs.len() as f64;
-    let (mean_a, mean_b) = pairs.iter().fold((0.0, 0.0), |(sa, sb), (x, y)| {
-        (sa + x / count, sb + y / count)
-    });
-    let (covariance, variance) = pairs.iter().fold((0.0, 0.0), |(c, v), (x, y)| {
-        (
-            c + (x - mean_a) * (y - mean_b),
-            v + (x - mean_a) * (x - mean_a),
-        )
-    });
-    (variance > 0.0)
-        .then(|| {
-            let scale = covariance / variance;
-            (mean_b - scale * mean_a, scale)
-        })
-        .filter(|(offset, scale)| offset.is_finite() && scale.is_finite())
+    let (xs, ys): (Vec<f64>, Vec<f64>) = a.iter().zip(b).filter_map(|(x, y)| x.zip(*y)).unzip();
+    LinearFit::of([&xs], &ys).map(|fit| {
+        let [scale] = fit.scales;
+        (fit.offset, scale)
+    })
 }
 
 /// Moves a subexpression with at least 3 nodes whose structure occurs two
