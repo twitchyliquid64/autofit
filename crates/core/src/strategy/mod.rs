@@ -6,6 +6,7 @@ mod crossover;
 mod dependence;
 mod fit;
 mod geometry;
+mod hinges;
 mod mutation;
 mod pieces;
 mod power;
@@ -71,7 +72,7 @@ pub enum StrategyKind {
     /// Replace an expression with two short polynomials that a limit or a
     /// condition joins, or add such an expression to it.
     Pieces,
-    /// Fit each shape of `Ratio` and `Pieces` to the values that a part of
+    /// Fit each shape of `Shape::ALL` to the values that a part of
     /// an output must have, and replace the part with the best result.
     Shapes,
     /// Replace a nonlinear operation with a linear function of its operand

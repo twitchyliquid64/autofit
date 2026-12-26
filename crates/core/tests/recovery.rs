@@ -72,6 +72,12 @@ macro_rules! slow_recovery_tests {
 
 recovery_tests! {
     cheapest_of_three_plans
+    median_of_three
+    range_of_three
+    sum_of_the_two_largest
+    distance_to_an_interval
+    network_with_two_units
+    network_with_three_units
     interior_angle_of_a_polygon
     mean_after_one_more_value
     largest_eigenvalue
@@ -172,6 +178,8 @@ slow_recovery_tests! {
     contribution_with_floor_and_cap
     ratio_with_a_root_in_the_divisor
     power_plus_variable
+    overlap_of_two_intervals
+    network_with_two_layers
 }
 
 #[test]

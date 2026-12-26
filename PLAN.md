@@ -118,6 +118,7 @@ crates/core/src/
     reshape.rs    Linearize and Step
     fit.rs thresholds.rs prune.rs redundancy.rs affine.rs split.rs
     dependence.rs ratio.rs pieces.rs shapes.rs snap.rs mutation.rs
+    hinges.rs     a linear function plus a sum of hinges, a shape
     crossover.rs trunk.rs similar.rs reuse.rs geometry.rs
   benches/round.rs                one round on a 1000-row table
   examples/recovery_report.rs     the recovery rate of each problem
@@ -250,7 +251,7 @@ target costs time but does not give a wrong score.
 | `Dependence` | 2 | `dependences` with each column as a regressor, each pair of category columns with the same variants (a shared table `e[a] + e[b]`), and a scale for each variant (`v * e[cat]`). |
 | `Ratio` | 1 | `p / (1 + q)` or its square root from a linear regression; such a ratio fitted to the residuals; `l + root(r, 2)`; partial fractions. A forward selection with a beam of 3 picks 2 to 4 terms. It compares the selections of a ratio by the squared error of the ratio, and not by the linear regression, which a divisor near zero can satisfy. The part with roots (`root(x, 2)`, `root(x, 3)`, `root(x * z, 2)` in the terms) is only a shape of the scan and of `Shapes`. A ratio whose divisor leads with a product of two columns and not with 1 (`p / (x * z + q)`, for a divisor with no constant such as `a * d - b * c`) is also only such a shape. |
 | `Pieces` | 0.2 | `q + max(d, 0)`, `q + min(d, 0)` or `q + {d if v < a; otherwise 0}`, with short polynomials `q` and `d`. A condition can be on one column, or on the sum, difference or product of two. A limit can have a column `w` as a factor. |
-| `Shapes` | 1 | Replaces a part of an output with an unknown, finds its values with Newton's method, and fits the shapes of `Ratio`, `Pieces`, the power law and the scaled term `e[c] * g(x)` to them. Orders the best result of each shape by its score on 25% of the rows that the fits do not use, and does not compare it with the output before the fit of the constants. |
+| `Shapes` | 1 | Replaces a part of an output with an unknown, finds its values with Newton's method, and fits the shapes of `Ratio`, `Pieces`, the power law, the scaled term `e[c] * g(x)` and the sum of hinges to them. Orders the best result of each shape by its score on 25% of the rows that the fits do not use, and does not compare it with the output before the fit of the constants. |
 | `Linearize` | 0.3 | Replaces a nonlinear operation with a linear function of an operand, if their squared correlation is at least 0.9. |
 | `Step` | 0.3 | Replaces nested `min` and `max` with a condition, if it explains at least 90% of their variance. |
 | `Snap` | 1 | `snap_constants`. The post-processing fits again, so a snapped constant stays only where the data fits it exactly. |
@@ -266,6 +267,36 @@ turns a strategy off, and `--weight kind=w` changes one. A member draws its
 strategy from its own generator. If the strategy returns nothing, it draws
 again from the other strategies. The weights change with small factors
 (`STEP_FACTORS`) when the residuals of the member have a step.
+
+### The sum of hinges (`strategy/hinges.rs`)
+
+The shape is `c + w . x + s_1 * max(l_1, 0) + ... + s_K * max(l_K, 0)`,
+with `K` from 1 to 3 and each `l_k` a linear function of at most 4
+columns. It is only a shape of the scan and of `Shapes`.
+
+- With the active rows of each hinge known (the rows where `l_k > 0`),
+  the expression is linear in all its constants. The fit starts from
+  random hinges (one column, or the sum or the difference of two columns,
+  minus 0 or the value in a random row), and then repeats two steps: find
+  the active rows, and solve the linear regression. It stops when the
+  active rows do not change, or after 15 steps. Each `K` has 6 starts.
+- The shape returns the fit with the smallest `K` whose loss is at most
+  1e-8 on a quarter of the rows that the fit does not use. A sum of
+  hinges approximates each smooth function, and an approximate shape
+  takes places from the exact ones. A target that is linear gives no
+  expression.
+- If no `K` has such a fit, a second fit has one more value: `max(x_i -
+  x_j, 0)` for two random columns. A hinge can then contain a hinge. The
+  median of three columns and the largest of three columns need this:
+  they are not a sum of hinges of linear functions.
+- The expression has no term without an effect, each hinge has 1 as its
+  largest coefficient, and a constant that is almost a fraction with a
+  small denominator becomes that fraction. `s * max(l, 0)` is equal to
+  `s * l + s * max(-l, 0)`, so the expression uses the sign of each hinge
+  that gives the linear function with the fewest terms.
+- The simplification does not write `a + max(b - a, 0)` as `max(a, b)`,
+  so the expression has more nodes than a form with nested `min` and
+  `max` (about 6 more for the range of three columns).
 
 ### Random edits (`mutate.rs`)
 
@@ -353,7 +384,7 @@ each category input. A seed candidate uses the same kind of seed for each
 output. Then 3 random mutations of random seeds, until the population has
 `capacity / 2` members or 10 × capacity attempts are used. The scan of the
 shapes (`strategy/scan.rs`) adds at most 6 candidates. It fits each shape
-of `Ratio` and `Pieces`, and the power law, to the targets, and also tries to remove an outer
+of `Ratio` and `Pieces`, the power law and the sum of hinges to the targets, and also tries to remove an outer
 operation (a power with one of 8 exponents, such as 1/2, 3/2 or -1, or a
 product or quotient with a column). It
 accepts only a loss of at most 1e-6 on the 25% of the rows that the fit

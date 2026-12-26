@@ -477,6 +477,50 @@ new result here, with the problems, the seeds, the rounds and the numbers.
   than 4 in the other direction. The CPU time of seeds 201 to 208 is
   2583 s before and 2723 s after.
 
+- **A sum of hinges as a shape.** The targets that are a continuous
+  function with linear pieces of several columns did not recover: with
+  one `min` or `max` at a time, each intermediate expression is a poor
+  fit. The new shape of the scan and of `Shapes` is `c + w . x + sum of
+  s_k * max(l_k, 0)` with 1 to 3 hinges. The fit repeats two steps from 6
+  random starts: find the rows where each `l_k` is more than 0, then
+  solve one linear regression for all the constants. It returns the
+  smallest number of hinges with a loss of at most 1e-8 on a quarter of
+  the rows. Not each such target is a sum of hinges of linear functions:
+  the median of three columns, the largest of three columns and the
+  overlap of two intervals need a hinge that contains a hinge. The
+  second version makes one more fit if the first finds nothing, with
+  `max(x_i - x_j, 0)` of two random columns as one more value. All 165
+  problems, 8 seeds, 40 rounds, recovered of 8 for seeds 1 and 101:
+
+  | Problem | Before | Hinges | Hinges, and a hinge as a value (selected) |
+  |---|---|---|---|
+  | `median_of_three` | 1, 0 | 0, 0 | 8, 8 |
+  | `range_of_three` | 3, 0 | 8, 8 | 8, 8 |
+  | `overlap_of_two_intervals` | 2, 1 | 7, 7 | 8, 6 |
+  | `network_with_two_units` | 3, 5 | 8, 8 | 8, 8 |
+  | `network_with_three_units` | 1, 0 | 8, 8 | 8, 8 |
+  | `network_with_two_layers` | 4, 3 | 7, 7 | 8, 8 |
+  | `zigzag_of_5_pieces` | 8, 6 | 8, 8 | 8, 8 |
+  | All problems, of 1304 | 1067, 1063 | 1089, 1096 | 1106, 1106 |
+  | The other 154 problems, of 1232 | 1013, 1016 | | 1018, 1020 |
+
+  `distance_to_an_interval`, `sum_of_the_two_largest`,
+  `zigzag_of_4_pieces` and `three_slopes` recovered 8 of 8 before and
+  after, but in 1 round and not in 4 to 13. `overlap_of_two_intervals`
+  and `network_with_two_layers` recover through `Shapes`, which fits the
+  hinges to a part of the output. `median_of_three_ratios` stays at 0.
+  `ratio_of_two_limits` went from 2 and 3 to 0 and 1, and
+  `category_scale_on_a_root` from 6 and 7 to 4 and 7; with 32 seeds from
+  201 they have 7 and 20 of 32 before, 10 and 22 after, so this is noise.
+  The CPU time of seeds 1 to 8 is 2500 s before and 2460 s after. The
+  24 problems that use all 40 rounds in both versions take 12% more time
+  (6% with the first version): the shape makes all its fits for a target
+  that is not such a function. The expression has more nodes than the
+  true model (the gap of `range_of_three` is 0.006 and of
+  `median_of_three` 0.016), because the simplification of minicas does
+  not write `a + max(b - a, 0)` as `max(a, b)`. The recovery does not
+  need it.
+
 - **Remove the strategies and edits with no effect.** The test turned off
   one strategy or one edit of `Mutation` for each run. It used the 58
   problems that recover in some runs or need 4 or more rounds, 8 seeds,
