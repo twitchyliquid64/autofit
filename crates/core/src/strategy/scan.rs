@@ -6,7 +6,7 @@
 //! that the fit does not use shows if the shape is similar to the data.
 //!
 //! The scan also removes a possible outer operation from the targets, such
-//! as a square root or a product with a column, and fits the shapes to the
+//! as a power or a product with a column, and fits the shapes to the
 //! result.
 
 use std::sync::Arc;
@@ -15,8 +15,9 @@ use minicas::core::ast::{Binary, Node};
 use minicas::stats::Batch;
 use rand::RngExt;
 
+use super::power::Exponent;
 use super::ratio;
-use super::shape::{Shape, node_cost};
+use super::shape::{Shape, node_cost, outer_exponents};
 use crate::candidate::{Candidate, trunk_name};
 use crate::evaluate::{Evaluation, all_values, values};
 use crate::expr::uses_variable;
@@ -53,8 +54,8 @@ const SHARED_DRAWS: usize = 30;
 enum Outer {
     /// The output is `f`.
     Nothing,
-    /// The output is the square root of `f`.
-    Root,
+    /// The output is `f` to the power of the exponent.
+    Power(Exponent),
     /// The output is `f` times the column.
     Times(String),
     /// The output is `f` divided by the column.
@@ -69,9 +70,10 @@ impl Outer {
             .filter(|name| batch.column(name).is_some())
             .take(MAX_COLUMNS)
             .flat_map(|name| [Self::Times(name.into()), Self::DividedBy(name.into())]);
-        [Self::Nothing, Self::Root]
+        [Self::Nothing]
             .into_iter()
             .chain(columns)
+            .chain(outer_exponents().map(Self::Power))
             .collect()
     }
 
@@ -85,8 +87,11 @@ impl Outer {
         };
         let inner: Vec<f64> = match self {
             Self::Nothing => targets.to_vec(),
-            Self::Root if targets.iter().any(|y| *y < 0.0) => return None,
-            Self::Root => targets.iter().map(|y| y * y).collect(),
+            Self::Power(_) if targets.iter().any(|y| *y < 0.0) => return None,
+            Self::Power(exponent) => {
+                let inverse = 1.0 / exponent.value();
+                targets.iter().map(|y| y.powf(inverse)).collect()
+            }
             Self::Times(name) => zip(name, |y, x| y / x)?,
             Self::DividedBy(name) => zip(name, |y, x| y * x)?,
         };
@@ -98,7 +103,7 @@ impl Outer {
     fn apply(&self, f: Node) -> Node {
         match self {
             Self::Nothing => f,
-            Self::Root => Binary::root(f, Node::constant(2)).into(),
+            Self::Power(exponent) => exponent.apply(f),
             Self::Times(name) => f * Node::var(name.as_str()),
             Self::DividedBy(name) => Binary::div(f, Node::var(name.as_str())).into(),
         }

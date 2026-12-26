@@ -9,7 +9,8 @@ new result here, with the problems, the seeds, the rounds and the numbers.
 - `cargo run --release --example recovery_report -- SEEDS ROUNDS [NAME | SETTING...]`
   gives the number of recovered seeds of each problem. A setting changes
   an option with no rebuild: `KIND=WEIGHT`, `simplify=P`, `complexity=P`,
-  `rows=N`, `first-seed=N`.
+  `rows=N`, `first-seed=N`. `models=failed` prints the best model of each
+  run that does not recover.
 - `cargo run --release --example profile -- NAME [SEED] [ROUNDS] [THREADS]`
   gives the time of each strategy, each step of the post-processing and
   each phase of a round.
@@ -382,6 +383,14 @@ new result here, with the problems, the seeds, the rounds and the numbers.
   - The first form of the shared ratio (`t0 + b`, `t0 * c`) recovered with
     each seed.
 
+- **Outer powers in the scan.** The scan removed only a square root from
+  the targets. It now removes a power with each of the exponents 1/2, 2,
+  3/2, 2/3, 1/3, 3, -1 and -1/2, so `y^(2/3)` of `power_of_a_ratio` is a
+  plain ratio. All problems, 8 seeds, 40 rounds (seeds 1, 101 and 201):
+  877, 866 and 880 of 992 before, 882, 875 and 885 after.
+  `power_of_a_ratio` went from 10 to 24 of 24. No other problem changed
+  by more than 3 runs. The CPU time is the same (1394 s and 1374 s).
+
 ### Code structure
 
 - **One least squares fit (`LinearFit`).** `trunk::affine_fit`,
@@ -408,6 +417,22 @@ new result here, with the problems, the seeds, the rounds and the numbers.
 
 ## Did not help
 
+- **An outer power in `Shapes`.** `Shapes` fitted the shapes to the values
+  of the part, and also to these values with one random outer power
+  removed (the exponents of the scan). 4 problems with composed shapes,
+  32 seeds from 101, 40 rounds, both versions with the outer powers in
+  the scan, without and with the outer power in `Shapes`:
+  `root_times_ratio` 18 and 10, `root_of_a_ratio_plus_a_column` 12 and 9,
+  `root_plus_ratio` 7 and 4, `continued_fraction_of_depth_3` 0 and 1.
+  `power_of_a_ratio` had 27 and 29 of 32, so the scan gives its gain. The
+  expressions with a power take places among the proposals of the
+  strategy, and no other problem needs them.
+  The best models of the runs that fail are near approximations with a
+  different structure, for example `2 * root(a, 4)` for `1 + root(a, 2)`
+  in `root_times_ratio`, and a sum `p * b + q * (c + r * d) * b + 1` for
+  the divisor `1 + b / (1 + c / (1 + d))`. In the second case the part
+  that must change is not one subexpression, so `Shapes` cannot select
+  it.
 - **Adaptive strategy weights.** Every 20 rounds the weight became
   `base * (0.1 + insertions per job)`. Over 13 difficult problems and 24
   seeds: 257 of 312 with adaptive weights, 259 with fixed weights. A

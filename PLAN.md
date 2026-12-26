@@ -359,7 +359,8 @@ output. Then 3 random mutations of random seeds, until the population has
 `capacity / 2` members or 10 × capacity attempts are used. The scan of the
 shapes (`strategy/scan.rs`) adds at most 6 candidates. It fits each shape
 of `Ratio` and `Pieces`, and the power law, to the targets, and also tries to remove an outer
-operation (a square root, or a product or quotient with a column). It
+operation (a power with one of 8 exponents, such as 1/2, 3/2 or -1, or a
+product or quotient with a column). It
 accepts only a loss of at most 1e-6 on the 25% of the rows that the fit
 does not use.
 

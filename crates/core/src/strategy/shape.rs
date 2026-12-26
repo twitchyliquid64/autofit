@@ -5,6 +5,7 @@
 use minicas::core::ast::Node;
 use minicas::stats::Batch;
 
+use super::power::Exponent;
 use super::{pieces, power, ratio, scaled};
 use crate::expr::node_count;
 use crate::rng::SearchRng;
@@ -17,6 +18,26 @@ const NODE_COST: f64 = 1e-3;
 /// to the loss of each one.
 pub(super) fn node_cost(node: &Node) -> f64 {
     NODE_COST * node_count(node) as f64
+}
+
+/// The exponents `p` of an outer power: the targets can be `f^p` for an
+/// expression `f` of a shape. The numerator is first.
+const OUTER_EXPONENTS: [(i64, i64); 8] = [
+    (1, 2),
+    (2, 1),
+    (3, 2),
+    (2, 3),
+    (1, 3),
+    (3, 1),
+    (-1, 1),
+    (-1, 2),
+];
+
+/// Returns the exponents of an outer power, in a fixed order.
+pub(super) fn outer_exponents() -> impl Iterator<Item = Exponent> {
+    OUTER_EXPONENTS
+        .iter()
+        .filter_map(|(numerator, denominator)| Exponent::new(*numerator, *denominator))
 }
 
 /// A kind of expression that a strategy can fit directly to the targets.

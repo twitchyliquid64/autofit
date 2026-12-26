@@ -61,14 +61,14 @@ const RIDGE: f64 = 1e-12;
 /// A fraction `numerator / denominator` in lowest terms, with a positive
 /// denominator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Exponent {
+pub(super) struct Exponent {
     numerator: i64,
     denominator: i64,
 }
 
 impl Exponent {
     /// Returns the fraction in lowest terms, or `None` if it is zero.
-    fn new(numerator: i64, denominator: i64) -> Option<Self> {
+    pub(super) fn new(numerator: i64, denominator: i64) -> Option<Self> {
         let divisor = gcd(numerator.abs(), denominator);
         (numerator != 0).then_some(Self {
             numerator: numerator / divisor,
@@ -77,7 +77,7 @@ impl Exponent {
     }
 
     /// Returns the value of the fraction.
-    fn value(self) -> f64 {
+    pub(super) fn value(self) -> f64 {
         self.numerator as f64 / self.denominator as f64
     }
 
@@ -109,7 +109,7 @@ impl Exponent {
 
     /// Returns `base` to the power of the fraction: `root(pow(base, p), q)`,
     /// without a power of 1 or a root of 1.
-    fn apply(self, base: Node) -> Node {
+    pub(super) fn apply(self, base: Node) -> Node {
         let power = if self.numerator == 1 {
             base
         } else {
