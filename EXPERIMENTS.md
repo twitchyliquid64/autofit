@@ -448,6 +448,45 @@ new result here, with the problems, the seeds, the rounds and the numbers.
 
 ## Did not help
 
+- **A trace of the jobs.** For each job of one run of all problems (8
+  seeds, 40 rounds, 689 000 jobs), the trace had the strategy, the last 4
+  strategies of the ancestors of the member, and whether a new candidate
+  had a better score than the member. 32% of the jobs improved their
+  member. The rate decreases with the number of earlier jobs for the same
+  member: 42% for the first job, 33%, 25%, 21%, and 12% after 8 jobs. A
+  second job of the same strategy for the same member improves it much
+  less often than the first: `Split` 14% then 1.2%, `Dependence` 44% then
+  18%, `Fit` 88% then 29%, `Ratio` 26% then 8.5%, `Mutation` 20% then 12%.
+  After `Fit`, `Snap` or `Redundancy` each strategy improves less often
+  (0.1 to 0.5 times its usual rate), because the structure is the same
+  and had earlier jobs. The few pairs with a higher rate are `Split`
+  then `Dependence` (2.1 times), `Split` then `Mutation` (2.3) and
+  `Ratio` then `Split` (1.6). The strategy before the last one changes
+  the rate by a factor from 0.56 to 1.38, and most of that is the number
+  of `Fit`, `Snap`, `Redundancy`, `Thresholds` and `Prune` in the last 4:
+  with 0, 1, 2 and 3 of them, `Dependence` improves in 28%, 16%, 11% and
+  8% of the jobs and `Mutation` in 14%, 11%, 8% and 6%. This lowers all
+  strategies together, so it gives no reason to select a different
+  strategy. The three changes below used these numbers. All problems, 8
+  seeds, 40 rounds, seeds 1 and 101; without a change 909 and 911 of 992.
+- **A lower weight for a strategy that had a job for the same structure.**
+  Each member counted its jobs for each strategy. A member with the same
+  structure and a better score kept the numbers. Each earlier job
+  multiplied the weight of the strategy by a factor. Factor 0.5: 915 and
+  908. Factor 0.25: 917 and 905. A different strategy for the same old
+  member is not much better than the same strategy again.
+- **Fewer jobs for a member with many earlier jobs.** The number of jobs
+  of a round did not change, but a member with `t` earlier jobs for its
+  structure had jobs in proportion to `(1 + t)^-e`. `e` = 0.3: 907 and
+  911. `e` = 0.7: 911 and 910.
+- **A history of the last 4 strategies.** The weights from the last
+  strategy gave no gain before (see "Select again if a strategy does not
+  apply"), and the trace shows no pattern in the older strategies that
+  would change the choice, so no version with weights from the history
+  ran.
+- **Several edits in one `Mutation`.** After each edit, `Mutation` made
+  one more edit of the result with a probability, up to 4 edits.
+  Probability 0.2: 909 and 908. Probability 0.5: 902 and 906.
 - **An outer power in `Shapes`.** `Shapes` fitted the shapes to the values
   of the part, and also to these values with one random outer power
   removed (the exponents of the scan). 4 problems with composed shapes,
