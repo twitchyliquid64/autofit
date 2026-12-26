@@ -131,6 +131,16 @@ struct Linearisation {
     jtr: Vec<f64>,
 }
 
+/// The limits of one fit of the constants.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct FitLimits {
+    /// The largest number of iterations.
+    pub(crate) iterations: usize,
+    /// The fit stops when an iteration decreases the loss by less than
+    /// this fraction of the loss.
+    pub(crate) tolerance: f64,
+}
+
 /// The data of the fit that does not change between iterations.
 struct Problem<'a> {
     evaluation: &'a Evaluation,
@@ -443,8 +453,7 @@ fn step(linearisation: &Linearisation, damping: f64) -> Option<Vec<f64>> {
 /// candidate. The derivative of the residual of output `k` with respect to
 /// a constant `c` of trunk expression `t_i` is the sum over the uses `v` of
 /// `t_i` in output `k` of `d(output)/dv * d(t_i)/dc`. A step is accepted
-/// only if the loss decreases. The fit stops when an iteration decreases
-/// the loss by less than the fraction `tolerance`.
+/// only if the loss decreases. The fit stops at the limits.
 ///
 /// # Errors
 ///
@@ -454,8 +463,7 @@ fn step(linearisation: &Linearisation, damping: f64) -> Option<Vec<f64>> {
 pub(crate) fn joint_fit(
     candidate: &Candidate,
     evaluation: &Evaluation,
-    max_iterations: usize,
-    tolerance: f64,
+    limits: FitLimits,
 ) -> Result<Candidate, JointFitError> {
     let problem = Problem::new(candidate, evaluation);
     if problem.count == 0 {
@@ -468,7 +476,7 @@ pub(crate) fn joint_fit(
         .ok_or(JointFitError::NoValue)?;
     let mut state = (start, first);
     let mut damping = INITIAL_DAMPING;
-    for _ in 0..max_iterations {
+    for _ in 0..limits.iterations {
         let (parameters, current) = &state;
         // Increase the damping until a step decreases the loss.
         let accepted = std::iter::successors(Some(damping), |d| Some(d * 10.0))
@@ -486,7 +494,7 @@ pub(crate) fn joint_fit(
             break;
         };
         let decrease = current.loss - linearisation.loss;
-        let done = decrease <= tolerance * current.loss;
+        let done = decrease <= limits.tolerance * current.loss;
         damping = (used / 10.0).max(1e-12);
         state = (next, linearisation);
         if done {
@@ -501,6 +509,12 @@ pub(crate) fn joint_fit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The limits of a fit that continues until the loss is almost constant.
+    const STRICT: FitLimits = FitLimits {
+        iterations: 100,
+        tolerance: 1e-12,
+    };
     use crate::csv::{CsvOptions, read_csv};
 
     #[test]
@@ -549,7 +563,7 @@ mod tests {
                 minicas::core::ast::fold(&mut node).ok().map(|()| node)
             })
             .unwrap();
-        let fitted = joint_fit(&start, &evaluation, 100, 1e-12).unwrap();
+        let fitted = joint_fit(&start, &evaluation, STRICT).unwrap();
         let loss = evaluation.loss(&fitted).unwrap().total();
         assert!(loss < 1e-12, "{fitted} has the loss {loss}");
     }
@@ -578,7 +592,7 @@ mod tests {
             &table,
         )
         .unwrap();
-        let fitted = joint_fit(&start, &evaluation, 100, 1e-12).unwrap();
+        let fitted = joint_fit(&start, &evaluation, STRICT).unwrap();
         let loss = evaluation.loss(&fitted).unwrap().total();
         assert!(loss < 1e-12, "{fitted} has the loss {loss}");
     }

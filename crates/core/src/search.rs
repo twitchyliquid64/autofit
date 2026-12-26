@@ -13,7 +13,7 @@ use crate::candidate::{Candidate, Scored};
 use crate::checkpoint::Checkpoint;
 use crate::evaluate::{Evaluation, Loss};
 use crate::expr::constant;
-use crate::finish::{Events, FinishTimes, FitEffort, Simplifications, finish};
+use crate::finish::{Events, FinishOptions, FinishTimes, FitEffort, Simplifications, finish};
 use crate::mutate::{Variables, mutate};
 use crate::objective::Objective;
 use crate::population::{Inserted, Population, PopulationOptions};
@@ -315,16 +315,15 @@ impl Search {
 
     /// Runs the post-processing on a candidate and inserts the result.
     fn finish_and_insert(&mut self, candidate: &Candidate, events: &mut Events) -> Inserted {
-        finish(
-            candidate,
-            FitEffort::Normal,
-            Simplifications::ALL,
-            &self.evaluation,
-            self.objective.as_ref(),
-            &self.options.strategy,
-            events,
-        )
-        .map_or(Inserted::Rejected, |scored| self.population.insert(scored))
+        let options = FinishOptions {
+            effort: FitEffort::Normal,
+            simplifications: Simplifications::ALL,
+            evaluation: &self.evaluation,
+            objective: self.objective.as_ref(),
+            strategy: &self.options.strategy,
+        };
+        finish(candidate, &options, events)
+            .map_or(Inserted::Rejected, |scored| self.population.insert(scored))
     }
 
     /// Fills the initial population: the seeds, random edits of the seeds,
@@ -576,15 +575,14 @@ fn run_job(member: &Scored, ctx: &Context<'_>, rng: &mut SearchRng) -> Job {
     let offspring = proposed
         .iter()
         .filter_map(|o| {
-            finish(
-                &o.candidate,
-                o.effort,
-                Simplifications::choose(ctx.options.simplify_probability, rng),
-                ctx.evaluation,
-                ctx.objective,
-                ctx.options,
-                &mut events,
-            )
+            let options = FinishOptions {
+                effort: o.effort,
+                simplifications: Simplifications::choose(ctx.options.simplify_probability, rng),
+                evaluation: ctx.evaluation,
+                objective: ctx.objective,
+                strategy: ctx.options,
+            };
+            finish(&o.candidate, &options, &mut events)
         })
         .collect();
     Job {

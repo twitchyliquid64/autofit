@@ -16,7 +16,7 @@ use rand::RngExt;
 use crate::candidate::{Candidate, Scored, trunk_name};
 use crate::evaluate::Evaluation;
 use crate::expr::{constant, node_count, substitute, uses_variable};
-use crate::joint_fit::{JointFitError, joint_fit};
+use crate::joint_fit::{FitLimits, JointFitError, joint_fit};
 use crate::objective::Objective;
 use crate::rng::SearchRng;
 use crate::strategy::{StrategyOptions, tune_all};
@@ -34,27 +34,39 @@ pub enum FitEffort {
 }
 
 impl FitEffort {
-    /// Returns the largest number of iterations.
-    fn iterations(self) -> usize {
-        match self {
-            Self::Normal => 50,
-            Self::Long => 200,
-        }
-    }
-
-    /// Returns the smallest relative decrease of the loss for which the fit
-    /// continues.
+    /// Returns the limits of the fit.
     ///
     /// Most iterations of a strict fit decrease the loss by less than
     /// 1e-4 of its value, and most new candidates do not enter the
     /// population. The `Fit` strategy fits the members with the strict
     /// limit.
-    fn tolerance(self) -> f64 {
+    fn limits(self) -> FitLimits {
         match self {
-            Self::Normal => 1e-4,
-            Self::Long => 1e-12,
+            Self::Normal => FitLimits {
+                iterations: 50,
+                tolerance: 1e-4,
+            },
+            Self::Long => FitLimits {
+                iterations: 200,
+                tolerance: 1e-12,
+            },
         }
     }
+}
+
+/// The settings and the data of the post-processing of one candidate.
+#[derive(Clone, Copy)]
+pub(crate) struct FinishOptions<'a> {
+    /// The effort of the fit of the constants.
+    pub(crate) effort: FitEffort,
+    /// The simplifications before and after the fit.
+    pub(crate) simplifications: Simplifications,
+    /// The table and its batches.
+    pub(crate) evaluation: &'a Evaluation,
+    /// The objective that gives the score.
+    pub(crate) objective: &'a dyn Objective,
+    /// The options of the strategies, for the limits of the size.
+    pub(crate) strategy: &'a StrategyOptions,
 }
 
 /// Whether a step of the post-processing simplifies the expressions.
@@ -307,8 +319,7 @@ fn fit_output(
     node: &Node,
     batch: &Batch,
     sample: &Batch,
-    iterations: usize,
-    tolerance: f64,
+    limits: FitLimits,
     events: &mut Events,
 ) -> Node {
     if fittable_constants(node).is_empty() {
@@ -319,8 +330,8 @@ fn fit_output(
         .expect("the statistics are of the expression, so they are not stale");
     let options = FitOptions {
         parameters: Parameters::with_log_scale(node, &log),
-        max_iterations: iterations,
-        tolerance,
+        max_iterations: limits.iterations,
+        tolerance: limits.tolerance,
         ..FitOptions::default()
     };
     match fit_constants(&BatchTrace::collect(node, batch), &options) {
@@ -390,17 +401,21 @@ fn fit(
     evaluation: &Evaluation,
     events: &mut Events,
 ) -> Option<Candidate> {
-    let (iterations, tolerance) = (effort.iterations(), effort.tolerance());
+    let limits = effort.limits();
     match (effort, evaluation.fit_sample()) {
         (FitEffort::Normal, Some(sample)) => {
             // The first stage fits on the subsample. If the candidate has
             // no value for a row of the subsample, the second stage starts
             // from the constants of the candidate.
-            let rough = fit_rows(candidate, iterations, tolerance, sample, events)
-                .unwrap_or_else(|| candidate.clone());
-            fit_rows(&rough, POLISH_ITERATIONS, tolerance, evaluation, events)
+            let rough =
+                fit_rows(candidate, limits, sample, events).unwrap_or_else(|| candidate.clone());
+            let polish = FitLimits {
+                iterations: POLISH_ITERATIONS,
+                ..limits
+            };
+            fit_rows(&rough, polish, evaluation, events)
         }
-        _ => fit_rows(candidate, iterations, tolerance, evaluation, events),
+        _ => fit_rows(candidate, limits, evaluation, events),
     }
 }
 
@@ -409,19 +424,18 @@ fn fit(
 const POLISH_ITERATIONS: usize = 10;
 
 /// Returns the candidate with its constants fitted on the rows of the
-/// evaluation, with at most `iterations` iterations, or `None` if the
-/// candidate has no real value for a row. A candidate with no trunk gets a
+/// evaluation, within the limits, or `None` if the candidate has no real
+/// value for a row. A candidate with no trunk gets a
 /// fit of each output. A candidate with a trunk gets the joint fit of all
 /// constants.
 fn fit_rows(
     candidate: &Candidate,
-    iterations: usize,
-    tolerance: f64,
+    limits: FitLimits,
     evaluation: &Evaluation,
     events: &mut Events,
 ) -> Option<Candidate> {
     if !candidate.trunk().is_empty() {
-        return match joint_fit(candidate, evaluation, iterations, tolerance) {
+        return match joint_fit(candidate, evaluation, limits) {
             Ok(fitted) => Some(fitted),
             Err(JointFitError::NoParameters) => Some(candidate.clone()),
             Err(JointFitError::NoValue) => None,
@@ -432,9 +446,7 @@ fn fit_rows(
         .outputs()
         .iter()
         .zip(batches.iter().zip(evaluation.sample_batches()))
-        .map(|(node, (batch, sample))| {
-            fit_output(node, batch, sample, iterations, tolerance, events)
-        })
+        .map(|(node, (batch, sample))| fit_output(node, batch, sample, limits, events))
         .collect();
     Some(candidate.with_parts(Vec::new(), outputs))
 }
@@ -466,28 +478,32 @@ fn tune(
 /// candidate is discarded. Each discard and each failed fit is counted in
 /// `events`.
 ///
-/// 1. Fold each expression, and simplify it if `simplifications` has the
+/// 1. Fold each expression, and simplify it if `options.simplifications` has the
 ///    step before the fit. Discard on failure.
 /// 2. Remove the trunk expressions that no output uses.
-/// 3. Discard if an expression has more than `max_nodes` nodes, or if
-///    there are more than `max_trunk` trunk expressions.
+/// 3. Discard if an expression has more nodes than the node limit of
+///    `options.strategy`, or if there are more than `max_trunk` trunk
+///    expressions.
 /// 4. Fit the constants: each output alone, or all together if there is
 ///    a trunk.
 /// 5. Tune the constants of the comparisons, and fit again if one changes.
-/// 6. Simplify each expression again if `simplifications` has the step
+/// 6. Simplify each expression again if `options.simplifications` has the step
 ///    after the fit, and remove the trunk expressions that no output uses.
 ///    Discard on failure.
 /// 7. Evaluate. Discard if the candidate is not valid.
 /// 8. Score the candidate.
 pub(crate) fn finish(
     candidate: &Candidate,
-    effort: FitEffort,
-    simplifications: Simplifications,
-    evaluation: &Evaluation,
-    objective: &dyn Objective,
-    options: &StrategyOptions,
+    options: &FinishOptions<'_>,
     events: &mut Events,
 ) -> Option<Scored> {
+    let FinishOptions {
+        effort,
+        simplifications,
+        evaluation,
+        strategy,
+        ..
+    } = *options;
     let start = Instant::now();
     let prepared = candidate.try_map(|node| prepare(node, simplifications.before_fit));
     events.times.prepare += start.elapsed();
@@ -497,12 +513,12 @@ pub(crate) fn finish(
     };
     let start = Instant::now();
     let prepared = drop_unused_trunk(&prepared);
-    let too_large = prepared.trunk().len() > options.max_trunk
+    let too_large = prepared.trunk().len() > strategy.max_trunk
         || prepared
             .trunk()
             .iter()
             .chain(prepared.outputs())
-            .any(|node| node_count(node) > options.node_limit());
+            .any(|node| node_count(node) > strategy.node_limit());
     events.times.prepare += start.elapsed();
     if too_large {
         events.too_large += 1;
@@ -519,7 +535,7 @@ pub(crate) fn finish(
     let fitted = tune(fitted, effort, evaluation, events);
     events.times.tune += start.elapsed();
     let start = Instant::now();
-    let scored = evaluate(&fitted, simplifications, evaluation, objective, events);
+    let scored = evaluate(&fitted, options, events);
     events.times.evaluate += start.elapsed();
     scored
 }
@@ -528,14 +544,12 @@ pub(crate) fn finish(
 /// `None` and counts the event if a step fails.
 fn evaluate(
     fitted: &Candidate,
-    simplifications: Simplifications,
-    evaluation: &Evaluation,
-    objective: &dyn Objective,
+    options: &FinishOptions<'_>,
     events: &mut Events,
 ) -> Option<Scored> {
     let Some(simplified) = fitted.try_map(|node| {
         let mut node = node.clone();
-        simplifications.after_fit.apply(&mut node).ok()?;
+        options.simplifications.after_fit.apply(&mut node).ok()?;
         round_large_constants(&mut node)?;
         Some(node)
     }) else {
@@ -543,8 +557,8 @@ fn evaluate(
         return None;
     };
     let simplified = drop_unused_trunk(&simplified);
-    match evaluation.evaluate(&simplified) {
-        Ok(evaluated) => Some(Scored::new(simplified, evaluated, objective)),
+    match options.evaluation.evaluate(&simplified) {
+        Ok(evaluated) => Some(Scored::new(simplified, evaluated, options.objective)),
         Err(_) => {
             events.invalid += 1;
             None
@@ -573,15 +587,7 @@ mod tests {
         let table = table();
         let candidate = Candidate::parse(text, &table).unwrap();
         let mut events = Events::default();
-        let result = finish(
-            &candidate,
-            FitEffort::Normal,
-            Simplifications::ALL,
-            &Evaluation::new(&table),
-            &NodeCountPenalty::default(),
-            &StrategyOptions::default(),
-            &mut events,
-        );
+        let result = finish_with(&candidate, &table, &mut events);
         (result, events)
     }
 
@@ -660,16 +666,8 @@ mod tests {
         ]
         .into_iter()
         .for_each(|text| {
-            let scored = finish(
-                &Candidate::parse(text, &table).unwrap(),
-                FitEffort::Normal,
-                Simplifications::ALL,
-                &Evaluation::new(&table),
-                &NodeCountPenalty::default(),
-                &StrategyOptions::default(),
-                &mut Events::default(),
-            )
-            .unwrap();
+            let candidate = Candidate::parse(text, &table).unwrap();
+            let scored = finish_with(&candidate, &table, &mut Events::default()).unwrap();
             assert!(
                 scored.loss().total() < 1e-9,
                 "{} {}",
@@ -683,15 +681,20 @@ mod tests {
     /// on the table.
     fn finish_on(text: &str, table: &Table) -> Option<Scored> {
         let candidate = Candidate::parse(text, table).unwrap();
-        finish(
-            &candidate,
-            FitEffort::Normal,
-            Simplifications::ALL,
-            &Evaluation::new(table),
-            &NodeCountPenalty::default(),
-            &StrategyOptions::default(),
-            &mut Events::default(),
-        )
+        finish_with(&candidate, table, &mut Events::default())
+    }
+
+    /// Returns the result of `finish` with a normal fit, both
+    /// simplifications and the default options.
+    fn finish_with(candidate: &Candidate, table: &Table, events: &mut Events) -> Option<Scored> {
+        let options = FinishOptions {
+            effort: FitEffort::Normal,
+            simplifications: Simplifications::ALL,
+            evaluation: &Evaluation::new(table),
+            objective: &NodeCountPenalty::default(),
+            strategy: &StrategyOptions::default(),
+        };
+        finish(candidate, &options, events)
     }
 
     /// Returns a table with 1280 rows, the real input `x`, the category

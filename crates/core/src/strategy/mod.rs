@@ -558,7 +558,7 @@ pub(crate) fn propose_any(
 mod tests {
     use super::*;
     use crate::csv::{CsvOptions, read_csv};
-    use crate::finish::{Events, Simplifications, finish};
+    use crate::finish::{Events, FinishOptions, Simplifications, finish};
     use crate::objective::NodeCountPenalty;
     use crate::table::Table;
     use rand::SeedableRng;
@@ -644,15 +644,14 @@ mod tests {
             .filter(|o| keep(member.candidate(), &o.candidate))
             .filter_map(|o| {
                 let mut events = Events::default();
-                finish(
-                    &o.candidate,
-                    o.effort,
-                    Simplifications::ALL,
-                    &evaluation,
-                    &objective,
-                    &options,
-                    &mut events,
-                )
+                let finish_options = FinishOptions {
+                    effort: o.effort,
+                    simplifications: Simplifications::ALL,
+                    evaluation: &evaluation,
+                    objective: &objective,
+                    strategy: &options,
+                };
+                finish(&o.candidate, &finish_options, &mut events)
             })
             .collect();
         (member, results)
