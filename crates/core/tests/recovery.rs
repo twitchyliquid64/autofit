@@ -71,6 +71,16 @@ macro_rules! slow_recovery_tests {
 }
 
 recovery_tests! {
+    cheapest_of_three_plans
+    interior_angle_of_a_polygon
+    mean_after_one_more_value
+    largest_eigenvalue
+    score_from_three_counts
+    harmonic_mean_of_three
+    mean_with_two_weights
+    root_of_a_continued_fraction
+    nesting_of_depth_1
+    nesting_of_depth_2
     linear
     product_plus_variable
     polynomial

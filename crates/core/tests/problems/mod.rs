@@ -17,6 +17,8 @@ const EXACT: f64 = 1e-9;
 enum Column {
     /// Uniform random numbers in `[low, high)`.
     Real(&'static str, f64, f64),
+    /// Uniform random whole numbers from the first to the last value.
+    Whole(&'static str, i64, i64),
     /// Random variants. The formula gets the position of the variant.
     Category(&'static str, &'static [&'static str]),
 }
@@ -136,7 +138,7 @@ impl Problem {
     pub fn table(&self) -> Table {
         let mut rng = SearchRng::seed_from_u64(42);
         let names = self.columns.iter().map(|column| match column {
-            Column::Real(name, ..) | Column::Category(name, _) => *name,
+            Column::Real(name, ..) | Column::Whole(name, ..) | Column::Category(name, _) => *name,
         });
         let header: Vec<&str> = names.chain(self.outputs.iter().copied()).collect();
         let lines = (0..self.rows).map(|row| {
@@ -177,6 +179,10 @@ impl Problem {
                 Column::Real(_, low, high) => {
                     let value = rng.random_range(*low..*high);
                     (value.to_string(), value)
+                }
+                Column::Whole(_, low, high) => {
+                    let value = rng.random_range(*low..=*high);
+                    (value.to_string(), value as f64)
                 }
                 Column::Category(_, variants) => {
                     // A table has the variants in the order of their
@@ -262,13 +268,21 @@ pub fn all() -> Vec<Problem> {
         structured_conditions(),
         categories_with_structure(),
         hidden_trunks(),
+        order_statistics(),
+        small_networks(),
+        formulas_for_each_variant(),
+        counting(),
+        linear_algebra(),
+        statistics(),
+        compositions(),
+        nesting_ladder(),
     ]
     .into_iter()
     .flatten()
     .collect()
 }
 
-use Column::{Category, Real};
+use Column::{Category, Real, Whole};
 
 /// The input columns `a`, `b` and `c` in `[-2, 2)`.
 const ABC: [Column; 3] = [
@@ -1597,5 +1611,452 @@ fn hidden_trunks() -> Vec<Problem> {
             },
         )
         .outputs(&["y1", "y2"]),
+    ]
+}
+
+/// Problems with the smallest, the largest or the middle value of several
+/// expressions. The formulas have limits inside limits and no smooth part.
+fn order_statistics() -> Vec<Problem> {
+    vec![
+        Problem::new(
+            "median_of_three",
+            &ABC,
+            "y = max(min(a, b), min(max(a, b), c))",
+            |v| vec![v[0].min(v[1]).max(v[0].max(v[1]).min(v[2]))],
+        )
+        .rows(200),
+        Problem::new(
+            "range_of_three",
+            &ABC,
+            "y = max(max(a, b), c) - min(min(a, b), c)",
+            |v| vec![v[0].max(v[1]).max(v[2]) - v[0].min(v[1]).min(v[2])],
+        )
+        .rows(200),
+        Problem::new(
+            "sum_of_the_two_largest",
+            &ABC,
+            "y = a + b + c - min(min(a, b), c)",
+            |v| vec![v[0] + v[1] + v[2] - v[0].min(v[1]).min(v[2])],
+        )
+        .rows(200),
+        Problem::new(
+            "overlap_of_two_intervals",
+            &[
+                Real("a", 0.0, 2.0),
+                Real("u", 0.5, 2.0),
+                Real("b", 0.0, 2.0),
+                Real("w", 0.5, 2.0),
+            ],
+            "y = max(min(a + u, b + w) - max(a, b), 0)",
+            |v| vec![((v[0] + v[1]).min(v[2] + v[3]) - v[0].max(v[2])).max(0.0)],
+        )
+        .rows(300),
+        Problem::new(
+            "distance_to_an_interval",
+            &[
+                Real("x", -3.0, 3.0),
+                Real("l", -1.0, 0.0),
+                Real("h", 0.5, 1.5),
+            ],
+            "y = max(max(l - x, x - h), 0)",
+            |v| vec![(v[1] - v[0]).max(v[0] - v[2]).max(0.0)],
+        )
+        .rows(200),
+        Problem::new(
+            "cheapest_of_three_plans",
+            &[Real("m", 0.0, 100.0), Real("d", 0.0, 10.0)],
+            "y = min(min(10 + 1/2 * m + 2 * d, 25 + 1/10 * m + d), 45)",
+            |v| {
+                vec![
+                    (10.0 + 0.5 * v[0] + 2.0 * v[1])
+                        .min(25.0 + 0.1 * v[0] + v[1])
+                        .min(45.0),
+                ]
+            },
+        )
+        .rows(300),
+    ]
+}
+
+/// Problems with the formula of a small network of rectified linear units:
+/// a sum of terms `max(l, 0)`, where `l` is a sum of columns, and one such
+/// sum inside a second limit.
+fn small_networks() -> Vec<Problem> {
+    vec![
+        Problem::new(
+            "network_with_two_units",
+            &AB,
+            "y = 2 * max(a - b, 0) - max(a + b - 1, 0) + 1/2",
+            |v| vec![2.0 * (v[0] - v[1]).max(0.0) - (v[0] + v[1] - 1.0).max(0.0) + 0.5],
+        )
+        .rows(200),
+        Problem::new(
+            "network_with_three_units",
+            &ABC,
+            "y = max(a + b, 0) - 2 * max(b - c + 1/2, 0) + max(c - a, 0)",
+            |v| {
+                vec![
+                    (v[0] + v[1]).max(0.0) - 2.0 * (v[1] - v[2] + 0.5).max(0.0)
+                        + (v[2] - v[0]).max(0.0),
+                ]
+            },
+        )
+        .rows(300),
+        Problem::new(
+            "network_with_two_layers",
+            &AB,
+            "y = max(2 * max(a, 0) - max(b + 1/2, 0), -1/2)",
+            |v| vec![(2.0 * v[0].max(0.0) - (v[1] + 0.5).max(0.0)).max(-0.5)],
+        )
+        .rows(300),
+    ]
+}
+
+/// Problems where each variant of a category has a different formula, and
+/// not only a different constant.
+fn formulas_for_each_variant() -> Vec<Problem> {
+    let columns = [
+        Real("a", 0.2, 3.0),
+        Real("b", 0.2, 3.0),
+        Category("kind", &["P", "Q", "R"]),
+    ];
+    vec![
+        Problem::new(
+            "operation_for_each_variant",
+            &columns,
+            "y = kind[P: a * b, Q: a + b, R: a / b]",
+            |v| vec![[v[0] * v[1], v[0] + v[1], v[0] / v[1]][v[2] as usize]],
+        )
+        .rows(200),
+        Problem::new(
+            "shape_for_each_variant",
+            &columns,
+            "y = kind[P: root(a, 2), Q: 1 / (a + 1), R: max(a - 1, 0)] * b",
+            |v| {
+                let shape = [v[0].sqrt(), 1.0 / (v[0] + 1.0), (v[0] - 1.0).max(0.0)];
+                vec![shape[v[2] as usize] * v[1]]
+            },
+        )
+        .rows(200),
+        Problem::new(
+            "shape_and_scale_for_each_variant",
+            &columns,
+            "y = kind[P: a / (b + 1), Q: root(a * b, 2), R: min(a, b)] + kind[P: 1, Q: 2, R: 0] * a",
+            |v| {
+                let i = v[2] as usize;
+                let shape = [v[0] / (v[1] + 1.0), (v[0] * v[1]).sqrt(), v[0].min(v[1])];
+                vec![shape[i] + [1.0, 2.0, 0.0][i] * v[0]]
+            },
+        )
+        .rows(250),
+    ]
+}
+
+/// Problems with columns of whole numbers. A column has few different
+/// values, so many expressions agree with the data.
+fn counting() -> Vec<Problem> {
+    vec![
+        Problem::new(
+            "interior_angle_of_a_polygon",
+            &[Whole("n", 3, 14)],
+            "y = 180 - 360 / n",
+            |v| vec![180.0 - 360.0 / v[0]],
+        ),
+        Problem::new(
+            "choices_of_three",
+            &[Whole("n", 3, 20)],
+            "y = 1/6 * n * (n - 1) * (n - 2)",
+            |v| vec![v[0] * (v[0] - 1.0) * (v[0] - 2.0) / 6.0],
+        ),
+        Problem::new(
+            "rectangles_in_a_grid",
+            &[Whole("m", 1, 9), Whole("n", 1, 9)],
+            "y = 1/4 * m * (m + 1) * n * (n + 1)",
+            |v| vec![v[0] * (v[0] + 1.0) * v[1] * (v[1] + 1.0) / 4.0],
+        )
+        .rows(150),
+        Problem::new(
+            "mean_after_one_more_value",
+            &[
+                Whole("n", 1, 20),
+                Real("m", -2.0, 2.0),
+                Real("x", -5.0, 5.0),
+            ],
+            "y = (n * m + x) / (n + 1)",
+            |v| vec![(v[0] * v[1] + v[2]) / (v[0] + 1.0)],
+        )
+        .rows(150),
+    ]
+}
+
+/// Returns true if the determinant `a * d - b * c` of a row is not near 0.
+fn determinant_not_small(v: &[f64]) -> bool {
+    (v[0] * v[3] - v[1] * v[2]).abs() > 0.5
+}
+
+/// Problems from linear algebra: products of several columns with signs,
+/// and ratios of such sums.
+fn linear_algebra() -> Vec<Problem> {
+    let matrix = [
+        Real("a", -2.0, 2.0),
+        Real("b", -2.0, 2.0),
+        Real("c", -2.0, 2.0),
+        Real("d", -2.0, 2.0),
+        Real("e", -2.0, 2.0),
+        Real("f", -2.0, 2.0),
+        Real("g", -2.0, 2.0),
+        Real("h", -2.0, 2.0),
+        Real("k", -2.0, 2.0),
+    ];
+    vec![
+        Problem::new(
+            "inverse_of_a_matrix",
+            &matrix[..4],
+            "y = d / (a * d - b * c)",
+            |v| vec![v[3] / (v[0] * v[3] - v[1] * v[2])],
+        )
+        .rows(200)
+        .accept(determinant_not_small),
+        Problem::new(
+            "solution_of_two_equations",
+            &matrix[..6],
+            "y = (e * d - b * f) / (a * d - b * c)",
+            |v| vec![(v[4] * v[3] - v[1] * v[5]) / (v[0] * v[3] - v[1] * v[2])],
+        )
+        .rows(300)
+        .accept(determinant_not_small),
+        Problem::new(
+            "largest_eigenvalue",
+            &matrix[..3],
+            "y = (a + c) / 2 + root(pow(a - c, 2) / 4 + pow(b, 2), 2)",
+            |v| vec![(v[0] + v[2]) / 2.0 + ((v[0] - v[2]).powi(2) / 4.0 + v[1] * v[1]).sqrt()],
+        )
+        .rows(200),
+        Problem::new(
+            "determinant_of_3_columns",
+            &matrix,
+            "y = a * (e * k - f * h) - b * (d * k - f * g) + c * (d * h - e * g)",
+            |v| {
+                vec![
+                    v[0] * (v[4] * v[8] - v[5] * v[7]) - v[1] * (v[3] * v[8] - v[5] * v[6])
+                        + v[2] * (v[3] * v[7] - v[4] * v[6]),
+                ]
+            },
+        )
+        .rows(400),
+    ]
+}
+
+/// Problems from statistics: ratios of sums of products, and roots of sums
+/// of ratios.
+fn statistics() -> Vec<Problem> {
+    vec![
+        Problem::new(
+            "posterior_probability",
+            &[
+                Real("p", 0.05, 0.95),
+                Real("s", 0.5, 1.0),
+                Real("f", 0.5, 1.0),
+            ],
+            "y = p * s / (p * s + (1 - p) * (1 - f))",
+            |v| vec![v[0] * v[1] / (v[0] * v[1] + (1.0 - v[0]) * (1.0 - v[2]))],
+        )
+        .rows(200),
+        Problem::new(
+            "score_from_three_counts",
+            &[
+                Real("t", 1.0, 50.0),
+                Real("p", 1.0, 50.0),
+                Real("n", 1.0, 50.0),
+            ],
+            "y = 2 * t / (2 * t + p + n)",
+            |v| vec![2.0 * v[0] / (2.0 * v[0] + v[1] + v[2])],
+        ),
+        Problem::new(
+            "harmonic_mean_of_three",
+            &POSITIVE,
+            "y = 3 / (1 / a + 1 / b + 1 / c)",
+            |v| vec![3.0 / (1.0 / v[0] + 1.0 / v[1] + 1.0 / v[2])],
+        ),
+        Problem::new(
+            "error_of_a_difference",
+            &[
+                Real("s", 0.5, 3.0),
+                Real("n", 5.0, 50.0),
+                Real("u", 0.5, 3.0),
+                Real("m", 5.0, 50.0),
+            ],
+            "y = root(pow(s, 2) / n + pow(u, 2) / m, 2)",
+            |v| vec![(v[0] * v[0] / v[1] + v[2] * v[2] / v[3]).sqrt()],
+        )
+        .rows(200),
+        Problem::new(
+            "mean_with_two_weights",
+            &[
+                Real("a", -2.0, 2.0),
+                Real("w", 0.2, 3.0),
+                Real("b", -2.0, 2.0),
+                Real("u", 0.2, 3.0),
+            ],
+            "y = (w * a + u * b) / (w + u)",
+            |v| vec![(v[1] * v[0] + v[3] * v[2]) / (v[1] + v[3])],
+        )
+        .rows(200),
+    ]
+}
+
+/// The input columns `a`, `b`, `c` and `d` in `[0.2, 2)`, and the category
+/// `kind`.
+const NESTED: [Column; 5] = [
+    Real("a", 0.2, 2.0),
+    Real("b", 0.2, 2.0),
+    Real("c", 0.2, 2.0),
+    Real("d", 0.2, 2.0),
+    Category("kind", &["P", "Q", "R"]),
+];
+
+/// Problems that put the formula of one problem of this file inside the
+/// formula of a different one: a ratio of limits, a condition with a ratio
+/// and a root in its branches, a category on a ratio of roots, and outputs
+/// that share nested expressions.
+fn compositions() -> Vec<Problem> {
+    vec![
+        Problem::new(
+            "ratio_of_two_limits",
+            &NESTED[..3],
+            "y = min(a, 2 * b) / (1 + max(c, 1/2))",
+            |v| vec![v[0].min(2.0 * v[1]) / (1.0 + v[2].max(0.5))],
+        )
+        .rows(200),
+        Problem::new(
+            "root_of_a_condition",
+            &NESTED[..3],
+            "y = root({a * b if a < 1; otherwise a + b} + c, 2)",
+            |v| {
+                let inner = if v[0] < 1.0 { v[0] * v[1] } else { v[0] + v[1] };
+                vec![(inner + v[2]).sqrt()]
+            },
+        )
+        .rows(200),
+        Problem::new(
+            "root_of_a_continued_fraction",
+            &NESTED[..3],
+            "y = root(a / (1 + b / (1 + c)), 2)",
+            |v| vec![(v[0] / (1.0 + v[1] / (1.0 + v[2]))).sqrt()],
+        ),
+        Problem::new(
+            "category_scale_on_a_ratio_of_roots",
+            &[NESTED[0], NESTED[1], NESTED[4]],
+            "y = kind[P: 1, Q: 3, R: -2] * root(a, 2) / (1 + root(b, 3))",
+            |v| vec![[1.0, 3.0, -2.0][v[2] as usize] * v[0].sqrt() / (1.0 + v[1].cbrt())],
+        )
+        .rows(200),
+        Problem::new(
+            "lorentz_factor_of_a_sum_of_velocities",
+            &[Real("u", 0.0, 0.9), Real("v", 0.0, 0.9)],
+            "y = 1 / root(1 - pow((u + v) / (1 + u * v), 2), 2)",
+            |v| {
+                let sum = (v[0] + v[1]) / (1.0 + v[0] * v[1]);
+                vec![1.0 / (1.0 - sum * sum).sqrt()]
+            },
+        )
+        .rows(200),
+        Problem::new(
+            "condition_with_a_limited_ratio",
+            &[Real("x", 0.2, 3.0), Real("z", 0.2, 3.0)],
+            "y = {min(x / z, 2) + z if x < 3/2; otherwise x * z - 1}",
+            |v| {
+                vec![if v[0] < 1.5 {
+                    (v[0] / v[1]).min(2.0) + v[1]
+                } else {
+                    v[0] * v[1] - 1.0
+                }]
+            },
+        )
+        .rows(250),
+        Problem::new(
+            "median_of_three_ratios",
+            &NESTED[..3],
+            "y = max(min(a / b, b / c), min(max(a / b, b / c), c / a))",
+            |v| {
+                let (p, q, r) = (v[0] / v[1], v[1] / v[2], v[2] / v[0]);
+                vec![p.min(q).max(p.max(q).min(r))]
+            },
+        )
+        .rows(300),
+        Problem::new(
+            "two_outputs_with_a_shared_root_of_a_ratio",
+            &NESTED[..3],
+            "t0 = root(a / (b + c), 2)\ny1 = t0 / (1 + t0)\ny2 = {t0 if a < 1; otherwise pow(t0, 2)} + b",
+            |v| {
+                let shared = (v[0] / (v[1] + v[2])).sqrt();
+                let second = if v[0] < 1.0 { shared } else { shared * shared };
+                vec![shared / (1.0 + shared), second + v[1]]
+            },
+        )
+        .outputs(&["y1", "y2"])
+        .rows(200),
+        Problem::new(
+            "two_outputs_with_two_shared_parts",
+            &NESTED[..3],
+            "t0 = a / (1 + b)\nt1 = root(b + c, 2)\ny1 = t0 * t1\ny2 = t1 / (1 + t0) + c",
+            |v| {
+                let first = v[0] / (1.0 + v[1]);
+                let second = (v[1] + v[2]).sqrt();
+                vec![first * second, second / (1.0 + first) + v[2]]
+            },
+        )
+        .outputs(&["y1", "y2"])
+        .rows(200),
+    ]
+}
+
+/// Returns `min(root(a / (1 + b) + c, 2), d)`, the formula of depth 3 of
+/// [`nesting_ladder`].
+fn nested_limit(v: &[f64]) -> f64 {
+    (v[0] / (1.0 + v[1]) + v[2]).sqrt().min(v[3])
+}
+
+/// A ladder of the depth of the nesting. Each problem puts the formula of
+/// the problem before it inside one more operation of a different kind: a
+/// ratio, a root, a limit, a category, and a condition.
+fn nesting_ladder() -> Vec<Problem> {
+    vec![
+        Problem::new("nesting_of_depth_1", &NESTED[..2], "y = a / (1 + b)", |v| {
+            vec![v[0] / (1.0 + v[1])]
+        }),
+        Problem::new(
+            "nesting_of_depth_2",
+            &NESTED[..3],
+            "y = root(a / (1 + b) + c, 2)",
+            |v| vec![(v[0] / (1.0 + v[1]) + v[2]).sqrt()],
+        ),
+        Problem::new(
+            "nesting_of_depth_3",
+            &NESTED[..4],
+            "y = min(root(a / (1 + b) + c, 2), d)",
+            |v| vec![nested_limit(v)],
+        )
+        .rows(200),
+        Problem::new(
+            "nesting_of_depth_4",
+            &NESTED,
+            "y = kind[P: 1, Q: 2, R: -1] * min(root(a / (1 + b) + c, 2), d) + a",
+            |v| vec![[1.0, 2.0, -1.0][v[4] as usize] * nested_limit(v) + v[0]],
+        )
+        .rows(300),
+        Problem::new(
+            "nesting_of_depth_5",
+            &NESTED,
+            "y = {kind[P: 1, Q: 2, R: -1] * min(root(a / (1 + b) + c, 2), d) + a if b < 1; otherwise a * d}",
+            |v| {
+                vec![if v[1] < 1.0 {
+                    [1.0, 2.0, -1.0][v[4] as usize] * nested_limit(v) + v[0]
+                } else {
+                    v[0] * v[3]
+                }]
+            },
+        )
+        .rows(400),
     ]
 }

@@ -373,6 +373,40 @@ new result here, with the problems, the seeds, the rounds and the numbers.
   and `lennard_jones_of_distance`, `continued_fraction_of_depth_3` and
   `two_outputs_with_a_shared_ratio` with 0, 1 and 2 (they are hard).
 
+  Problems that are not formulas of physics, and problems with nested
+  structure, 8 seeds, 40 rounds (after the selection of the terms of a
+  ratio by the error of the ratio):
+
+  | Problems | Recovered of 8 |
+  |---|---|
+  | `median_of_three`, `range_of_three`, `sum_of_the_two_largest` | 0, 1, 8 |
+  | `overlap_of_two_intervals`, `distance_to_an_interval`, `cheapest_of_three_plans` | 0, 6, 8 |
+  | `network_with_two_units`, `network_with_three_units`, `network_with_two_layers` | 5, 0, 6 |
+  | `operation_for_each_variant`, `shape_for_each_variant`, `shape_and_scale_for_each_variant` | 8, 1, 0 |
+  | `interior_angle_of_a_polygon`, `choices_of_three`, `rectangles_in_a_grid`, `mean_after_one_more_value` | 8, 0, 0, 8 |
+  | `inverse_of_a_matrix`, `solution_of_two_equations`, `largest_eigenvalue`, `determinant_of_3_columns` | 0, 0, 8, 0 |
+  | `posterior_probability`, `score_from_three_counts`, `harmonic_mean_of_three`, `error_of_a_difference`, `mean_with_two_weights` | 7, 8, 8, 8, 8 |
+  | `ratio_of_two_limits`, `root_of_a_condition`, `root_of_a_continued_fraction`, `category_scale_on_a_ratio_of_roots` | 1, 6, 8, 0 |
+  | `lorentz_factor_of_a_sum_of_velocities`, `condition_with_a_limited_ratio`, `median_of_three_ratios` | 0, 4, 0 |
+  | `two_outputs_with_a_shared_root_of_a_ratio`, `two_outputs_with_two_shared_parts` | 0, 0 |
+  | `nesting_of_depth_D`, D = 1, 2, 3, 4, 5 | 8, 8, 2, 0, 0 |
+
+  The 41 problems recover 143 of 328 runs. The other problems recover
+  909 of 992 in the same run. The nesting ladder puts the formula of the
+  step before it inside one more operation of a different kind: a ratio,
+  a root, a limit, a category, a condition. The search loses it at the
+  limit around the root (depth 3).
+
+  The problems with a column of whole numbers that do not recover have
+  a negative gap: `choices_of_three` -0.006 and `rectangles_in_a_grid`
+  -0.006. The column has few different values, so a model with fewer
+  nodes has a loss near 1e-3, and the objective prefers it. Three more
+  problems have a gap near 0: `lorentz_factor_of_a_sum_of_velocities`
+  -0.001, `category_scale_on_a_ratio_of_roots` -0.001 and
+  `shape_and_scale_for_each_variant` -0.0005. The problems of linear
+  algebra have the largest positive gaps (0.3 to 0.6): the best models
+  are far from the data.
+
   Some candidates were rejected:
   - A sum of products of disjoint pairs of columns recovered with each
     seed up to 5 pairs, because the terms of an output separate it.
