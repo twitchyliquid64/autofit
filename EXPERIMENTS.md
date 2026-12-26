@@ -477,6 +477,37 @@ new result here, with the problems, the seeds, the rounds and the numbers.
   than 4 in the other direction. The CPU time of seeds 201 to 208 is
   2583 s before and 2723 s after.
 
+- **Remove the strategies and edits with no effect.** The test turned off
+  one strategy or one edit of `Mutation` for each run. It used the 58
+  problems that recover in some runs or need 4 or more rounds, 8 seeds,
+  40 rounds (2 minutes for each run). Sum of seeds 1 and 101, of 928,
+  with 687 for the full search:
+
+  | Off | Recovered |
+  |---|---|
+  | `Shapes`, edit `WrapLimit`, `Geometry` (seed 1 only, of 464, full search 341) | 269, 299, 308 |
+  | `Thresholds`, edit `ChangeExponent`, `Prune`, edit `WrapEmbedding`, `Linearize`, edit `MultiplyLinear`, `Fit`, `Split`, edit `ChangeOperator`, `Snap`, `Step`, `Crossover`, edit `WrapNonlinear`, `Ratio`, `Dependence`, edit `CombineVariable`, `Pieces`, `Redundancy`, `Reuse` (seed 1 only) | 327 to 335 |
+  | `Mutation`, `Share`, `Hoist` | 664, 665, 671 |
+  | edits `ReplaceSubtree`, `AddProduct`, `MultiplyEmbedding`; `Affine` | 676, 678, 680, 681 |
+  | edit `WrapPolynomial`, `TrunkMutation`, edits `AddPolynomial`, `Collapse`, `AddEmbedding`, `TrunkNew`, edit `ReplaceVariable` | 682 to 686 |
+  | edits `Hoist`, `WrapAffine`, `Inline`, edit `HoistDeep` | 690 to 693 |
+
+  The items of the last 2 rows were then off together, on all 165
+  problems, 8 seeds, 40 rounds, seeds 1, 101 and 201: 3192 of 3912 for
+  the full search and 3196 without the 8 edits and the 3 strategies. The
+  8 edits only: 2129 against 2128 (seeds 1 and 101). The 3 strategies
+  only: 2117 against 2128. No problem lost more than 5 of 24 runs. The
+  code of the 8 edits (`ReplaceVariable`, `WrapAffine`, `Hoist`,
+  `AddPolynomial`, `WrapPolynomial`, `AddEmbedding`, `HoistDeep`,
+  `Collapse`) and of the 3 strategies (`Inline`, `TrunkNew`,
+  `TrunkMutation`) is deleted. `Mutation` has 10 edits. `Hoist`, `Share`,
+  `Reuse` and `Geometry` make each trunk expression, and no strategy
+  makes a random one.
+
+  A single seed set separates only a loss of about 15 or more, so the
+  items of the second row are not all necessary. They stay until a test
+  with more seeds.
+
 ### Code structure
 
 - **One least squares fit (`LinearFit`).** `trunk::affine_fit`,

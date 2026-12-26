@@ -260,9 +260,6 @@ target costs time but does not give a wrong score.
 | `Share` | 0.2 | Replaces output subexpressions whose values have a squared correlation of at least 0.9999 with `scale * t + offset`, for one trunk expression `t`. |
 | `Reuse` | 0.5 | For several outputs: makes one output a trunk expression, and writes each other output as a short sum, or a ratio of sums, of it and the input columns. |
 | `Geometry` | 0.5 | For a table with points (columns such as `x1`, `y1`, `z1`): adds a distance, a norm or a dot product to the trunk, and a power of it to an output. Also a shared power `u = pow(c / t, m)` and `a0 + b * (u^2 + p * u)`, the form of the Lennard-Jones potential. |
-| `Inline` | 0.2 | Replaces each use of a trunk expression with the expression. |
-| `TrunkNew` | 0.2 | Adds a random trunk expression `t`, and `t / 1024` to an output. |
-| `TrunkMutation` | 0.2 | One random edit of a trunk expression. |
 
 The weights are in one table, `StrategyKind::default_weight`. A weight of 0
 turns a strategy off, and `--weight kind=w` changes one. A member draws its
@@ -286,15 +283,13 @@ again from the other strategies. The weights change with small factors
   exponent in `{2, 3, -1}`, a square root, `abs`, `min` and `max`. An
   inserted subtree has a depth of at most 2.
 - The edits each have a weight in `Edit::weight`: replace a subtree,
-  replace a variable, change an operator, an affine wrap, wrap in `abs` or
-  a square, multiply or add a variable, hoist a child, change an exponent,
-  wrap in an embedding, add a polynomial in one variable, wrap in a
-  polynomial, add a product of two variables, multiply by a linear
-  function, add or multiply an embedding of constants, wrap in `min` or
-  `max` (`WrapLimit`), and two edits that only remove nodes (`HoistDeep`,
-  `Collapse`).
+  change an operator, wrap in `abs` or a square, multiply or add a
+  variable, change an exponent, wrap in an embedding, add a product of two
+  variables, multiply by a linear function, multiply by an embedding of
+  constants, and wrap in `min` or `max` (`WrapLimit`). No edit only
+  removes nodes: `Prune`, `Redundancy` and the simplification do this.
 - A new constant is never 0 or 1, because the simplification removes
-  `1 * e + 0`. The affine wrap uses a scale from `{3/4, 5/4, 3/2, 2}`. The
+  `1 * e + 0`. The
   entries of a new embedding are `e + (i+1)/4`, because the fold removes
   an embedding with equal entries.
 - An edit never creates `PlusOrMinus` and never changes the selector of an

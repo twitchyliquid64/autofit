@@ -100,17 +100,11 @@ pub enum StrategyKind {
     /// power of it in an output. A point is a group of columns such as
     /// `x1`, `y1` and `z1`.
     Geometry,
-    /// Replace each use of a trunk expression with the expression.
-    Inline,
-    /// Add a random trunk expression.
-    TrunkNew,
-    /// Make one random edit of a trunk expression.
-    TrunkMutation,
 }
 
 impl StrategyKind {
     /// Every kind, in a fixed order.
-    pub const ALL: [StrategyKind; 22] = [
+    pub const ALL: [StrategyKind; 19] = [
         Self::Fit,
         Self::Thresholds,
         Self::Prune,
@@ -130,9 +124,6 @@ impl StrategyKind {
         Self::Share,
         Self::Reuse,
         Self::Geometry,
-        Self::Inline,
-        Self::TrunkNew,
-        Self::TrunkMutation,
     ];
 
     /// Returns the name of the kind, as the command line writes it.
@@ -157,9 +148,6 @@ impl StrategyKind {
             Self::Share => "share",
             Self::Reuse => "reuse",
             Self::Geometry => "geometry",
-            Self::Inline => "inline",
-            Self::TrunkNew => "trunk-new",
-            Self::TrunkMutation => "trunk-mutation",
         }
     }
 
@@ -188,7 +176,7 @@ impl StrategyKind {
             // With a larger weight, approximations with two pieces can fill
             // the population.
             Self::Pieces => 0.2,
-            Self::Hoist | Self::Share | Self::Inline | Self::TrunkNew | Self::TrunkMutation => 0.2,
+            Self::Hoist | Self::Share => 0.2,
         }
     }
 
@@ -488,8 +476,8 @@ impl Offspring {
 
 /// Returns the new candidates of the strategy for the member, or none if
 /// the strategy does not apply to the member. `Shapes`, `Mutation` and
-/// `Crossover` change a random output. `Hoist`, `Share`, `Reuse`, `Geometry`,
-/// `Inline`, `TrunkNew` and `TrunkMutation` change the trunk. Each other strategy
+/// `Crossover` change a random output. `Hoist`, `Share`, `Reuse` and
+/// `Geometry` change the trunk. Each other strategy
 /// changes a random output or trunk expression.
 ///
 /// A strategy returns `None` if it does not apply. A strategy that makes one
@@ -524,9 +512,6 @@ pub(crate) fn propose(
         StrategyKind::Share => similar::share(candidate, ctx, rng).map(one),
         StrategyKind::Reuse => reuse::propose(member, ctx, rng).map(one),
         StrategyKind::Geometry => geometry::propose(member, ctx, rng),
-        StrategyKind::Inline => trunk::inline(candidate, rng).map(one),
-        StrategyKind::TrunkNew => trunk::new(candidate, ctx, rng).map(one),
-        StrategyKind::TrunkMutation => trunk::mutate_trunk(candidate, ctx, rng).map(one),
     };
     proposed.unwrap_or_default()
 }
@@ -832,7 +817,7 @@ mod tests {
         // The expression has no comparison and the candidate has no trunk.
         let kinds = [
             StrategyKind::Thresholds,
-            StrategyKind::Inline,
+            StrategyKind::Hoist,
             StrategyKind::Fit,
         ];
         (0..10).for_each(|seed| {
@@ -856,7 +841,7 @@ mod tests {
 
     #[test]
     fn no_candidate_comes_from_strategies_that_do_not_apply() {
-        let kinds = [StrategyKind::Thresholds, StrategyKind::Inline];
+        let kinds = [StrategyKind::Thresholds, StrategyKind::Hoist];
         assert_eq!(propose_with(&kinds, 1).1, 0);
     }
 
@@ -1326,58 +1311,6 @@ mod tests {
                 "{r}"
             );
         });
-    }
-
-    #[test]
-    fn trunk_mutation_changes_one_trunk_expression_and_no_output() {
-        let table = two_outputs();
-        let text = "t0 = x + z\nt1 = x * z\nu = t0\nv = t1";
-        let member = Candidate::parse(text, &table).unwrap();
-        let options = StrategyOptions::default();
-        let results = proposals(
-            StrategyKind::TrunkMutation,
-            &table,
-            text,
-            &[],
-            &options,
-            0..40,
-        );
-        assert!(!results.is_empty());
-        results.iter().for_each(|r| {
-            assert_eq!(r.outputs(), member.outputs(), "{r}");
-            assert_eq!(r.trunk().len(), member.trunk().len(), "{r}");
-            let changed = r
-                .trunk()
-                .iter()
-                .zip(member.trunk())
-                .filter(|(a, b)| a != b)
-                .count();
-            assert_eq!(changed, 1, "{r}");
-            // A trunk expression uses only the input columns.
-            assert!(
-                r.trunk()
-                    .iter()
-                    .flat_map(|t| t.variables())
-                    .all(|v| ["x", "z"].contains(&v.ident())),
-                "{r}"
-            );
-        });
-    }
-
-    #[test]
-    fn trunk_mutation_does_not_apply_to_a_candidate_with_no_trunk() {
-        let table = two_outputs();
-        let options = StrategyOptions::default();
-        let text = "u = x + z\nv = x * z";
-        let results = proposals(
-            StrategyKind::TrunkMutation,
-            &table,
-            text,
-            &[],
-            &options,
-            0..4,
-        );
-        assert!(results.is_empty(), "{results:?}");
     }
 
     #[test]

@@ -85,16 +85,6 @@ fn scaled(rng: &mut SearchRng, node: Node) -> Node {
     Binary::mul(random_constant(rng), node).into()
 }
 
-/// Returns `c2 * pow(e, 2) + c1 * e`, or with probability 0.3
-/// `c3 * pow(e, 3) + c2 * pow(e, 2) + c1 * e`, with random constants.
-fn polynomial(rng: &mut SearchRng, e: &Node) -> Node {
-    let degree = if rng.random_bool(0.3) { 3 } else { 2 };
-    (2..=degree).fold(scaled(rng, e.clone()), |sum, exponent| {
-        let power = Binary::pow(e.clone(), Node::constant(exponent)).into();
-        Binary::add(scaled(rng, power), sum).into()
-    })
-}
-
 /// Returns an embedding of constants over a random category variable, or
 /// `None` if there is no category variable. The constants differ, because
 /// the fold removes an embedding with equal entries.
@@ -177,73 +167,45 @@ const ARITHMETIC: [BinaryOp; 4] = [BinaryOp::Add, BinaryOp::Sub, BinaryOp::Mul, 
 enum Edit {
     /// Replace a subexpression with a random expression of depth 2 or less.
     ReplaceSubtree,
-    /// Replace a variable with a different real variable.
-    ReplaceVariable,
     /// Change the operator of an arithmetic operation to a different
     /// arithmetic operator.
     ChangeOperator,
-    /// Replace a subexpression `e` with `c1 * e + c0`.
-    WrapAffine,
     /// Replace a subexpression `e` with `|e|` or `pow(e, 2)`.
     WrapNonlinear,
     /// Replace a subexpression `e` with `e * v` or `e + v` for a random
     /// real variable `v`.
     CombineVariable,
-    /// Replace a subexpression with one of its operands.
-    Hoist,
     /// Add 1 to or subtract 1 from an integer exponent.
     ChangeExponent,
     /// Replace a subexpression `e` with an embedding over a random category
     /// variable. Each entry is `e` plus a different constant.
     WrapEmbedding,
-    /// Replace a subexpression `e` with `e + p(v)`, where `p` is a
-    /// polynomial of degree 2 or 3 in a random real variable `v`.
-    AddPolynomial,
-    /// Replace a subexpression `e` with a polynomial of degree 2 or 3 in
-    /// `e`.
-    WrapPolynomial,
     /// Replace a subexpression `e` with `e + c * v * w` for two random real
     /// variables.
     AddProduct,
     /// Replace a subexpression `e` with `e * (c1 * v + c0)` for a random
     /// real variable `v`.
     MultiplyLinear,
-    /// Replace a subexpression `e` with `e + k`, where `k` is an embedding
-    /// of constants.
-    AddEmbedding,
     /// Replace a subexpression `e` with `e * k`, where `k` is an embedding
     /// of constants.
     MultiplyEmbedding,
     /// Replace a subexpression `e` with `min(e, l)` or `max(e, l)`, where
     /// `l` is a random leaf.
     WrapLimit,
-    /// Replace a subexpression with a random subexpression below its
-    /// operands. The edit removes at least two levels.
-    HoistDeep,
-    /// Replace an operation with a random leaf.
-    Collapse,
 }
 
 /// Every kind of edit.
-const EDITS: [Edit; 18] = [
+const EDITS: [Edit; 10] = [
     Edit::ReplaceSubtree,
-    Edit::ReplaceVariable,
     Edit::ChangeOperator,
-    Edit::WrapAffine,
     Edit::WrapNonlinear,
     Edit::CombineVariable,
-    Edit::Hoist,
     Edit::ChangeExponent,
     Edit::WrapEmbedding,
-    Edit::AddPolynomial,
-    Edit::WrapPolynomial,
     Edit::AddProduct,
     Edit::MultiplyLinear,
-    Edit::AddEmbedding,
     Edit::MultiplyEmbedding,
     Edit::WrapLimit,
-    Edit::HoistDeep,
-    Edit::Collapse,
 ];
 
 /// Returns the integer value of the constant node, or `None` if the node is
@@ -263,27 +225,15 @@ impl Edit {
             Self::ReplaceSubtree => 1.5,
             // No strategy adds a minimum or a maximum.
             Self::WrapLimit => 4.0,
-            // This edit makes the expression smaller.
-            Self::Hoist => 2.0,
-            // These edits make the expression smaller, but few of the
-            // solutions of the test problems come from them.
-            Self::HoistDeep | Self::Collapse => 0.7,
             // Many of the solutions of the test problems come from these
             // edits.
             Self::AddProduct | Self::ChangeExponent => 1.5,
             Self::MultiplyEmbedding
-            | Self::ReplaceVariable
             | Self::ChangeOperator
             | Self::WrapNonlinear
             | Self::CombineVariable
             | Self::WrapEmbedding
-            | Self::MultiplyLinear
-            | Self::AddPolynomial
-            | Self::AddEmbedding => 1.0,
-            // The fit and the affine strategy do most of this work.
-            Self::WrapAffine => 0.5,
-            // This edit adds many nodes.
-            Self::WrapPolynomial => 0.8,
+            | Self::MultiplyLinear => 1.0,
         }
     }
 
@@ -300,15 +250,6 @@ impl Edit {
             Self::ReplaceSubtree => edit_random_real(rng, node, focus, |rng, _| {
                 Some(random_expression(rng, variables, 2))
             }),
-            Self::ReplaceVariable => {
-                let path = random_path(rng, node, |n| n.as_var().is_some())?;
-                edit_at(node, &path, |target| {
-                    let current = target.as_var()?.ident();
-                    let others: Vec<&String> =
-                        variables.reals.iter().filter(|v| *v != current).collect();
-                    others.choose(rng).map(|name| Node::var(name.as_str()))
-                })
-            }
             Self::ChangeOperator => {
                 let path = random_path(rng, node, |n| {
                     n.as_binary().is_some_and(|b| ARITHMETIC.contains(&b.op()))
@@ -323,12 +264,6 @@ impl Edit {
                     Some(Binary::new(op, binary.lhs().clone(), binary.rhs().clone()).into())
                 })
             }
-            // The constants are not 1 and 0, because the simplification
-            // removes `1 * e + 0` before the fit can change the constants.
-            Self::WrapAffine => edit_random_real(rng, node, focus, |rng, target| {
-                let scale = constant(*[0.75, 1.25, 1.5, 2.0].choose(rng)?);
-                Some(Binary::add(Binary::mul(scale, target.clone()), random_constant(rng)).into())
-            }),
             Self::WrapNonlinear => edit_random_real(rng, node, focus, |rng, target| {
                 Some(if rng.random_bool(0.5) {
                     Unary::abs(target.clone()).into()
@@ -344,32 +279,6 @@ impl Edit {
                     Binary::add(target.clone(), variable).into()
                 })
             }),
-            Self::Hoist => {
-                let path = random_path(rng, node, |n| is_real(n) && n.children().any(is_real))?;
-                edit_at(node, &path, |target| {
-                    let operands: Vec<&Node> = target.children().filter(|c| is_real(c)).collect();
-                    operands.choose(rng).map(|operand| (*operand).clone())
-                })
-            }
-            Self::HoistDeep => {
-                let path = random_path(rng, node, |n| {
-                    is_real(n) && n.children().any(|c| c.children().any(is_real))
-                })?;
-                edit_at(node, &path, |target| {
-                    let index = NodeIndex::new(target);
-                    let below: Vec<&Node> = index
-                        .ids()
-                        .filter(|id| index.path(*id).is_some_and(|path| path.iter().count() >= 2))
-                        .filter_map(|id| index.node(target, id))
-                        .filter(|n| is_real(n))
-                        .collect();
-                    below.choose(rng).map(|n| (*n).clone())
-                })
-            }
-            Self::Collapse => {
-                let path = random_path(rng, node, |n| is_real(n) && n.children().next().is_some())?;
-                edit_at(node, &path, |_| Some(random_leaf(rng, variables)))
-            }
             Self::ChangeExponent => {
                 let path = random_path(rng, node, |n| {
                     n.as_binary()
@@ -404,13 +313,6 @@ impl Edit {
                         .map(Node::from)
                 })
             }
-            Self::AddPolynomial => edit_random_real(rng, node, focus, |rng, target| {
-                let variable = Node::var(variables.reals.choose(rng)?.as_str());
-                Some(Binary::add(target.clone(), polynomial(rng, &variable)).into())
-            }),
-            Self::WrapPolynomial => edit_random_real(rng, node, focus, |rng, target| {
-                Some(Binary::add(polynomial(rng, target), random_constant(rng)).into())
-            }),
             Self::AddProduct => edit_random_real(rng, node, focus, |rng, target| {
                 let first = Node::var(variables.reals.choose(rng)?.as_str());
                 let second = Node::var(variables.reals.choose(rng)?.as_str());
@@ -421,9 +323,6 @@ impl Edit {
                 let variable = Node::var(variables.reals.choose(rng)?.as_str());
                 let linear = Binary::add(scaled(rng, variable), random_constant(rng));
                 Some(Binary::mul(target.clone(), linear).into())
-            }),
-            Self::AddEmbedding => edit_random_real(rng, node, focus, |rng, target| {
-                Some(Binary::add(target.clone(), random_embedding(rng, variables)?).into())
             }),
             Self::WrapLimit => edit_random_real(rng, node, focus, |rng, target| {
                 let limit = random_leaf(rng, variables);
@@ -479,17 +378,18 @@ mod tests {
         let mut rng = SearchRng::seed_from_u64(1);
         let max_nodes = 30;
         let start: Node = "{x if z < 1; otherwise pow(x, 2) * 3}".parse().unwrap();
-        let (_, changed) = (0..1000).fold((start, 0), |(node, changed), _| {
+        // No edit removes nodes. The sequence of edits starts again from
+        // the first expression when an edit does not apply.
+        let (_, changed) = (0..1000).fold((start.clone(), 0), |(node, changed), _| {
             match mutate(&mut rng, &node, &variables, max_nodes, None) {
                 Some(next) => {
                     assert!(typecheck(&next).is_ok(), "{next} does not type-check");
                     assert!(NodeIndex::new(&next).node_count() <= max_nodes, "{next}");
                     (next, changed + 1)
                 }
-                None => (node, changed),
+                None => (start.clone(), changed),
             }
         });
-        // The limit rejects many of the edits that add several nodes.
         assert!(changed > 300, "only {changed} edits applied");
     }
 
@@ -577,11 +477,6 @@ mod tests {
     }
 
     #[test]
-    fn replace_variable_uses_a_different_variable() {
-        assert_gives(Edit::ReplaceVariable, "|x|", &[Unary::abs(z()).into()]);
-    }
-
-    #[test]
     fn change_operator_uses_each_other_arithmetic_operator() {
         let expected = [
             Binary::sub(x(), z()).into(),
@@ -589,16 +484,6 @@ mod tests {
             Binary::div(x(), z()).into(),
         ];
         assert_gives(Edit::ChangeOperator, "x + z", &expected);
-    }
-
-    #[test]
-    fn wrap_affine_adds_a_scale_and_an_offset() {
-        results(Edit::WrapAffine, "x").iter().for_each(|n| {
-            let (op, scaled, offset) = operation(n);
-            assert_eq!(op, BinaryOp::Add, "{n}");
-            assert_eq!(without_scale(scaled), &x());
-            assert!(offset.as_const().is_some(), "{n}");
-        });
     }
 
     #[test]
@@ -622,20 +507,6 @@ mod tests {
     }
 
     #[test]
-    fn hoist_replaces_an_operation_with_an_operand() {
-        let expected = [x(), Unary::abs(z()).into(), Binary::mul(x(), z()).into()];
-        assert_gives(Edit::Hoist, "x * |z|", &expected);
-    }
-
-    #[test]
-    fn collapse_replaces_an_operation_with_a_leaf() {
-        let results = results(Edit::Collapse, "x * z");
-        assert!(results.contains(&x()) && results.contains(&z()));
-        assert!(results.iter().any(|n| n.as_const().is_some()));
-        assert!(results.iter().all(|n| n.children().next().is_none()));
-    }
-
-    #[test]
     fn change_exponent_never_gives_an_exponent_of_zero() {
         let power = |exponent: i64| Binary::pow(x(), Node::constant(exponent)).into();
         assert_gives(Edit::ChangeExponent, "pow(x, 2)", &[power(1), power(3)]);
@@ -654,18 +525,11 @@ mod tests {
     }
 
     #[test]
-    fn the_constant_embedding_edits_keep_the_expression() {
-        [
-            (Edit::AddEmbedding, BinaryOp::Add),
-            (Edit::MultiplyEmbedding, BinaryOp::Mul),
-        ]
-        .into_iter()
-        .for_each(|(edit, expected)| {
-            results(edit, "x").iter().for_each(|n| {
-                let (op, target, embedding) = operation(n);
-                assert_eq!((op, target), (expected, &x()));
-                assert_constant_embedding(embedding);
-            });
+    fn multiply_embedding_keeps_the_expression() {
+        results(Edit::MultiplyEmbedding, "x").iter().for_each(|n| {
+            let (op, target, embedding) = operation(n);
+            assert_eq!((op, target), (BinaryOp::Mul, &x()));
+            assert_constant_embedding(embedding);
         });
     }
 
@@ -676,40 +540,9 @@ mod tests {
             ..variables()
         };
         let mut rng = SearchRng::seed_from_u64(3);
-        [
-            Edit::WrapEmbedding,
-            Edit::AddEmbedding,
-            Edit::MultiplyEmbedding,
-        ]
-        .into_iter()
-        .for_each(|edit| assert_eq!(edit.apply(&mut rng, &x(), &variables, None), None));
-    }
-
-    #[test]
-    fn add_polynomial_keeps_the_expression_and_adds_powers_of_one_variable() {
-        results(Edit::AddPolynomial, "|x|").iter().for_each(|n| {
-            // The edit changes the operation or its operand.
-            let target = n.as_unary().map_or(n, |unary| unary.operand());
-            let (op, kept, added) = operation(target);
-            assert_eq!(op, BinaryOp::Add, "{n}");
-            assert!(kept == &x() || kept == &Unary::abs(x()).into(), "{n}");
-            let first = added.variables().next().unwrap();
-            assert!(added.variables().all(|v| v == first), "{n}");
-        });
-    }
-
-    #[test]
-    fn wrap_polynomial_has_degree_two_or_three() {
-        let square: Node = Binary::pow(x(), Node::constant(2)).into();
-        let cube: Node = Binary::pow(x(), Node::constant(3)).into();
-        let has = |n: &Node, power: &Node| {
-            let index = NodeIndex::new(n);
-            index.ids().any(|id| index.node(n, id) == Some(power))
-        };
-        let results = results(Edit::WrapPolynomial, "x");
-        assert!(results.iter().all(|n| has(n, &square)));
-        assert!(results.iter().any(|n| has(n, &cube)));
-        assert!(results.iter().any(|n| !has(n, &cube)));
+        [Edit::WrapEmbedding, Edit::MultiplyEmbedding]
+            .into_iter()
+            .for_each(|edit| assert_eq!(edit.apply(&mut rng, &x(), &variables, None), None));
     }
 
     #[test]
@@ -742,29 +575,6 @@ mod tests {
             assert!(results.iter().any(|n| operation(n).0 == op), "{op:?}");
         });
         assert!(results.iter().all(|n| operation(n).1 == &x()));
-    }
-
-    #[test]
-    fn deep_hoist_replaces_an_operation_with_a_nested_subexpression() {
-        let results = results(Edit::HoistDeep, "(2 * |x + z| + 1) / 3");
-        let nested: Node = "x + z".parse().unwrap();
-        assert!(results.contains(&nested), "{results:?}");
-    }
-
-    #[test]
-    fn deep_hoist_does_not_apply_without_a_nested_subexpression() {
-        assert!(results(Edit::HoistDeep, "x + z").is_empty());
-    }
-
-    #[test]
-    fn the_shrinking_edits_remove_nodes() {
-        let text = "(2 * |x + z| + 1) / (x - 3)";
-        let count = |node: &Node| NodeIndex::new(node).node_count();
-        let start: Node = text.parse().unwrap();
-        [Edit::Hoist, Edit::HoistDeep, Edit::Collapse]
-            .into_iter()
-            .flat_map(|edit| results(edit, text))
-            .for_each(|result| assert!(count(&result) < count(&start), "{result}"));
     }
 
     #[test]

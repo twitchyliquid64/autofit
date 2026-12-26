@@ -1,5 +1,5 @@
-//! The `Hoist`, `Inline`, `TrunkNew` and `TrunkMutation` strategies: add,
-//! remove or change the trunk expressions that the outputs share.
+//! The `Hoist` strategy: move a subexpression that occurs two times into a
+//! trunk expression that the outputs share.
 
 use std::collections::BTreeMap;
 
@@ -11,24 +11,14 @@ use rand::seq::IndexedRandom;
 use super::Context;
 use crate::candidate::{Candidate, trunk_name};
 use crate::evaluate::values;
-use crate::expr::{affine, constant, is_real, node_count, substitute};
-use crate::finish::drop_unused_trunk;
+use crate::expr::{affine, is_real, node_count};
 use crate::linalg::LinearFit;
-use crate::mutate::{mutate, random_expression};
 use crate::rng::SearchRng;
 use crate::table::is_trunk_name;
 
 /// The smallest number of nodes of a subexpression that a hoist moves into
 /// the trunk.
 const MIN_HOIST_NODES: usize = 3;
-
-/// The coefficient of a new trunk expression in an output. It is small, so
-/// the output starts close to its value before the move, but not zero,
-/// because the simplification removes a term of zero.
-const NEW_COEFFICIENT: f64 = 1.0 / 1024.0;
-
-/// The number of random edits to try for a trunk expression.
-const ATTEMPTS: usize = 10;
 
 /// Returns true if the expression uses a trunk expression.
 fn uses_trunk(node: &Node) -> bool {
@@ -113,65 +103,6 @@ pub(super) fn hoist(
     Some(candidate.with_parts(candidate.trunk_with(trunk_expression), outputs))
 }
 
-/// Replaces each use of a random trunk expression with the expression and
-/// removes the trunk expression.
-pub(super) fn inline(candidate: &Candidate, rng: &mut SearchRng) -> Option<Candidate> {
-    let indices: Vec<usize> = (0..candidate.trunk().len()).collect();
-    let chosen = *indices.choose(rng)?;
-    let name = trunk_name(chosen);
-    let expression = &candidate.trunk()[chosen];
-    let outputs = candidate
-        .outputs()
-        .iter()
-        .map(|output| substitute(output, |used| (used == name).then(|| expression.clone())))
-        .collect();
-    let inlined = candidate.with_parts(candidate.trunk().to_vec(), outputs);
-    Some(drop_unused_trunk(&inlined))
-}
-
-/// Adds a random trunk expression with a variable, and adds a small
-/// multiple of it to a random output.
-pub(super) fn new(
-    candidate: &Candidate,
-    ctx: &Context<'_>,
-    rng: &mut SearchRng,
-) -> Option<Candidate> {
-    if candidate.trunk().len() >= ctx.options.max_trunk {
-        return None;
-    }
-    let expression = (0..ATTEMPTS)
-        .map(|_| random_expression(rng, ctx.variables, 2))
-        .find(|node| node.variables().next().is_some())?;
-    let name = trunk_name(candidate.trunk().len());
-    let outputs: Vec<usize> = (0..candidate.outputs().len()).collect();
-    let output = *outputs.choose(rng)?;
-    let term = constant(NEW_COEFFICIENT) * Node::var(name.as_str());
-    let mut outputs = candidate.outputs().to_vec();
-    outputs[output] = outputs[output].clone() + term;
-    Some(candidate.with_parts(candidate.trunk_with(expression), outputs))
-}
-
-/// Makes a random edit to a random trunk expression. The edit uses only
-/// the input columns.
-pub(super) fn mutate_trunk(
-    candidate: &Candidate,
-    ctx: &Context<'_>,
-    rng: &mut SearchRng,
-) -> Option<Candidate> {
-    let indices: Vec<usize> = (0..candidate.trunk().len()).collect();
-    let chosen = *indices.choose(rng)?;
-    let edited = (0..ATTEMPTS).find_map(|_| {
-        mutate(
-            rng,
-            &candidate.trunk()[chosen],
-            ctx.variables,
-            ctx.options.node_limit(),
-            None,
-        )
-    })?;
-    Some(candidate.with_trunk(chosen, edited))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,27 +171,5 @@ mod tests {
                 .collect::<Vec<_>>()
         });
         assert!(hoisted.is_empty(), "{hoisted:?}");
-    }
-
-    #[test]
-    fn inline_removes_the_trunk_and_keeps_the_values() {
-        let table = table();
-        let candidate = Candidate::parse("t0 = x * y\na = t0 + z\nb = 2t0 - 1", &table).unwrap();
-        let inlined = inline(&candidate, &mut SearchRng::seed_from_u64(0)).unwrap();
-        assert!(inlined.trunk().is_empty());
-        let loss = Evaluation::new(&table).loss(&inlined).unwrap().total();
-        assert!(loss < 1e-12, "{inlined} has the loss {loss}");
-    }
-
-    #[test]
-    fn new_adds_a_used_trunk_expression() {
-        let table = table();
-        let candidate = Candidate::parse("a = x\nb = y", &table).unwrap();
-        let changed = with_context(&table, |ctx| {
-            new(&candidate, ctx, &mut SearchRng::seed_from_u64(0))
-        })
-        .unwrap();
-        assert_eq!(changed.trunk().len(), 1);
-        assert_eq!(drop_unused_trunk(&changed), changed);
     }
 }
