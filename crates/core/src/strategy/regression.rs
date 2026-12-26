@@ -154,19 +154,22 @@ impl Feature {
 }
 
 /// How a regression compares two selections of its features.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Criterion {
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Criterion<'a> {
     /// The selection that explains more of the sum of squares of `z` is
     /// better.
     Explained,
-    /// The regression is `z = p - z * q` for the ratio `p / (1 + q)`. The
-    /// selection whose ratio has the smaller squared error from `z` is
-    /// better.
+    /// The regression is `z * l = p - z * q` for the ratio `p / (l + q)`,
+    /// where `l` is the leading term of the divisor. The selection whose
+    /// ratio has the smaller squared error from `z` is better.
     ///
-    /// A selection can explain almost all of `z` with terms of `q` whose
-    /// sum is near -1, and almost no `p`. Its ratio is far from `z`, so
-    /// this criterion rejects it.
-    RatioError,
+    /// A selection can explain almost all of `z * l` with terms of `q`
+    /// whose sum is near `-l`, and almost no `p`. Its ratio is far from
+    /// `z`, so this criterion rejects it.
+    RatioError {
+        /// The values of `z`.
+        z: &'a [f64],
+    },
 }
 
 /// The regression of `z` on the features.
@@ -219,23 +222,23 @@ impl Regression {
             })
     }
 
-    /// Returns the squared error of the ratio `p / (1 + q)` of the
+    /// Returns the squared error of the ratio `p / (l + q)` of the
     /// selection from `z`, or `None` if the regression has no solution or
-    /// the error is not finite.
+    /// the error is not finite. The target of the regression is `z * l`.
     ///
     /// The features with the use `Multiplied` give `m = -z * q`, so the
-    /// ratio is `p * z / (z - m)`. A row with `z = 0` gives no value of
+    /// ratio is `p * z / (z * l - m)`. A row with `z = 0` gives no value of
     /// `q`, and the function uses `p` for it.
-    fn ratio_error(&self, selected: &[usize]) -> Option<f64> {
+    fn ratio_error(&self, selected: &[usize], z: &[f64]) -> Option<f64> {
         let (solution, _) = self.solve(selected)?;
         let p = self.part(selected, &solution, Use::Alone);
         let m = self.part(selected, &solution, Use::Multiplied);
-        let error: f64 = self
-            .z
+        let error: f64 = z
             .iter()
+            .zip(&self.z)
             .zip(p.iter().zip(&m))
-            .map(|(z, (p, m))| {
-                let ratio = if *z == 0.0 { *p } else { p * z / (z - m) };
+            .map(|((z, target), (p, m))| {
+                let ratio = if *z == 0.0 { *p } else { p * z / (target - m) };
                 (z - ratio).powi(2)
             })
             .sum();
@@ -244,10 +247,10 @@ impl Regression {
 
     /// Returns the merit of the selection for the criterion, or `None` if
     /// the regression has no solution. A larger merit is better.
-    fn merit(&self, selected: &[usize], criterion: Criterion) -> Option<f64> {
+    fn merit(&self, selected: &[usize], criterion: Criterion<'_>) -> Option<f64> {
         match criterion {
             Criterion::Explained => self.solve(selected).map(|(_, explained)| explained),
-            Criterion::RatioError => self.ratio_error(selected).map(|error| -error),
+            Criterion::RatioError { z } => self.ratio_error(selected, z).map(|error| -error),
         }
     }
 
@@ -255,7 +258,7 @@ impl Regression {
     fn best(
         &self,
         selections: impl Iterator<Item = Vec<usize>>,
-        criterion: Criterion,
+        criterion: Criterion<'_>,
     ) -> Option<Vec<usize>> {
         selections
             .filter_map(|s| self.merit(&s, criterion).map(|merit| (s, merit)))
@@ -266,7 +269,7 @@ impl Regression {
     /// Returns the [`BEAM`] best selections for the criterion, of the
     /// selections of `beam` with one more feature. The best selection is
     /// first. The features of each selection are in ascending order.
-    fn grown(&self, beam: &[Vec<usize>], criterion: Criterion) -> Vec<Vec<usize>> {
+    fn grown(&self, beam: &[Vec<usize>], criterion: Criterion<'_>) -> Vec<Vec<usize>> {
         let candidates: BTreeSet<Vec<usize>> = beam
             .iter()
             .flat_map(|selected| {
@@ -297,7 +300,7 @@ impl Regression {
     /// worst feature until there are 2. The selections from the best
     /// selection with 6 features are first. The criterion compares the
     /// selections.
-    pub(super) fn selections(&self, criterion: Criterion) -> Vec<Vec<usize>> {
+    pub(super) fn selections(&self, criterion: Criterion<'_>) -> Vec<Vec<usize>> {
         let forward =
             (0..FORWARD_TERMS).fold(vec![Vec::new()], |beam, _| self.grown(&beam, criterion));
         let all = forward.into_iter().flat_map(|largest| {

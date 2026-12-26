@@ -20,10 +20,10 @@
 //! `1 / (x + m)` from a list of values of `m`. The fit of the constants in
 //! the post-processing then finds the exact `m`.
 
-use minicas::core::ast::{Binary, Node};
+use minicas::core::ast::{Binary, BinaryOp, Node};
 use minicas::stats::Batch;
 use rand::RngExt;
-use rand::seq::SliceRandom;
+use rand::seq::{IndexedRandom, SliceRandom};
 
 use super::regression::{Criterion, Feature, Regression, Term, Use, roots, terms};
 use super::sample::{Column, random_subset, real_columns, sampled_rows, select};
@@ -40,6 +40,18 @@ const MAX_COLUMNS: usize = 5;
 /// terms is greedy, so a different set of terms can give a better result.
 const KEEP_TERM: f64 = 0.8;
 
+/// The leading term of the divisor of a ratio. The divisor is the leading
+/// term plus a sum of other terms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lead {
+    /// The divisor is `1 + q`.
+    One,
+    /// The divisor is `x * z + q` for a random product of two columns. A
+    /// divisor such as `a * d - b * c` has no constant term and no term of
+    /// one column, so it needs this leading term.
+    Product,
+}
+
 /// The kind of expression that the module fits to the targets of a batch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
@@ -55,6 +67,10 @@ pub(super) enum Kind {
     /// selection than the exact terms. Only the shapes of the scan and of
     /// `Shapes` use this kind.
     RatioWithRoots,
+    /// A ratio, or its square root, whose divisor leads with a product of
+    /// two columns and not with 1. Only the shapes of the scan and of
+    /// `Shapes` use this kind.
+    RatioWithLead,
 }
 
 /// How the strategy changes an expression.
@@ -68,7 +84,8 @@ enum Change {
 }
 
 impl Change {
-    /// Returns a random change. The kind is never [`Kind::RatioWithRoots`].
+    /// Returns a random change. The kind is never [`Kind::RatioWithRoots`]
+    /// or [`Kind::RatioWithLead`].
     fn choose(rng: &mut SearchRng) -> Self {
         match rng.random_range(0..10) {
             0..3 => Self::Replace(Kind::Ratio),
@@ -176,23 +193,62 @@ impl Sample {
     }
 
     /// Returns ratios, or roots of ratios, that approximate the targets.
-    fn ratios(&self, form: Form, rng: &mut SearchRng) -> Vec<Node> {
+    ///
+    /// The divisor is the leading term of `lead` plus a sum of terms.
+    /// Returns no expression if the leading term is a product and the
+    /// terms have no product.
+    fn ratios(&self, form: Form, lead: Lead, rng: &mut SearchRng) -> Vec<Node> {
         let z: Vec<f64> = match form {
             Form::Plain => self.targets.clone(),
             Form::Root { .. } => self.targets.iter().map(|y| y * y).collect(),
         };
         let multiplier: Vec<f64> = z.iter().map(|z| -z).collect();
-        // `1 + q` has the constant 1, so `q` has no constant.
-        let features = self.features(&multiplier, |term| term.node.as_const().is_none(), rng);
-        let regression = Regression::new(features, &z);
+        let lead = match lead {
+            Lead::One => None,
+            // A quotient term `x / z` gives a divisor that leads with one
+            // column, so only a product is a new leading term.
+            Lead::Product => {
+                let products: Vec<&Term> = self
+                    .terms
+                    .iter()
+                    .filter(|term| {
+                        term.node
+                            .as_binary()
+                            .is_some_and(|binary| binary.op() == BinaryOp::Mul)
+                    })
+                    .collect();
+                match products.choose(rng) {
+                    Some(product) => Some(*product),
+                    None => return Vec::new(),
+                }
+            }
+        };
+        // The leading term is not a term of `q`. With the leading term 1,
+        // `q` has no constant.
+        let leading = |term: &Term| match lead {
+            Some(lead) => term.node == lead.node,
+            None => term.node.as_const().is_some(),
+        };
+        let features = self.features(&multiplier, |term| !leading(term), rng);
+        let target: Vec<f64> = match lead {
+            Some(lead) => z.iter().zip(&lead.values).map(|(z, l)| z * l).collect(),
+            None => z.clone(),
+        };
+        let regression = Regression::new(features, &target);
+        let lead_node = lead.map_or_else(|| Node::constant(1), |lead| lead.node.clone());
         regression
-            .selections(Criterion::RatioError)
+            .selections(Criterion::RatioError { z: &z })
             .iter()
             .filter_map(|selected| {
                 let numerator = regression.sum(selected, Use::Alone, 1.0)?;
-                let ratio = match regression.sum(selected, Use::Multiplied, 1.0) {
-                    Some(q) => Binary::div(numerator, q + Node::constant(1)).into(),
-                    None => numerator,
+                let divisor = match regression.sum(selected, Use::Multiplied, 1.0) {
+                    Some(q) => q + lead_node.clone(),
+                    None => lead_node.clone(),
+                };
+                let ratio = if divisor.as_const().is_some() {
+                    numerator
+                } else {
+                    Binary::div(numerator, divisor).into()
                 };
                 Some(form.apply(ratio))
             })
@@ -234,7 +290,7 @@ impl Sample {
                     targets: residuals,
                 };
                 Some(
-                    rest.ratios(form, rng)
+                    rest.ratios(form, Lead::One, rng)
                         .into_iter()
                         .map(move |root| sum.clone() + root)
                         .collect::<Vec<_>>(),
@@ -248,7 +304,7 @@ impl Sample {
 /// Returns ratios `p / (1 + q)` of two sums of the terms that approximate
 /// the targets. Each term has one value for each target.
 pub(super) fn ratios_of(terms: Vec<Term>, targets: Vec<f64>, rng: &mut SearchRng) -> Vec<Node> {
-    Sample { terms, targets }.ratios(Form::Plain, rng)
+    Sample { terms, targets }.ratios(Form::Plain, Lead::One, rng)
 }
 
 /// The sampled rows of a batch, with some of its real columns.
@@ -288,7 +344,7 @@ impl<'a> Rows<'a> {
     /// that approximate the targets.
     fn ratios(&self, targets: Vec<f64>, rng: &mut SearchRng) -> Vec<Node> {
         let form = Form::choose(&targets, rng);
-        self.sample(targets).ratios(form, rng)
+        self.sample(targets).ratios(form, Lead::One, rng)
     }
 
     /// Returns expressions of the kind that approximate the targets of the
@@ -310,7 +366,11 @@ impl<'a> Rows<'a> {
                     .filter(Term::is_finite)
                     .collect();
                 let form = Form::choose(&targets, rng);
-                Sample { terms, targets }.ratios(form, rng)
+                Sample { terms, targets }.ratios(form, Lead::One, rng)
+            }
+            Kind::RatioWithLead => {
+                let form = Form::choose(&targets, rng);
+                self.sample(targets).ratios(form, Lead::Product, rng)
             }
             Kind::Fractions => {
                 let terms: Vec<Term> = std::iter::once(Term::one(self.rows.len()))

@@ -456,6 +456,27 @@ new result here, with the problems, the seeds, the rounds and the numbers.
   18 with the beam of 3, and 12 of 16 with 100 rounds), so the slow tests
   now try a fourth seed.
 
+- **A ratio whose divisor leads with a product.** The ratio fit writes
+  the divisor as `1 + q`, so it has no form for `a * d - b * c`. The
+  regression `z * l = p - z * q` gives `p / (l + q)` for a leading term
+  `l`. A quotient term `x / z` already gives a divisor that leads with
+  one column, so `l` is a random product of two columns. All 165
+  problems, 8 seeds, 40 rounds:
+
+  | Version | Seeds 1, 101, 201 | Sum |
+  |---|---|---|
+  | Before | 1052, 1055, 1044 of 1304 | 3151 |
+  | `l` is a product in half of the fits of a ratio | 1052, 1037 | |
+  | `l` is a product in 20% of the fits | 1050, 1052 | |
+  | A separate shape of the scan and of `Shapes` (selected) | 1061, 1067, 1064 | 3192 |
+
+  A product in place of 1 solves `inverse_of_a_matrix` but takes fits
+  from the other problems. As a separate shape, of 24 runs:
+  `inverse_of_a_matrix` 0 to 23, `continued_fraction_of_depth_3` +6,
+  `solution_of_two_equations` 0 to 5, and no problem changes by more
+  than 4 in the other direction. The CPU time of seeds 201 to 208 is
+  2583 s before and 2723 s after.
+
 ### Code structure
 
 - **One least squares fit (`LinearFit`).** `trunk::affine_fit`,

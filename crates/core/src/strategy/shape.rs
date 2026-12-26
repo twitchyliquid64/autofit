@@ -55,11 +55,12 @@ pub(super) enum Shape {
 
 impl Shape {
     /// Every shape, in a fixed order.
-    pub(super) const ALL: [Shape; 9] = [
+    pub(super) const ALL: [Shape; 10] = [
         Shape::Ratio(ratio::Kind::Ratio),
         Shape::Ratio(ratio::Kind::SumAndRoot),
         Shape::Ratio(ratio::Kind::Fractions),
         Shape::Ratio(ratio::Kind::RatioWithRoots),
+        Shape::Ratio(ratio::Kind::RatioWithLead),
         Shape::Pieces(pieces::Form::Limit(pieces::Limit::Max)),
         Shape::Pieces(pieces::Form::Limit(pieces::Limit::Min)),
         Shape::Pieces(pieces::Form::Condition),
