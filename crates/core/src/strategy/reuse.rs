@@ -11,7 +11,7 @@
 use minicas::core::ast::Node;
 
 use super::ratio::ratios_of;
-use super::regression::{Feature, Regression, Use, terms};
+use super::regression::{Criterion, Feature, Regression, Use, terms};
 use super::sample::{Column, random_subset, real_columns, sampled_rows, select};
 use super::shape::node_cost;
 use super::{Context, pick_index};
@@ -104,11 +104,14 @@ pub(super) fn propose(
             let squares: f64 = targets.iter().map(|y| y * y).sum();
             let scale = 1.0 / (rows.len() as f64 * ctx.evaluation.variances()[k]);
             let old = losses[k] + node_cost(&outputs[k]);
-            let sums = regression.selections().into_iter().filter_map(|selected| {
-                let (_, explained) = regression.solve(&selected)?;
-                let node = regression.sum(&selected, Use::Alone, 1.0)?;
-                Some((node, (squares - explained) * scale))
-            });
+            let sums = regression
+                .selections(Criterion::Explained)
+                .into_iter()
+                .filter_map(|selected| {
+                    let (_, explained) = regression.solve(&selected)?;
+                    let node = regression.sum(&selected, Use::Alone, 1.0)?;
+                    Some((node, (squares - explained) * scale))
+                });
             // The regression of a ratio does not give its loss, so the
             // values of the ratio give it.
             let ratios = ratios_of(terms.clone(), targets.clone(), rng)

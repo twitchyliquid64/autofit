@@ -25,7 +25,7 @@ use minicas::stats::Batch;
 use rand::RngExt;
 use rand::seq::SliceRandom;
 
-use super::regression::{Feature, Regression, Term, Use, roots, terms};
+use super::regression::{Criterion, Feature, Regression, Term, Use, roots, terms};
 use super::sample::{Column, random_subset, real_columns, sampled_rows, select};
 use super::{Context, Offspring, Site};
 use crate::candidate::Scored;
@@ -186,7 +186,7 @@ impl Sample {
         let features = self.features(&multiplier, |term| term.node.as_const().is_none(), rng);
         let regression = Regression::new(features, &z);
         regression
-            .selections()
+            .selections(Criterion::RatioError)
             .iter()
             .filter_map(|selected| {
                 let numerator = regression.sum(selected, Use::Alone, 1.0)?;
@@ -203,7 +203,7 @@ impl Sample {
     fn sums(&self, rng: &mut SearchRng) -> Vec<Node> {
         let regression = Regression::new(self.features(&[], |_| false, rng), &self.targets);
         regression
-            .selections()
+            .selections(Criterion::Explained)
             .iter()
             .filter_map(|selected| regression.sum(selected, Use::Alone, 1.0))
             .collect()
@@ -215,7 +215,7 @@ impl Sample {
         let squares: Vec<f64> = self.targets.iter().map(|y| y * y).collect();
         let regression = Regression::new(self.features(&self.targets, |_| true, rng), &squares);
         regression
-            .selections()
+            .selections(Criterion::Explained)
             .iter()
             .filter_map(|selected| {
                 // The regression gives `2 * l`.

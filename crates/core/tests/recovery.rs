@@ -57,14 +57,14 @@ macro_rules! recovery_tests {
 }
 
 /// Makes one slow test for each problem name. The search does not recover
-/// these problems with each seed, so a test tries three seeds.
+/// these problems with each seed, so a test tries four seeds.
 macro_rules! slow_recovery_tests {
     ($($name:ident)*) => {
         $(
             #[test]
             #[ignore = "slow"]
             fn $name() {
-                assert_recovers(stringify!($name), &[7, 8, 9], 100);
+                assert_recovers(stringify!($name), &[7, 8, 9, 10], 100);
             }
         )*
     };

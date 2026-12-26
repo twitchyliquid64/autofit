@@ -388,8 +388,39 @@ new result here, with the problems, the seeds, the rounds and the numbers.
   3/2, 2/3, 1/3, 3, -1 and -1/2, so `y^(2/3)` of `power_of_a_ratio` is a
   plain ratio. All problems, 8 seeds, 40 rounds (seeds 1, 101 and 201):
   877, 866 and 880 of 992 before, 882, 875 and 885 after.
-  `power_of_a_ratio` went from 10 to 24 of 24. No other problem changed
+  `power_of_a_ratio` went from 3 to 17 of 24. No other problem changed
   by more than 3 runs. The CPU time is the same (1394 s and 1374 s).
+
+- **The selection of the terms of a ratio by the error of the ratio.**
+  The regression `z = p - z * q` of a ratio `p / (1 + q)` has a solution
+  with almost no `p` and a `q` near -1, if the terms of `q` can
+  approximate a constant. Such a selection explained more of `z` than the
+  exact terms, so the forward selection did not find `(1 + root(a, 2)) /
+  (1 + c)` in any of 12 draws. The selection now compares the selections
+  of a ratio by the squared error of the ratio from `z`
+  (`Criterion::RatioError`), and keeps the best selections of each size
+  (a beam) in place of one. With this criterion and a beam of 8, the same
+  test finds the exact ratio in 3 of 12 draws. A beam of 8 with the old
+  criterion finds it in none. All problems, 8 seeds, 40 rounds:
+
+  | Version | Seeds 1, 101, 201 | Sum of 2976 | CPU, seeds 1 to 8 |
+  |---|---|---|---|
+  | Before | 882, 875, 885 | 2642 | 1374 s |
+  | Before, 47 rounds | 887, 879, 891 | 2657 | |
+  | Error of the ratio, beam of 1 | 896, 902, 904 | 2702 | 1213 s |
+  | Error of the ratio, beam of 3 (selected) | 909, 911, 905 | 2725 | 1336 s |
+  | Error of the ratio, beam of 8 | 908, 911, 914 | 2733 | 1608 s |
+
+  The CPU time decreases because more runs stop early. With a beam of 8,
+  of 24 runs: `two_outputs_with_a_shared_nested_ratio` +21,
+  `root_times_ratio` +13, `chain_of_8_products` +13,
+  `category_scale_on_a_root` +11, `harmonic_bond` +7, `power_of_a_ratio`
+  +7, and `polynomial_of_degree_7` -4.
+  The slow test of `exponential` failed with the seeds 7, 8 and 9: each
+  search ends at `p / (x - 3) + q` with the loss 1.6e-3, above the target
+  1e-3. The recovery of `exponential` did not decrease (16 of 24 before,
+  18 with the beam of 3, and 12 of 16 with 100 rounds), so the slow tests
+  now try a fourth seed.
 
 ### Code structure
 

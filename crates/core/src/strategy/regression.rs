@@ -1,6 +1,8 @@
 //! Linear regression on a list of terms, with a selection of the terms. The
 //! strategies that build an expression from the data use it.
 
+use std::collections::BTreeSet;
+
 use minicas::core::ast::{Binary, Node};
 
 use super::sample::Column;
@@ -9,6 +11,11 @@ use crate::linalg::{dot, inverse_cholesky, solve_cholesky};
 
 /// The number of terms after the forward selection.
 const FORWARD_TERMS: usize = 6;
+
+/// The number of selections of each size that the forward selection keeps.
+/// With one selection, the first features are often terms that only
+/// approximate the targets, and the exact terms do not enter.
+const BEAM: usize = 3;
 
 /// The smallest and the largest number of terms of a proposal.
 const MIN_TERMS: usize = 2;
@@ -146,9 +153,26 @@ impl Feature {
     }
 }
 
+/// How a regression compares two selections of its features.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Criterion {
+    /// The selection that explains more of the sum of squares of `z` is
+    /// better.
+    Explained,
+    /// The regression is `z = p - z * q` for the ratio `p / (1 + q)`. The
+    /// selection whose ratio has the smaller squared error from `z` is
+    /// better.
+    ///
+    /// A selection can explain almost all of `z` with terms of `q` whose
+    /// sum is near -1, and almost no `p`. Its ratio is far from `z`, so
+    /// this criterion rejects it.
+    RatioError,
+}
+
 /// The regression of `z` on the features.
 pub(super) struct Regression {
     features: Vec<Feature>,
+    z: Vec<f64>,
     /// The products of each pair of columns.
     gram: Vec<Vec<f64>>,
     /// The product of each column with `z`.
@@ -164,6 +188,7 @@ impl Regression {
         let moments = features.iter().map(|f| dot(&f.column, z)).collect();
         Self {
             features,
+            z: z.to_vec(),
             gram,
             moments,
         }
@@ -178,38 +203,123 @@ impl Regression {
         explained.is_finite().then_some((solution, explained))
     }
 
-    /// Returns the selection from the list that explains the most.
-    pub(super) fn best(&self, selections: impl Iterator<Item = Vec<usize>>) -> Option<Vec<usize>> {
+    /// Returns the sum of the selected features with this use, each times
+    /// its constant, for each row.
+    fn part(&self, selected: &[usize], solution: &[f64], kind: Use) -> Vec<f64> {
+        selected
+            .iter()
+            .zip(solution)
+            .map(|(&i, c)| (&self.features[i], c))
+            .filter(|(feature, _)| feature.kind == kind)
+            .fold(vec![0.0; self.z.len()], |mut sum, (feature, c)| {
+                sum.iter_mut()
+                    .zip(&feature.column)
+                    .for_each(|(sum, value)| *sum += c * value);
+                sum
+            })
+    }
+
+    /// Returns the squared error of the ratio `p / (1 + q)` of the
+    /// selection from `z`, or `None` if the regression has no solution or
+    /// the error is not finite.
+    ///
+    /// The features with the use `Multiplied` give `m = -z * q`, so the
+    /// ratio is `p * z / (z - m)`. A row with `z = 0` gives no value of
+    /// `q`, and the function uses `p` for it.
+    fn ratio_error(&self, selected: &[usize]) -> Option<f64> {
+        let (solution, _) = self.solve(selected)?;
+        let p = self.part(selected, &solution, Use::Alone);
+        let m = self.part(selected, &solution, Use::Multiplied);
+        let error: f64 = self
+            .z
+            .iter()
+            .zip(p.iter().zip(&m))
+            .map(|(z, (p, m))| {
+                let ratio = if *z == 0.0 { *p } else { p * z / (z - m) };
+                (z - ratio).powi(2)
+            })
+            .sum();
+        error.is_finite().then_some(error)
+    }
+
+    /// Returns the merit of the selection for the criterion, or `None` if
+    /// the regression has no solution. A larger merit is better.
+    fn merit(&self, selected: &[usize], criterion: Criterion) -> Option<f64> {
+        match criterion {
+            Criterion::Explained => self.solve(selected).map(|(_, explained)| explained),
+            Criterion::RatioError => self.ratio_error(selected).map(|error| -error),
+        }
+    }
+
+    /// Returns the best selection of the list for the criterion.
+    fn best(
+        &self,
+        selections: impl Iterator<Item = Vec<usize>>,
+        criterion: Criterion,
+    ) -> Option<Vec<usize>> {
         selections
-            .filter_map(|s| self.solve(&s).map(|(_, explained)| (s, explained)))
+            .filter_map(|s| self.merit(&s, criterion).map(|merit| (s, merit)))
             .reduce(|best, s| if s.1 > best.1 { s } else { best })
             .map(|(selection, _)| selection)
     }
 
-    /// Returns selections with 4, 3 and 2 features. The function adds the
-    /// best feature until there are 6, then removes the worst feature
-    /// until there are 2.
-    pub(super) fn selections(&self) -> Vec<Vec<usize>> {
-        let forward = (0..FORWARD_TERMS).try_fold(Vec::new(), |selected: Vec<usize>, _| {
-            self.best(
+    /// Returns the [`BEAM`] best selections for the criterion, of the
+    /// selections of `beam` with one more feature. The best selection is
+    /// first. The features of each selection are in ascending order.
+    fn grown(&self, beam: &[Vec<usize>], criterion: Criterion) -> Vec<Vec<usize>> {
+        let candidates: BTreeSet<Vec<usize>> = beam
+            .iter()
+            .flat_map(|selected| {
                 (0..self.features.len())
                     .filter(|i| !selected.contains(i))
-                    .map(|i| selected.iter().copied().chain([i]).collect()),
-            )
+                    .map(|i| {
+                        let mut larger: Vec<usize> = selected.iter().copied().chain([i]).collect();
+                        larger.sort_unstable();
+                        larger
+                    })
+            })
+            .collect();
+        let mut solved: Vec<(Vec<usize>, f64)> = candidates
+            .into_iter()
+            .filter_map(|s| self.merit(&s, criterion).map(|merit| (s, merit)))
+            .collect();
+        solved.sort_by(|a, b| b.1.total_cmp(&a.1));
+        solved
+            .into_iter()
+            .take(BEAM)
+            .map(|(selection, _)| selection)
+            .collect()
+    }
+
+    /// Returns selections with 4, 3 and 2 features. The function adds
+    /// features until there are 6, and keeps the [`BEAM`] best selections
+    /// of each size. From each selection with 6 features, it removes the
+    /// worst feature until there are 2. The selections from the best
+    /// selection with 6 features are first. The criterion compares the
+    /// selections.
+    pub(super) fn selections(&self, criterion: Criterion) -> Vec<Vec<usize>> {
+        let forward =
+            (0..FORWARD_TERMS).fold(vec![Vec::new()], |beam, _| self.grown(&beam, criterion));
+        let all = forward.into_iter().flat_map(|largest| {
+            std::iter::successors(Some(largest), |selected| {
+                (selected.len() > MIN_TERMS)
+                    .then(|| {
+                        self.best(
+                            selected
+                                .iter()
+                                .map(|out| selected.iter().copied().filter(|i| i != out).collect()),
+                            criterion,
+                        )
+                    })
+                    .flatten()
+            })
+            .filter(|selected| selected.len() <= MAX_TERMS)
         });
-        std::iter::successors(forward, |selected| {
-            (selected.len() > MIN_TERMS)
-                .then(|| {
-                    self.best(
-                        selected
-                            .iter()
-                            .map(|out| selected.iter().copied().filter(|i| i != out).collect()),
-                    )
-                })
-                .flatten()
-        })
-        .filter(|selected| selected.len() <= MAX_TERMS)
-        .collect()
+        // Two selections with 6 features can give the same smaller
+        // selection.
+        let mut seen = BTreeSet::new();
+        all.filter(|selected| seen.insert(selected.clone()))
+            .collect()
     }
 
     /// Returns all features, without those that explain little. The
@@ -343,6 +453,7 @@ mod tests {
                     selected
                         .iter()
                         .map(|out| selected.iter().copied().filter(|i| i != out).collect()),
+                    Criterion::Explained,
                 )?;
                 let (_, left) = regression.solve(&next)?;
                 (explained - left <= limit).then_some((next, left))
