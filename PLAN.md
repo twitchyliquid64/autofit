@@ -333,10 +333,11 @@ columns. It is only a shape of the scan and of `Shapes`.
   `Regression::pruned` removes the terms with no effect. The shape uses
   at most 6 columns (22 terms) and 192 rows.
 - The shape returns the ratio with the smallest sum of its loss and the
-  cost of its nodes, and only if the loss is at most 1e-8 of the variance
+  cost of its nodes, and only if the loss is at most 1e-3 of the variance
   of the targets. Without this limit, a ratio with many terms
   approximates each smooth function and takes the place of the
-  expressions of the other shapes.
+  expressions of the other shapes. A limit of 1e-8 has the same effect on
+  exact data, but the shape then returns nothing for data with noise.
 - If each target is positive, the shape also fits a ratio to the squares
   of the targets and returns `root(p / (l + q), 2)`.
 - `approximate_ratios` returns at most 3 ratios with a loss of at most

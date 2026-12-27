@@ -112,6 +112,18 @@ impl Problem {
         }
     }
 
+    /// Returns a copy of the problem with the name and with noise. The
+    /// standard deviation of the noise is `part` of the standard deviation
+    /// of the first output. The loss of the true model is about `part^2`,
+    /// and the target is 3 times this value.
+    fn with_relative_noise(self, name: &'static str, part: f64) -> Self {
+        let table = self.table();
+        let values = table.outputs()[0].values();
+        let mean = values.iter().sum::<f64>() / values.len() as f64;
+        let variance = values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / values.len() as f64;
+        Self { name, ..self }.noise(part * variance.sqrt(), 3.0 * part * part)
+    }
+
     /// Returns the loss and the score of the true model with the objective,
     /// or `None` if the problem has no true model.
     pub fn true_loss_and_score(&self, objective: NodeCountPenalty) -> Option<(f64, f64)> {
@@ -276,6 +288,7 @@ pub fn all() -> Vec<Problem> {
         statistics(),
         compositions(),
         nesting_ladder(),
+        noisy_copies(),
     ]
     .into_iter()
     .flatten()
@@ -2015,6 +2028,41 @@ fn compositions() -> Vec<Problem> {
 /// [`nesting_ladder`].
 fn nested_limit(v: &[f64]) -> f64 {
     (v[0] / (1.0 + v[1]) + v[2]).sqrt().min(v[3])
+}
+
+/// The name of each problem that has a copy with noise, and the name of
+/// the copy.
+const NOISY_COPIES: [(&str, &str); 7] = [
+    ("nesting_of_depth_1", "noisy_nesting_of_depth_1"),
+    ("nesting_of_depth_2", "noisy_nesting_of_depth_2"),
+    ("nesting_of_depth_3", "noisy_nesting_of_depth_3"),
+    ("nesting_of_depth_4", "noisy_nesting_of_depth_4"),
+    (
+        "continued_fraction_of_depth_3",
+        "noisy_continued_fraction_of_depth_3",
+    ),
+    (
+        "solution_of_two_equations",
+        "noisy_solution_of_two_equations",
+    ),
+    ("determinant_of_3_columns", "noisy_determinant_of_3_columns"),
+];
+
+/// Copies of nested problems and of problems that an exact shape recovers,
+/// with noise of 1% of the standard deviation of the output. A model that
+/// has an approximation in the place of an inner part has a loss of about
+/// 1e-3, which is 10 times the loss of the true model.
+fn noisy_copies() -> Vec<Problem> {
+    [nesting_ladder(), ladders(), linear_algebra()]
+        .into_iter()
+        .flatten()
+        .filter_map(|problem| {
+            let (_, name) = NOISY_COPIES
+                .iter()
+                .find(|(name, _)| *name == problem.name)?;
+            Some(problem.with_relative_noise(name, 0.01))
+        })
+        .collect()
 }
 
 /// A ladder of the depth of the nesting. Each problem puts the formula of

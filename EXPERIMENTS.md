@@ -671,6 +671,32 @@ new result here, with the problems, the seeds, the rounds and the numbers.
   and 50 with 4, and the time for each run increases (17 s to 25 s for
   `nesting_of_depth_4`). The weight stays 1.
 
+- **Copies of problems with noise.** 7 problems have a copy with noise of
+  1% of the standard deviation of the output (`noisy_*`): the nesting
+  ladder to depth 4 and 3 problems that an exact shape recovers. The
+  target of a copy is a loss of 3e-4; a model with an approximation in
+  the place of an inner part has about 1e-3. 16 seeds, 40 rounds,
+  recovered of 16:
+
+  | Problem | No noise | Noise, ratio limit 1e-8 | Noise, ratio limit 1e-3 (selected) |
+  |---|---|---|---|
+  | `nesting_of_depth_1`, `_2` | 16, 16 | 16, 16 | 16, 16 |
+  | `nesting_of_depth_3` | 16 | 9 | 12 |
+  | `nesting_of_depth_4` | 3 | 0 | 0 |
+  | `continued_fraction_of_depth_3` | 16 | 0 | 0 |
+  | `solution_of_two_equations` | 16 | 2 | 16 |
+  | `determinant_of_3_columns` | 16 | 16 | 16 |
+
+  The sum of products has no limit of the loss, so the noise does not
+  change it. The ratio of two sums of products returned a ratio only with
+  a loss of at most 1e-8, which is not possible with noise. With the
+  limit 1e-3 the problems that a ratio with no limit made worse do not
+  change: `different_shape_in_each_branch` 6 of 16 before and 10 after,
+  `shape_for_each_variant` 2 and 3. All 170 problems, 4 seeds: 580 of 680
+  with the limit 1e-8, 591 with 1e-3. `Shapes` still takes only a loss of
+  at most 1e-10 as exact, so its steps for a nested part do nothing with
+  noise.
+
 ### Code structure
 
 - **One least squares fit (`LinearFit`).** `trunk::affine_fit`,
