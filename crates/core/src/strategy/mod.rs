@@ -548,7 +548,7 @@ mod tests {
     use crate::finish::{Events, FinishOptions, Simplifications, finish};
     use crate::objective::NodeCountPenalty;
     use crate::table::Table;
-    use rand::SeedableRng;
+    use rand::{RngExt, SeedableRng};
 
     /// Returns a table with the columns of `header` and the rows of
     /// `rows`. The last column is the output `y`.
@@ -971,6 +971,35 @@ mod tests {
                 member.outputs() == changed.outputs() && member.trunk() != changed.trunk()
             },
         );
+        assert!(member.loss().total() > 1e-3);
+        assert!(best_loss(&results) < 1e-9, "{}", best_loss(&results));
+    }
+
+    #[test]
+    fn shapes_finds_a_part_below_a_limit_with_inexact_constants() {
+        // The output is `kind[...] * min(d, root(a / (1 + b) + c, 2)) + a`.
+        // The start has a linear function in the place of the root, and
+        // constants of `kind` that were fitted to this function. In the
+        // rows where the limit is `d`, the data gives no value of the root.
+        let mut rng = SearchRng::seed_from_u64(9);
+        let lines: Vec<String> = (0..300_usize)
+            .map(|i| {
+                let [a, b, c, d]: [f64; 4] = [(); 4].map(|()| rng.random_range(0.2..2.0));
+                // The first rows have each variant.
+                let k = if i < 3 { i } else { rng.random_range(0..3) };
+                let y = [1.0, 2.0, -1.0][k] * (a / (1.0 + b) + c).sqrt().min(d) + a;
+                format!("{a},{b},{c},{d},{},{y}", ["P", "Q", "R"][k])
+            })
+            .collect();
+        let options = CsvOptions {
+            outputs: vec!["y".to_string()],
+            ..CsvOptions::default()
+        };
+        let text = format!("a,b,c,d,kind,y\n{}", lines.join("\n"));
+        let table = read_csv(text.as_bytes(), &options).unwrap();
+        let start = "y = kind[P: 0.987, Q: 1.99, R: -0.999] \
+                     * min(d, 0.428 * c + 0.219 * a + 0.567) + a";
+        let (member, results) = run(StrategyKind::Shapes, &table, start, &[], 0..60);
         assert!(member.loss().total() > 1e-3);
         assert!(best_loss(&results) < 1e-9, "{}", best_loss(&results));
     }

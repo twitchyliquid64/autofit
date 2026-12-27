@@ -82,7 +82,7 @@ struct Data<'a> {
 }
 
 /// Returns the terms 1, each `x`, `x^2` and `x^3`, and each `x * z`.
-fn polynomial_terms(columns: &[Column<'_>], rows: usize) -> Vec<Term> {
+pub(super) fn polynomial_terms(columns: &[Column<'_>], rows: usize) -> Vec<Term> {
     let powers = columns.iter().flat_map(|x| {
         (1..=3).map(move |exponent| Term {
             node: match exponent {

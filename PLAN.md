@@ -309,10 +309,13 @@ columns. It is only a shape of the scan and of `Shapes`.
   most 512 rows. It uses at most 9 columns (130 terms), and fewer if the
   rows are fewer than 2 for each term. If the table has more columns, the
   columns are a random selection.
-- `Regression::pruned` then removes, in one step, each term whose removal
-  increases the loss by at most a limit, and repeats the step until it
-  removes no term. The limits are 1e-3 and 1e-6 of the variance of the
-  targets, and each gives one expression.
+- `Regression::pruned` then removes the terms whose removal increases the
+  loss by at most a limit. Each step removes the half of these terms with
+  the smallest increase, and the steps repeat until no such term is left.
+  A step that removes all of them is wrong if the targets have errors,
+  because terms that are almost equal each have a small increase. The
+  limits are 1e-3 and 1e-6 of the variance of the targets, and each gives
+  one expression.
 - The shape returns no expression without a product, and no expression
   with more than 10 terms.
 - For an output, the columns are the real input columns and the value of
@@ -334,6 +337,40 @@ columns. It is only a shape of the scan and of `Shapes`.
   of the targets. Without this limit, a ratio with many terms
   approximates each smooth function and takes the place of the
   expressions of the other shapes.
+- If each target is positive, the shape also fits a ratio to the squares
+  of the targets and returns `root(p / (l + q), 2)`.
+- `approximate_ratios` returns at most 3 ratios with a loss of at most
+  1e-2. Only `Shapes` uses them, and only as below.
+
+### The values that a part must have (`strategy/shapes.rs`)
+
+`Shapes` replaces a part of an expression with an unknown and solves
+`output = target` for the unknown in each row. Three rules make these
+values correct enough for a shape that must be exact:
+
+- A row where the derivative of the output with respect to the part has
+  a step at the solution has the weight 0. If the output is `min(d, s)`
+  and the target is `d`, each `s` that is at least `d` is a solution, and
+  Newton's method stops at `s = d`. The row gives only a limit of the
+  part. The strategy compares the derivative on the two sides of the
+  solution.
+- The other constants of the output were fitted with the present part,
+  so they have errors if the present part is an approximation. For an
+  output, the strategy first puts a polynomial of at most 5 columns (1,
+  `x`, `x^2`, `x^3`, `x * z`) in the place of the part, fits all
+  constants, and solves for the values of the part again with the new
+  constants.
+- If no shape is exact after this, the strategy takes the approximate
+  ratios of two sums of products, fits all constants of the output with
+  each one, and keeps a result only if it is exact. A ratio with the
+  correct terms and small errors in its constants becomes exact in this
+  fit.
+
+An expression with a loss of at most 1e-10 on the test rows is before
+each other expression in the order of the proposals. The cost of the
+nodes orders only the other expressions. The exact part often has more
+nodes than an approximation before the simplification, and the strategy
+proposes only the first 3 expressions.
 
 ### Random edits (`mutate.rs`)
 

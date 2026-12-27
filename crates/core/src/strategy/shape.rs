@@ -89,4 +89,20 @@ impl Shape {
             Self::ProductRatio => products::ratios(batch, rng),
         }
     }
+
+    /// Returns expressions of the shape that approximate targets with
+    /// small errors. The caller must fit the constants of the complete
+    /// expression and keep only an exact result. Most shapes return no
+    /// such expression.
+    pub(super) fn approximations(self, batch: &Batch, rng: &mut SearchRng) -> Vec<Node> {
+        match self {
+            Self::ProductRatio => products::approximate_ratios(batch, rng),
+            Self::Ratio(_)
+            | Self::Pieces(_)
+            | Self::Power
+            | Self::Scaled
+            | Self::Hinges
+            | Self::Products => Vec::new(),
+        }
+    }
 }

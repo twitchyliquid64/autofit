@@ -50,6 +50,13 @@ const MAX_RATIO_ROWS: usize = 192;
 /// place of a better expression of a different shape.
 const MAX_RATIO_LOSS: f64 = 1e-8;
 
+/// The largest squared error of a ratio of [`approximate_ratios`], as a
+/// part of the variance of the targets.
+const APPROXIMATE_RATIO_LOSS: f64 = 1e-2;
+
+/// The number of ratios of [`approximate_ratios`].
+const APPROXIMATE_RATIOS: usize = 3;
+
 /// The largest number of columns in a term of a ratio.
 const RATIO_TERM_SIZE: usize = 2;
 
@@ -193,19 +200,38 @@ fn ratios_with_lead(terms: &[Term], lead: usize, targets: &[f64]) -> Vec<Node> {
 /// the rows of the batch, as a part of the variance of the targets. The
 /// best ratio has the smallest sum of the loss and the cost of its nodes.
 pub(super) fn ratios(batch: &Batch, rng: &mut SearchRng) -> Vec<Node> {
+    ratios_within(batch, MAX_RATIO_LOSS, 1, rng)
+}
+
+/// Returns at most 3 ratios of two sums of products with a loss of at most
+/// 1e-2 of the variance of the targets, the best first.
+///
+/// The targets of `Shapes` have errors if the other constants of the
+/// output are not exact. A ratio with the correct terms then has a loss
+/// that is more than [`MAX_RATIO_LOSS`]. The caller must fit the constants
+/// of the output with the ratio, and keep the ratio only if the output is
+/// then exact.
+pub(super) fn approximate_ratios(batch: &Batch, rng: &mut SearchRng) -> Vec<Node> {
+    ratios_within(batch, APPROXIMATE_RATIO_LOSS, APPROXIMATE_RATIOS, rng)
+}
+
+/// Returns at most `count` ratios of two sums of products with a loss of
+/// at most `max_loss`, in the order of the sum of the loss and the cost of
+/// the nodes.
+fn ratios_within(batch: &Batch, max_loss: f64, count: usize, rng: &mut SearchRng) -> Vec<Node> {
     let Some(all_targets) = batch.targets() else {
         return Vec::new();
     };
     let rows: Vec<usize> = spaced_rows(batch.sample_count(), MAX_RATIO_ROWS).collect();
     // Each leading term gives one regression with a feature for each term
     // of `p` and of `q`. The regression needs 2 rows for each feature.
-    let count = (0..=MAX_RATIO_COLUMNS)
+    let column_limit = (0..=MAX_RATIO_COLUMNS)
         .rev()
         .find(|columns| 4 * ratio_term_count(*columns) <= rows.len())
         .unwrap_or(0);
     let columns = random_subset(
         real_columns(batch, |values| select(values, &rows)),
-        count,
+        column_limit,
         rng,
     );
     if columns.is_empty() {
@@ -225,14 +251,29 @@ pub(super) fn ratios(batch: &Batch, rng: &mut SearchRng) -> Vec<Node> {
             .map(|(value, y)| (value - y).powi(2))
             .sum();
         let loss = error / variance;
-        (loss <= MAX_RATIO_LOSS).then(|| loss + node_cost(node))
+        (loss <= max_loss).then(|| loss + node_cost(node))
     };
-    (0..terms.len())
-        .flat_map(|lead| ratios_with_lead(&terms, lead, &targets))
-        .filter_map(|node| Some((score(&node)?, node)))
-        .min_by(|a, b| a.0.total_cmp(&b.0))
-        .map(|(_, node)| node)
+    let plain = (0..terms.len()).flat_map(|lead| ratios_with_lead(&terms, lead, &targets));
+    // If each target is positive, the targets can be the square root of a
+    // ratio. The ratio is then equal to the squares of the targets.
+    let squares: Vec<f64> = targets.iter().map(|y| y * y).collect();
+    let roots = all_targets
+        .iter()
+        .all(|y| *y > 0.0)
+        .then(|| (0..terms.len()).flat_map(|lead| ratios_with_lead(&terms, lead, &squares)))
         .into_iter()
+        .flatten()
+        .map(|ratio| Binary::root(ratio, Node::constant(2)).into());
+    let mut found: Vec<(f64, Node)> = plain
+        .chain(roots)
+        .filter_map(|node| Some((score(&node)?, node)))
+        .collect();
+    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    found.dedup_by(|a, b| a.1 == b.1);
+    found
+        .into_iter()
+        .map(|(_, node)| node)
+        .take(count)
         .collect()
 }
 
@@ -365,6 +406,31 @@ mod tests {
     fn finds_a_ratio_with_a_divisor_that_has_no_constant() {
         let batch = positive_batch(|[a, b, c, d, e, f]| (e * d - b * f) / (a * d + 2.0 * b * c));
         assert!(largest_ratio_error(&batch).unwrap() < 1e-8);
+    }
+
+    #[test]
+    fn finds_the_square_root_of_a_ratio() {
+        let batch = positive_batch(|[a, b, c, ..]| (a / (1.0 + b) + c).sqrt());
+        assert!(largest_ratio_error(&batch).unwrap() < 1e-8);
+    }
+
+    #[test]
+    fn approximate_ratios_have_the_columns_of_the_ratio_for_targets_with_errors() {
+        // Each target has an error of at most 1% of its value.
+        let batch = positive_batch(|[a, b, c, d, ..]| {
+            (a + c + b * c) / (1.0 + b) * (1.0 + 0.01 * (d - 1.5))
+        });
+        let mut rng = SearchRng::seed_from_u64(2);
+        assert!(ratios(&batch, &mut rng).is_empty());
+        // The best ratio has only the columns of the ratio, and not `d`.
+        let best = approximate_ratios(&batch, &mut rng)
+            .into_iter()
+            .next()
+            .unwrap();
+        assert!(!uses_variable(&best, "d"), "{best}");
+        let values = all_values(&best, &batch).unwrap();
+        let errors = values.iter().zip(batch.targets().unwrap());
+        assert!(errors.fold(0.0, |m: f64, (v, y)| m.max((v / y - 1.0).abs())) < 0.02);
     }
 
     #[test]

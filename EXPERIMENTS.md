@@ -613,6 +613,64 @@ new result here, with the problems, the seeds, the rounds and the numbers.
   the other problems lost 7 runs, each change at most 2 of 4. The times
   of the problems that do not recover did not change.
 
+- **The values of a part in `Shapes`.** The failed runs of
+  `nesting_of_depth_4` have each outer operation of the formula, and a
+  linear function in the place of `root(a / (1 + b) + c, 2)`:
+  `kind[...] * min(d, 0.43 * c + 0.22 * a + 0.57) + a`. A test ran
+  `Shapes` on such a member with fitted constants, 100 times on the
+  linear function and 300 times on a random part. It found the formula 0
+  and 0 times. The causes, in the order in which the test found them:
+
+  1. In the rows where the limit is `d`, the solution for the part is
+     `d`, but the part can be each larger value. These rows had a weight
+     and made the values wrong by up to 0.04. Now a row with a step of
+     the derivative at the solution has the weight 0.
+  2. No shape fits `root(a / (1 + b) + c, 2)` exactly. The forward
+     selection of `Ratio` did not find its 4 terms. Now the ratio of two
+     sums of products also fits the squares of the targets.
+  3. `Shapes` ordered the proposals by the loss plus the cost of the
+     nodes and proposed the first 3. The exact ratio has about 11 more
+     nodes than the linear function before the simplification, so it was
+     never proposed. Now an exact expression is first.
+  4. The constants of `kind` were fitted with the linear function (0.987
+     and not 1), so the values of the part had errors of 1% and no shape
+     was exact. Now `Shapes` fits the other constants again with a
+     polynomial in the place of the part, and it fits an approximate
+     ratio together with all constants and keeps it if the result is
+     exact. `Regression::pruned` removed all terms with a small effect in
+     one step, which left wrong terms for values with errors; it now
+     removes half of them in each step.
+
+  After the 4 changes the test finds the formula 100 of 100 times on the
+  linear function and 30 of 300 times on a random part. Without the fit
+  of an approximate ratio: 0 of 100. Without the polynomial: 85 of 100
+  and 24 of 300.
+
+  The search, 16 seeds, 40 rounds, over `nesting_of_depth_3` to `_5`,
+  `root_plus_ratio`, `ratio_of_two_limits`,
+  `condition_with_a_limited_ratio`, `root_of_a_ratio_plus_a_column` and
+  `different_shape_in_each_branch`, recovered of 128 for seeds from 1 and
+  from 17:
+
+  | Version | Seeds from 1 | Seeds from 17 |
+  |---|---|---|
+  | Before | 32 | 29 |
+  | All changes without the polynomial | 36 | 36 |
+  | All changes (selected) | 50 | 45 |
+
+  `nesting_of_depth_3` went from 11 and 7 to 16 and 14 of 16,
+  `nesting_of_depth_4` from 0 and 0 to 3 and 1, `root_plus_ratio` from 1
+  and 1 to 6 and 4, `ratio_of_two_limits` from 3 and 3 to 7 and 6.
+  `nesting_of_depth_5` did not change (0 and 1). 24 problems with nested
+  structure, 16 seeds: 185 of 384 before, 195 after. All 163 problems, 4
+  seeds from 1 and from 5: 562 and 560 of 652 before, 565 and 564 after.
+  The times did not change.
+- **A larger weight of `Shapes`.** After the changes above, 2 of 5 failed
+  runs of `nesting_of_depth_4` end one use of `Shapes` from the formula.
+  The 8 problems above, 16 seeds: 50 of 128 with the weight 1, 52 with 2
+  and 50 with 4, and the time for each run increases (17 s to 25 s for
+  `nesting_of_depth_4`). The weight stays 1.
+
 ### Code structure
 
 - **One least squares fit (`LinearFit`).** `trunk::affine_fit`,

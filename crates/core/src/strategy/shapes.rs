@@ -11,10 +11,13 @@
 
 use std::borrow::Cow;
 
-use minicas::core::ast::Node;
-use minicas::stats::{Batch, BlockEvaluator, Pass, Program};
+use minicas::core::ast::{Node, NodeIndex};
+use minicas::stats::{Batch, BatchTrace, BlockEvaluator, FitOptions, Pass, Program, fit_constants};
 use rand::RngExt;
 
+use super::pieces::polynomial_terms;
+use super::regression::{Feature, Regression, Use};
+use super::sample::{random_subset, real_columns};
 use super::shape::{Shape, node_cost};
 use super::site::trunk_targets;
 use super::{Context, Offspring, Site};
@@ -33,6 +36,27 @@ const TEST_FRACTION: f64 = 0.25;
 
 /// The number of evaluations to find the values that the part must have.
 const NEWTON_STEPS: usize = 10;
+
+/// The distance from the solution of a row at which the strategy
+/// calculates the derivative on each side, as a part of 1 plus the size of
+/// the solution.
+const KINK_STEP: f64 = 1e-6;
+
+/// The largest difference of the derivatives on the two sides of a
+/// solution, as a part of the larger one, for a row that the fits use.
+const MAX_SLOPE_STEP: f64 = 0.5;
+
+/// The largest loss on the test rows, as a part of the variance of the
+/// targets, of an expression that the strategy takes as exact.
+const EXACT_LOSS: f64 = 1e-10;
+
+/// The largest number of iterations of the fit of the constants of an
+/// output with an approximate part.
+const FIT_ITERATIONS: usize = 30;
+
+/// The largest number of columns of the polynomial of
+/// [`with_flexible_part`]. 5 columns give 26 terms.
+const FLEXIBLE_COLUMNS: usize = 5;
 
 /// The smallest number of rows that give an expression.
 const MIN_ROWS: usize = 12;
@@ -175,12 +199,22 @@ fn needed(
             .map(|((solution, result), target)| solution.next(result, *target))
             .collect()
     });
+    // The derivative on each side of the solution. See `is_smooth`.
+    let beside = |sign: f64| -> Vec<f64> {
+        solutions
+            .iter()
+            .map(|s| s.part + sign * KINK_STEP * (1.0 + s.part.abs()))
+            .collect()
+    };
+    let below = evaluate(&beside(-1.0));
+    let above = evaluate(&beside(1.0));
     Some(
         solutions
             .into_iter()
-            .map(|solution| {
+            .zip(below.into_iter().zip(above))
+            .map(|(solution, (below, above))| {
                 let weight = solution.slope * solution.slope;
-                if solution.part.is_finite() && weight.is_finite() {
+                if solution.part.is_finite() && weight.is_finite() && is_smooth(below, above) {
                     (solution.part, weight)
                 } else {
                     (0.0, 0.0)
@@ -188,6 +222,80 @@ fn needed(
             })
             .unzip(),
     )
+}
+
+/// Returns true if the derivative of the output with respect to the part
+/// is almost the same on the two sides of a value of the part. `below` and
+/// `above` are the value and the derivative of the output on each side.
+///
+/// If the output is `min(d, s)` and the target of a row is `d`, each part
+/// `s` that is at least `d` is a solution. Newton's method stops at
+/// `s = d`, where the derivative has a step. Such a row gives only a limit
+/// of the part and not its value, so it must have the weight 0. The same
+/// applies to `max`, to an absolute value and to a condition.
+fn is_smooth(below: Option<(f64, f64)>, above: Option<(f64, f64)>) -> bool {
+    match (below, above) {
+        (Some((_, below)), Some((_, above))) => {
+            (above - below).abs() <= MAX_SLOPE_STEP * above.abs().max(below.abs())
+        }
+        _ => false,
+    }
+}
+
+/// Returns the expression with its constants fitted to the targets of the
+/// batch, or `None` if the fit fails.
+fn fitted(node: &Node, batch: &Batch) -> Option<Node> {
+    let options = FitOptions {
+        max_iterations: FIT_ITERATIONS,
+        ..FitOptions::default()
+    };
+    fit_constants(&BatchTrace::collect(node, batch), &options)
+        .ok()
+        .map(|report| report.expr)
+}
+
+/// Returns the output with its other constants fitted again, and the part
+/// that the fit used. `fit` has the values that the part must have.
+///
+/// The other constants of the output were fitted with the present part.
+/// If the present part is only an approximation, these constants have
+/// errors, and so have the values that the part must have. The function
+/// puts a polynomial of the columns in the place of the part, which
+/// approximates the correct part better, and fits all constants. The
+/// values that the part must have for the new constants have smaller
+/// errors.
+fn with_flexible_part(
+    output: &Node,
+    fit: &Batch,
+    batch: &Batch,
+    rng: &mut SearchRng,
+) -> Option<(Node, Node)> {
+    let rows = fit.sample_count();
+    let columns = random_subset(real_columns(fit, <[f64]>::to_vec), FLEXIBLE_COLUMNS, rng);
+    let terms = polynomial_terms(&columns, rows);
+    if 2 * terms.len() > rows {
+        return None;
+    }
+    let features: Vec<Feature> = terms
+        .iter()
+        .filter_map(|term| Feature::new(term, Use::Alone, &[]))
+        .collect();
+    let all: Vec<usize> = (0..features.len()).collect();
+    let polynomial = Regression::new(features, fit.targets()?).sum(&all, Use::Alone, 1.0)?;
+    let mut whole = fitted(&filled(output, &polynomial), batch)?;
+    // The fit keeps the structure, so the part is at the same path.
+    let name = trunk_name(PART);
+    let index = NodeIndex::new(output);
+    let path = index
+        .ids()
+        .find(|id| {
+            let variable = index.node(output, *id).and_then(Node::as_var);
+            variable.is_some_and(|variable| variable.ident() == name)
+        })
+        .and_then(|id| index.path(id))?;
+    let place = whole.get_mut(path.iter())?;
+    let part = std::mem::replace(place, Node::var(name));
+    Some((whole, part))
 }
 
 /// The targets of the expression at a site, with one row for each row of
@@ -260,31 +368,41 @@ pub(super) fn propose(
     let stats = site.stats(member, ctx.evaluation)?;
     let focus = Focus::of(&stats, ctx.options.focus);
     let (output, present) = with_part(node, focus.as_ref(), rng)?;
-    let (needed, slopes) = needed(&output, &present, batch, candidate, ctx)?;
-    let weights: Vec<f64> = slopes
-        .iter()
-        .zip(&row_weights)
-        .map(|(s, w)| s * w)
-        .collect();
     let targets = batch.targets()?;
-    let test: Vec<bool> = weights
+    let test: Vec<bool> = targets
         .iter()
         .map(|_| rng.random_bool(TEST_FRACTION))
         .collect();
-    let fit_weights: Vec<f64> = weights
-        .iter()
-        .zip(&test)
-        .map(|(weight, test)| if *test { 0.0 } else { *weight })
-        .collect();
-    let rows = fit_weights.iter().filter(|weight| **weight > 0.0).count();
-    if rows < MIN_ROWS {
-        return None;
-    }
-    let fit = batch
-        .clone()
-        .with_targets(needed)
-        .and_then(|batch| batch.resample(&fit_weights, rows))
-        .ok()?;
+    // Returns the batch for the fits of the shapes: the values that the
+    // part must have, for the rows that are not test rows.
+    let fit_batch = |output: &Node, present: &Node| -> Option<Batch> {
+        let (needed, slopes) = needed(output, present, batch, candidate, ctx)?;
+        let fit_weights: Vec<f64> = slopes
+            .iter()
+            .zip(&row_weights)
+            .zip(&test)
+            .map(|((slope, weight), test)| if *test { 0.0 } else { slope * weight })
+            .collect();
+        let rows = fit_weights.iter().filter(|weight| **weight > 0.0).count();
+        (rows >= MIN_ROWS)
+            .then(|| {
+                batch
+                    .clone()
+                    .with_targets(needed)
+                    .and_then(|batch| batch.resample(&fit_weights, rows))
+                    .ok()
+            })
+            .flatten()
+    };
+    let first = fit_batch(&output, &present)?;
+    // The batch of a trunk expression has no exact targets, so the other
+    // constants of a trunk expression do not get a new fit.
+    let refit = match site {
+        Site::Output(_) => with_flexible_part(&output, &first, batch, rng)
+            .and_then(|(output, part)| Some((fit_batch(&output, &part)?, output))),
+        Site::Trunk(_) => None,
+    };
+    let (fit, output) = refit.unwrap_or((first, output));
     let test_weight: f64 = row_weights
         .iter()
         .zip(&test)
@@ -301,7 +419,15 @@ pub(super) fn propose(
             .try_fold(0.0, |sum, ((value, y), (_, weight))| {
                 Some(sum + scale * weight * (value? - y).powi(2))
             })?;
-        loss.is_finite().then_some(loss + node_cost(node))
+        // An expression with almost no loss is before each other
+        // expression. The cost of its nodes must not put an approximation
+        // with fewer nodes before it.
+        let cost = if loss <= EXACT_LOSS {
+            0.0
+        } else {
+            1.0 + node_cost(node)
+        };
+        loss.is_finite().then_some(loss + cost)
     };
     let mut found: Vec<(f64, Node)> = Shape::ALL
         .iter()
@@ -314,10 +440,50 @@ pub(super) fn propose(
                 .min_by(|a, b| a.0.total_cmp(&b.0))
         })
         .collect();
+    // The needed values have errors if the other constants of the output
+    // are not exact, and no shape is then exact. A fit of all constants of
+    // the output with an approximate part removes these errors if the
+    // part has the correct structure.
+    if matches!(site, Site::Output(_)) && found.iter().all(|(score, _)| *score > EXACT_LOSS) {
+        let approximate: Vec<Node> = Shape::ALL
+            .iter()
+            .flat_map(|shape| shape.approximations(&fit, rng))
+            .collect();
+        let exact = approximate
+            .iter()
+            .filter_map(|part| fitted(&filled(&output, part), batch))
+            .filter_map(|node| Some((score(&node)?, node)))
+            .filter(|(score, _)| *score <= EXACT_LOSS);
+        found.extend(exact);
+    }
     found.sort_by(|a, b| a.0.total_cmp(&b.0));
     let best = found
         .into_iter()
         .map(|(_, node)| node)
         .take(ctx.options.proposals_per_strategy);
     Some(site.offspring(candidate, best))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_row_with_the_same_derivative_on_each_side_is_smooth() {
+        assert!(is_smooth(Some((1.0, 2.0)), Some((1.1, 2.0001))));
+    }
+
+    #[test]
+    fn a_row_at_a_limit_is_not_smooth() {
+        // Above the limit, the part has no effect on the output.
+        assert!(!is_smooth(Some((1.0, 2.0)), Some((1.0, 0.0))));
+        // An absolute value changes the sign of the derivative.
+        assert!(!is_smooth(Some((1.0, -1.0)), Some((1.0, 1.0))));
+    }
+
+    #[test]
+    fn a_row_with_no_value_on_one_side_is_not_smooth() {
+        assert!(!is_smooth(None, Some((1.0, 1.0))));
+        assert!(!is_smooth(Some((1.0, 1.0)), None));
+    }
 }

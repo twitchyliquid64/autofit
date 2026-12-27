@@ -366,13 +366,16 @@ impl Regression {
         )
     }
 
-    /// Returns all features, without those that explain little. Each step
-    /// removes every feature whose removal decreases the explained sum of
-    /// squares by at most `limit`, until a step removes no feature.
+    /// Returns all features, without those that explain little. A feature
+    /// explains little if its removal decreases the explained sum of
+    /// squares by at most `limit`. Each step removes the half of such
+    /// features that explain the least, until no feature explains little.
     ///
     /// A step removes many features with one inverse, so the function is
-    /// fast for many features. [`Self::reduced`] removes one feature in
-    /// each step, which is more exact if two features are almost equal.
+    /// fast for many features. It does not remove each such feature in one
+    /// step: if two features are almost equal, each one explains little
+    /// while the other is present. [`Self::reduced`] removes one feature in
+    /// each step, which is more exact and slower.
     pub(super) fn pruned(&self, limit: f64) -> Option<Vec<usize>> {
         let all: Vec<usize> = (0..self.features.len()).collect();
         // The matrix of all features must be positive definite.
@@ -380,14 +383,28 @@ impl Regression {
         std::iter::successors(Some(all), |selected| {
             let inverse = inverse_cholesky(&self.matrix(selected))?;
             let right: Vec<f64> = selected.iter().map(|&i| self.moments[i]).collect();
-            let kept: Vec<usize> = selected
+            // The decrease for each feature that explains little, and its
+            // position in `selected`.
+            let mut little: Vec<(usize, f64)> = inverse
                 .iter()
-                .zip(&inverse)
                 .enumerate()
-                .filter(|(j, (_, row))| dot(row, &right).powi(2) / row[*j] > limit)
-                .map(|(_, (i, _))| *i)
+                .map(|(j, row)| (j, dot(row, &right).powi(2) / row[j]))
+                .filter(|(_, decrease)| *decrease <= limit)
                 .collect();
-            (kept.len() < selected.len()).then_some(kept)
+            little.sort_by(|a, b| a.1.total_cmp(&b.1));
+            let removed: BTreeSet<usize> = little
+                .iter()
+                .take(little.len().div_ceil(2))
+                .map(|(j, _)| *j)
+                .collect();
+            (!removed.is_empty()).then(|| {
+                selected
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, _)| !removed.contains(j))
+                    .map(|(_, i)| *i)
+                    .collect()
+            })
         })
         .last()
     }
