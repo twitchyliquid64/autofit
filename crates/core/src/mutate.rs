@@ -72,17 +72,38 @@ impl Variables {
     }
 }
 
-/// Returns a random constant `k / 4` in `[-2, 2]`, with `k` not zero. The
-/// value is not zero, because the simplification removes a term of zero.
-fn random_constant(rng: &mut SearchRng) -> Node {
-    let k = rng.random_range(1..=8);
+/// The use of a new constant in its operation. The simplification removes
+/// a constant that has no effect in its operation, and the expression then
+/// has no constant for the fit to change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConstantRole {
+    /// An operand of a product or of a quotient. The value is not 0, 1 or
+    /// -1.
+    Factor,
+    /// An operand of a different operation, or a constant whose operation
+    /// is not known. The value is not 0.
+    Term,
+}
+
+/// The numerators `k` of the constants `k / 4` of a factor.
+const FACTOR_NUMERATORS: [i32; 7] = [1, 2, 3, 5, 6, 7, 8];
+
+/// Returns a random constant `k / 4` or `-k / 4` for the role, with `k`
+/// from 1 to 8. A factor does not have `k = 4`.
+fn random_constant(rng: &mut SearchRng, role: ConstantRole) -> Node {
+    let k = match role {
+        ConstantRole::Factor => *FACTOR_NUMERATORS
+            .choose(rng)
+            .expect("the list is not empty"),
+        ConstantRole::Term => rng.random_range(1..=8),
+    };
     let sign = if rng.random_bool(0.5) { 1.0 } else { -1.0 };
     constant(sign * f64::from(k) / 4.0)
 }
 
-/// Returns the product of a random constant and the node.
+/// Returns the product of a random factor and the node.
 fn scaled(rng: &mut SearchRng, node: Node) -> Node {
-    Binary::mul(random_constant(rng), node).into()
+    Binary::mul(random_constant(rng, ConstantRole::Factor), node).into()
 }
 
 /// Returns an embedding of constants over a random category variable, or
@@ -96,35 +117,44 @@ fn random_embedding(rng: &mut SearchRng, variables: &Variables) -> Option<Node> 
         .map(Node::from)
 }
 
-/// Returns a random leaf: a real variable (70%) or a constant (30%). If
-/// there is no real variable, the leaf is a constant.
-fn random_leaf(rng: &mut SearchRng, variables: &Variables) -> Node {
+/// Returns a random leaf: a real variable (70%) or a constant for the role
+/// (30%). If there is no real variable, the leaf is a constant.
+fn random_leaf(rng: &mut SearchRng, variables: &Variables, role: ConstantRole) -> Node {
     match variables.reals.choose(rng) {
         Some(name) if rng.random_bool(0.7) => Node::var(name.as_str()),
-        _ => random_constant(rng),
+        _ => random_constant(rng, role),
     }
 }
 
 /// Returns a random expression with at most `depth` levels of operations
-/// above the leaves.
-pub(crate) fn random_expression(rng: &mut SearchRng, variables: &Variables, depth: usize) -> Node {
+/// above the leaves. If the expression is a constant, it is a constant for
+/// the role.
+fn random_expression(
+    rng: &mut SearchRng,
+    variables: &Variables,
+    depth: usize,
+    role: ConstantRole,
+) -> Node {
     if depth == 0 || rng.random_bool(0.3) {
-        return random_leaf(rng, variables);
+        return random_leaf(rng, variables, role);
     }
-    let operand = |rng: &mut SearchRng| random_expression(rng, variables, depth - 1);
+    let term =
+        |rng: &mut SearchRng| random_expression(rng, variables, depth - 1, ConstantRole::Term);
+    let factor =
+        |rng: &mut SearchRng| random_expression(rng, variables, depth - 1, ConstantRole::Factor);
     match rng.random_range(0..9) {
-        0 => Binary::add(operand(rng), operand(rng)).into(),
-        1 => Binary::sub(operand(rng), operand(rng)).into(),
-        2 => Binary::mul(operand(rng), operand(rng)).into(),
-        3 => Binary::div(operand(rng), operand(rng)).into(),
+        0 => Binary::add(term(rng), term(rng)).into(),
+        1 => Binary::sub(term(rng), term(rng)).into(),
+        2 => Binary::mul(factor(rng), factor(rng)).into(),
+        3 => Binary::div(factor(rng), factor(rng)).into(),
         4 => {
             let exponent = *[2, 3, -1].choose(rng).expect("the list is not empty");
-            Binary::pow(operand(rng), Node::constant(exponent)).into()
+            Binary::pow(term(rng), Node::constant(exponent)).into()
         }
-        5 => Binary::root(operand(rng), Node::constant(2)).into(),
-        6 => Unary::abs(operand(rng)).into(),
-        7 => Binary::min(operand(rng), operand(rng)).into(),
-        _ => Binary::max(operand(rng), operand(rng)).into(),
+        5 => Binary::root(term(rng), Node::constant(2)).into(),
+        6 => Unary::abs(term(rng)).into(),
+        7 => Binary::min(term(rng), term(rng)).into(),
+        _ => Binary::max(term(rng), term(rng)).into(),
     }
 }
 
@@ -248,7 +278,8 @@ impl Edit {
     ) -> Option<Node> {
         match self {
             Self::ReplaceSubtree => edit_random_real(rng, node, focus, |rng, _| {
-                Some(random_expression(rng, variables, 2))
+                // The operation above the subexpression is not known.
+                Some(random_expression(rng, variables, 2, ConstantRole::Term))
             }),
             Self::ChangeOperator => {
                 let path = random_path(rng, node, |n| {
@@ -321,11 +352,12 @@ impl Edit {
             }),
             Self::MultiplyLinear => edit_random_real(rng, node, focus, |rng, target| {
                 let variable = Node::var(variables.reals.choose(rng)?.as_str());
-                let linear = Binary::add(scaled(rng, variable), random_constant(rng));
+                let offset = random_constant(rng, ConstantRole::Term);
+                let linear = Binary::add(scaled(rng, variable), offset);
                 Some(Binary::mul(target.clone(), linear).into())
             }),
             Self::WrapLimit => edit_random_real(rng, node, focus, |rng, target| {
-                let limit = random_leaf(rng, variables);
+                let limit = random_leaf(rng, variables, ConstantRole::Term);
                 Some(if rng.random_bool(0.5) {
                     Binary::min(target.clone(), limit).into()
                 } else {
@@ -600,8 +632,55 @@ mod tests {
         let variables = variables();
         let mut rng = SearchRng::seed_from_u64(2);
         (0..200).for_each(|_| {
-            let node = random_expression(&mut rng, &variables, 2);
+            let node = random_expression(&mut rng, &variables, 2, ConstantRole::Term);
             assert!(typecheck(&node).is_ok(), "{node} does not type-check");
+        });
+    }
+
+    /// Returns true if `select` is true for the node or for a node below
+    /// it.
+    fn any_node(node: &Node, select: &dyn Fn(&Node) -> bool) -> bool {
+        select(node) || node.children().any(|child| any_node(child, select))
+    }
+
+    /// Returns the float value of a constant node.
+    fn value(node: &Node) -> Option<f64> {
+        node.as_const().and_then(|c| c.value().to_f64())
+    }
+
+    /// Returns 500 random expressions of depth 2 or less.
+    fn random_expressions() -> Vec<Node> {
+        let variables = variables();
+        let mut rng = SearchRng::seed_from_u64(4);
+        (0..500)
+            .map(|_| random_expression(&mut rng, &variables, 2, ConstantRole::Term))
+            .collect()
+    }
+
+    #[test]
+    fn a_new_factor_is_not_zero_or_one_or_minus_one() {
+        let unit_factor = |n: &Node| {
+            n.as_binary().is_some_and(|b| {
+                matches!(b.op(), BinaryOp::Mul | BinaryOp::Div)
+                    && [b.lhs(), b.rhs()]
+                        .into_iter()
+                        .filter_map(value)
+                        .any(|v| v == 0.0 || v.abs() == 1.0)
+            })
+        };
+        let edited = [Edit::AddProduct, Edit::MultiplyLinear]
+            .into_iter()
+            .flat_map(|edit| results(edit, "x"));
+        random_expressions()
+            .into_iter()
+            .chain(edited)
+            .for_each(|node| assert!(!any_node(&node, &unit_factor), "{node}"));
+    }
+
+    #[test]
+    fn a_new_constant_is_not_zero() {
+        random_expressions().iter().for_each(|node| {
+            assert!(!any_node(node, &|n| value(n) == Some(0.0)), "{node}");
         });
     }
 }

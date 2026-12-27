@@ -809,3 +809,21 @@ new result here, with the problems, the seeds, the rounds and the numbers.
   rounds with 24 seeds recover the formula in about 60% of the runs with
   either coefficient form. `Coefficients::Whole` stays because the fit of
   a divisor can diverge (seen with `x / 2 + 1/4` fitted to `3x + 2`).
+- **Rules for the constants and the operands of a random edit.** 3000
+  uses of each edit on 4 expressions, with a uniform choice of the
+  subexpression, gave many results with no effect: `WrapNonlinear` 36%
+  (the absolute value or the square of a constant), `WrapLimit` 16%
+  (`min(5/2, -1/4)`, `min(x, x)`), `ChangeExponent` 26% (`pow(x, 1)`),
+  and in `ReplaceSubtree` 17% operations on constants only and 10%
+  equal operands (`x / x`). A new factor was 1 or -1 in 1 of 8 cases.
+  The tested rules: a factor is never 0, 1 or -1; a random operation has
+  at most one constant operand; `-`, `/`, `min` and `max` have different
+  operands; the wrap edits choose only a subexpression with a variable; a
+  new expression in the place of a constant has a variable; an exponent
+  of 1 gives the base. 14 problems that the search recovers in part, 16
+  seeds, 40 rounds, seeds from 1, 17 and 33: 115, 116 and 119 of 224
+  before, 126, 110 and 116 after. Over the 48 seeds,
+  `category_scale_on_a_root` went from 28 to 37, `harmonic_bond` from 39
+  to 31 and `soft_pair_potential` from 10 to 4. The time did not change.
+  Only the rule for a factor stays (`ConstantRole`), because `PLAN.md`
+  states it: 120 of 224 with seeds from 1.

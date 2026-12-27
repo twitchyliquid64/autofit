@@ -319,8 +319,11 @@ columns. It is only a shape of the scan and of `Shapes`.
   variables, multiply by a linear function, multiply by an embedding of
   constants, and wrap in `min` or `max` (`WrapLimit`). No edit only
   removes nodes: `Prune`, `Redundancy` and the simplification do this.
-- A new constant is never 0 or 1, because the simplification removes
-  `1 * e + 0`. The
+- A new constant is never 0, and a new factor, dividend or divisor is
+  never 1 or -1 (`ConstantRole`), because the simplification removes
+  `1 * e + 0`. A constant that `ReplaceSubtree` puts in the place of a
+  whole subexpression has only the first rule, because the edit does not
+  look at the operation above it. The
   entries of a new embedding are `e + (i+1)/4`, because the fold removes
   an embedding with equal entries.
 - An edit never creates `PlusOrMinus` and never changes the selector of an
