@@ -54,6 +54,16 @@ pub(crate) struct Focus {
 }
 
 impl Focus {
+    /// Returns a focus that always uses the weights. `weights` has one
+    /// value for each node of the expression, in the order of the ids of a
+    /// `NodeIndex`.
+    pub(crate) fn with_weights(weights: Vec<f64>) -> Self {
+        Self {
+            weights,
+            share: 1.0,
+        }
+    }
+
     /// Returns the weights of the subexpressions of the expression that
     /// `stats` describes, or `None` if `focus` is [`SiteFocus::Uniform`].
     pub(crate) fn of(stats: &ExprStats, focus: SiteFocus) -> Option<Self> {

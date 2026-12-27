@@ -788,6 +788,27 @@ new result here, with the problems, the seeds, the rounds and the numbers.
   comparisons select the proposals of a strategy, and the objective then
   decides which ones stay.
 
+- **`Shapes` on a large subexpression.** With the relative penalty, the
+  failed runs of `nesting_of_depth_4` and `_5` have the outer operations
+  of the formula and a polynomial of 20 to 40 nodes in the place of the
+  inner part, with a loss of about 3e-5. `Shapes` selected its part with
+  the same probability for each node. A test gave a subexpression a
+  probability in proportion to its number of nodes, for a share of the
+  calls. 12 nested problems, 16 seeds, 40 rounds:
+
+  | Selection of the part | Recovered of 192 |
+  |---|---|
+  | Each node the same (before) | 137 |
+  | Share 0.5, each subexpression of 4 nodes or more | 140 |
+  | Share 0.5, only arithmetic subexpressions | 144 |
+  | Share 0.9, only arithmetic subexpressions (selected) | 152 |
+
+  Seeds from 17: 145 before, 154 selected. `nesting_of_depth_5` went from
+  1 and 3 to 4 and 5 of 16, `category_scale_on_a_ratio_of_roots` from 14
+  and 10 to 14 and 16. `nesting_of_depth_4` did not change (7 and 7
+  before, 7 and 8 after). All 170 problems, 4 seeds from 1 and from 5:
+  624 and 625 of 680 before, 625 and 629 after. The times did not change.
+
 ### Code structure
 
 - **One least squares fit (`LinearFit`).** `trunk::affine_fit`,

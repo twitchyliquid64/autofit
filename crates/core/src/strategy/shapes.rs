@@ -11,7 +11,7 @@
 
 use std::borrow::Cow;
 
-use minicas::core::ast::{Node, NodeIndex};
+use minicas::core::ast::{BinaryOp, Node, NodeIndex, UnaryOp};
 use minicas::stats::{Batch, BatchTrace, BlockEvaluator, FitOptions, Pass, Program, fit_constants};
 use rand::RngExt;
 
@@ -23,7 +23,7 @@ use super::site::trunk_targets;
 use super::{Context, Offspring, Site};
 use crate::candidate::{Candidate, Scored, trunk_name};
 use crate::evaluate::{all_values, values};
-use crate::expr::{is_real, substitute, without_a_term};
+use crate::expr::{is_real, node_count, substitute, without_a_term};
 use crate::focus::{Focus, choose_path};
 use crate::rng::SearchRng;
 
@@ -58,6 +58,13 @@ const FIT_ITERATIONS: usize = 30;
 /// [`with_flexible_part`]. 5 columns give 26 terms.
 const FLEXIBLE_COLUMNS: usize = 5;
 
+/// The probability that the part is a large arithmetic subexpression, if
+/// the strategy replaces a subexpression.
+const LARGE_PART: f64 = 0.9;
+
+/// The smallest number of nodes of a large subexpression.
+const LARGE_NODES: usize = 4;
+
 /// The smallest number of rows that give an expression.
 const MIN_ROWS: usize = 12;
 
@@ -67,17 +74,59 @@ const PART: usize = 1_000_000;
 
 /// Returns the output with the variable of the part in the place of a random
 /// subexpression, or with the variable added to it, and the expression that
-/// the part has at present.
+/// the part has at present. The subexpression is most often a large
+/// arithmetic subexpression, see [`large_part_weights`].
 fn with_part(node: &Node, focus: Option<&Focus>, rng: &mut SearchRng) -> Option<(Node, Node)> {
     let part = Node::var(trunk_name(PART));
     if rng.random_bool(ADD_TERM) {
         return Some((without_a_term(node, rng) + part, Node::constant(0)));
     }
-    let path = choose_path(rng, node, is_real, focus)?;
+    let large = rng
+        .random_bool(LARGE_PART)
+        .then(|| Focus::with_weights(large_part_weights(node)));
+    let path = choose_path(rng, node, is_real, large.as_ref().or(focus))?;
     let mut output = node.clone();
     let place = output.get_mut(path.iter())?;
     let present = std::mem::replace(place, part);
     Some((output, present))
+}
+
+/// Returns true if the expression has only constants, variables, negations
+/// and binary operations that are not a minimum or a maximum.
+fn is_arithmetic(node: &Node) -> bool {
+    let here = node.as_const().is_some()
+        || node.as_var().is_some()
+        || node
+            .as_unary()
+            .is_some_and(|unary| matches!(unary.op(), UnaryOp::Negate))
+        || node
+            .as_binary()
+            .is_some_and(|binary| !matches!(binary.op(), BinaryOp::Min | BinaryOp::Max));
+    here && node.children().all(is_arithmetic)
+}
+
+/// Returns a weight for each node of the expression, in the order of the
+/// ids of a `NodeIndex`. The weight of an arithmetic subexpression with at
+/// least [`LARGE_NODES`] nodes is its number of nodes. Each other weight is
+/// 0.
+///
+/// The search often approximates an inner part of the formula with a
+/// polynomial that becomes larger in each round. Such a subexpression is
+/// arithmetic and has many nodes. A shape that fits the values of this
+/// part can replace it with the correct expression.
+fn large_part_weights(node: &Node) -> Vec<f64> {
+    let index = NodeIndex::new(node);
+    index
+        .ids()
+        .map(|id| {
+            index
+                .node(node, id)
+                .filter(|part| is_arithmetic(part))
+                .map(node_count)
+                .filter(|nodes| *nodes >= LARGE_NODES)
+                .map_or(0.0, |nodes| nodes as f64)
+        })
+        .collect()
 }
 
 /// Returns `output` with the expression `part` in the place of the variable
@@ -467,6 +516,25 @@ pub(super) fn propose(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_limit_or_an_absolute_value_is_not_arithmetic() {
+        let arithmetic = |text: &str| is_arithmetic(&text.parse::<Node>().unwrap());
+        assert!(arithmetic("(2 * x - 1) / pow(z, 2)"));
+        assert!(!arithmetic("x + min(z, 1)"));
+        assert!(!arithmetic("x * |z|"));
+    }
+
+    #[test]
+    fn only_a_large_arithmetic_subexpression_has_a_weight() {
+        let node: Node = "min(d, x * z + x)".parse().unwrap();
+        // The pre-order is the minimum, `d`, the sum, the product, `x`,
+        // `z`, `x`. Only the sum has 4 nodes or more and no limit.
+        assert_eq!(
+            large_part_weights(&node),
+            [0.0, 0.0, 5.0, 0.0, 0.0, 0.0, 0.0]
+        );
+    }
 
     #[test]
     fn a_row_with_the_same_derivative_on_each_side_is_smooth() {

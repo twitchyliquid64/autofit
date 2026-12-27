@@ -382,6 +382,14 @@ values correct enough for a shape that must be exact:
   correct terms and small errors in its constants becomes exact in this
   fit.
 
+If the strategy replaces a subexpression, the subexpression is with a
+probability of 0.9 a large arithmetic subexpression: one with at least 4
+nodes and with no limit, absolute value, condition or embedding. The
+probability of such a subexpression is in proportion to its number of
+nodes. With the relative penalty of the objective, the search
+approximates an inner part with a polynomial that becomes larger in each
+round, and this selection sends `Shapes` to that polynomial.
+
 An expression with a loss of at most 1e-10 on the test rows is before
 each other expression in the order of the proposals. The cost of the
 nodes orders only the other expressions. The exact part often has more
