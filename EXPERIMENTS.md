@@ -697,6 +697,35 @@ new result here, with the problems, the seeds, the rounds and the numbers.
   at most 1e-10 as exact, so its steps for a nested part do nothing with
   noise.
 
+- **A relative limit for an exact part in `Shapes`, for noise.** `Shapes`
+  takes a loss of at most 1e-10 on the test rows as exact. Two versions
+  replaced this with a limit relative to the other losses. 14 problems
+  (9 nested problems with no noise, the 4 noisy copies of the nesting
+  ladder and `noisy_continued_fraction_of_depth_3`), 16 seeds, 40 rounds:
+
+  | Version | Recovered of 224 |
+  |---|---|
+  | Limit 1e-10 (selected) | 102 |
+  | Each expression with at most 0.25 of the loss of the present expression is first | 93 |
+  | Only an approximate ratio after the fit of all constants, with at most 0.25 of the smallest other loss, is first | 100 |
+
+  The first version made the problems with no noise worse
+  (`root_plus_ratio` 6 to 0 of 16, `nesting_of_depth_4` 3 to 0): an
+  approximation with a quarter of the loss then stops the fit of an
+  approximate ratio. The second version changed nothing, also on the
+  noisy copies (`noisy_nesting_of_depth_3` 12 and 11,
+  `noisy_nesting_of_depth_4` 0 and 0). Not used.
+- **The failed runs with noise.** With noise of 1%, the true model has a
+  loss of 1e-4. The failed runs of `noisy_nesting_of_depth_4` end with
+  the same model as with no noise, a linear function in the place of the
+  root, with a loss of 1.8e-3. The failed runs of
+  `noisy_continued_fraction_of_depth_3` end with a ratio that has a
+  linear function in the place of the inner fraction, with a loss of
+  7e-4. The true model has the better score in each case, so the search
+  does not find it. The difference of the losses is about the cost of 1
+  node (1e-3), so a correct part with more nodes than the approximation
+  has almost no better score.
+
 ### Code structure
 
 - **One least squares fit (`LinearFit`).** `trunk::affine_fit`,
