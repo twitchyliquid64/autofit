@@ -809,6 +809,28 @@ new result here, with the problems, the seeds, the rounds and the numbers.
   before, 7 and 8 after). All 170 problems, 4 seeds from 1 and from 5:
   624 and 625 of 680 before, 625 and 629 after. The times did not change.
 
+- **Why `Shapes` does not replace a large approximation.** A test ran
+  `Shapes` 200 times on each of 5 failed models of `nesting_of_depth_4`
+  (loss 1e-5 to 9e-5, 30 to 60 nodes). No call gave the formula. In the
+  model nearest to the formula, the limit is
+  `min(f, 0.674 * d + (-1.19)) + 1.19` and the formula has
+  `min(root(a / (1 + b) + c, 2), d)`. The fit moved a scale and an offset
+  into the two operands of the limit, so the part `f` is
+  `0.674 * root(...) - 1.19`, and no shape fits a root plus a constant.
+  With the model written as `0.674 * min((f + 1.19) / 0.674, d)`, 81 of
+  597 results are the formula.
+
+  A change made `Shapes` do this: if the part is an operand of a limit
+  and the other operand is `s * g + o`, it solves for the part in
+  `s * part + o`. On the model above, 41 of 598 results are then the
+  formula. The other 4 models did not change: they have the formula in
+  other forms (`d + min(f - d, c)`, a maximum of a negative part, the
+  scale of `kind` in two places). 12 nested problems, 16 seeds, 40
+  rounds, seeds from 1 and from 17: 152 and 154 of 192 before, 149 and
+  157 after; `nesting_of_depth_4` 7 and 8 before, 8 and 8 after. Not
+  used. Each failed run has a different form of the same formula, so one
+  rule for one form has no effect on the count.
+
 ### Code structure
 
 - **One least squares fit (`LinearFit`).** `trunk::affine_fit`,
