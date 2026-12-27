@@ -31,7 +31,10 @@ model can use it in an embedding such as `colour[Red: 1, Green: 2x]`.
 
 The loss of an output is the mean squared error divided by the variance of
 the output, so a model that always gives the mean has a loss of 1. The
-score is the loss plus 0.001 for each node (`--complexity`). The same
+score is the loss plus a penalty for each node: 10% of the loss
+(`--relative-complexity`) plus 0.00001 (`--complexity`). A node must
+decrease the loss by about 10% to stay in the model, so the size of the
+model adapts to the noise in the data. The same
 `--seed` and table give the same result for any number of threads.
 
 A model file has one line `name = expression` for each output. Lines

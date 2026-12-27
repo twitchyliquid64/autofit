@@ -70,7 +70,10 @@ impl TermSearches {
                     seed: term_seed(options.seed, term),
                     ..options.clone()
                 };
-                let objective = Box::new(NodeCountPenalty { per_node: PER_NODE });
+                let objective = Box::new(NodeCountPenalty {
+                    per_node: PER_NODE,
+                    relative: 0.0,
+                });
                 Search::for_term(table, objective, options, Arc::clone(pool))
             })
             .collect::<Result<_, _>>()?;

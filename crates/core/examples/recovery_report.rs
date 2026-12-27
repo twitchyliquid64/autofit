@@ -11,7 +11,8 @@
 //! simplification, `focus=uniform`, `focus=affine:P` or
 //! `focus=curvature:P` selects how an edit chooses its subexpression
 //! (`SiteFocus`), `complexity=P` sets the penalty of the objective for
-//! each node, `rows=N` gives each problem a table of `N` rows, and
+//! each node, `relative=P` sets the penalty for each node as a part of the
+//! loss, `rows=N` gives each problem a table of `N` rows, and
 //! `first-seed=N` makes the seeds `N` to `N + SEEDS - 1`
 //! instead of 1 to `SEEDS`. `models=failed` also prints the loss and the
 //! best model of each run that does not recover. The seeds run at the same
@@ -102,6 +103,7 @@ fn apply(mut settings: Settings, setting: &str) -> Result<Settings, String> {
         "first-seed" => settings.first_seed = value.parse().map_err(|e| invalid(&e))?,
         "rows" => settings.rows = Some(value.parse().map_err(|e| invalid(&e))?),
         "complexity" => settings.objective.per_node = value.parse().map_err(|e| invalid(&e))?,
+        "relative" => settings.objective.relative = value.parse().map_err(|e| invalid(&e))?,
         "focus" => {
             settings.strategy.focus = match value.split_once(':') {
                 None if value == "uniform" => SiteFocus::Uniform,

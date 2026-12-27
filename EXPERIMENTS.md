@@ -726,6 +726,47 @@ new result here, with the problems, the seeds, the rounds and the numbers.
   node (1e-3), so a correct part with more nodes than the approximation
   has almost no better score.
 
+- **The penalty for each node, with noise.** The objective was
+  `score = loss + 0.001 * nodes`. 14 problems (9 nested problems with no
+  noise, the 4 noisy copies of the nesting ladder and
+  `noisy_continued_fraction_of_depth_3`), 16 seeds, 40 rounds:
+
+  | Penalty for each node | Recovered of 224 |
+  |---|---|
+  | 1e-3 | 102 |
+  | 3e-4 | 119 |
+  | 1e-4 | 136 |
+  | 3e-5 | 166 |
+  | 1e-5 | 167 |
+  | 10% of the loss + 1e-5 (selected) | 181 |
+  | 3% of the loss + 1e-5 | 170 |
+  | 10% of the loss + 3e-5 | 183 |
+
+  A smaller penalty of the old type fits the noise if the noise is
+  large. Tables of 200 rows with noise of 10% of the standard deviation
+  of the output, 3 seeds, and the loss of the model against the formula
+  with no noise on 2000 new rows:
+
+  | Formula | 1e-3 | 3e-5 | 10% of the loss + 1e-5 |
+  |---|---|---|---|
+  | `2a + 1` | 5 nodes, 2.4e-4 | 19 to 40 nodes, 1.0e-3 to 2.2e-3 | 5 nodes, 2.4e-4 |
+  | `a / (1 + b) + c` | 7 nodes, 6.6e-5 | 19 to 33 nodes, 3.2e-3 to 7.4e-2 | 7 nodes, 6.6e-5 |
+  | `min(root(a / (1 + b) + c, 2), d)` | 13 to 17 nodes, 2.6e-4 to 1.3e-3 | 23 to 39 nodes, 9.8e-4 to 1.2 | 15 nodes, 8.0e-4 to 1.3e-3 |
+
+  With noise of 3% on the last formula: 8.8e-6 to 5.1e-3 with 1e-3, and
+  8.7e-6 to 9.7e-5 with the selected penalty. The relative penalty has
+  the effect of the small penalty for small noise and of the large
+  penalty for large noise.
+
+  All 170 problems, 4 seeds from 1 and from 5: 591 and 584 of 680 before,
+  624 and 625 after. The time for seeds from 1 was 389 s before and 369 s
+  after. No problem went from 4 of 4 to less than 3 of 4 in the two
+  batches. Gains with no noise: `rectangles_in_a_grid` 0 and 0 to 4 and
+  4, `category_scale_on_a_ratio_of_roots` 0 and 0 to 3 and 3,
+  `root_plus_ratio` 2 and 0 to 4 and 4, `exponential` 3 and 0 to 4 and 4.
+  A noisy copy has a target of 3 times the loss of the true model, so a
+  recovered run can have an approximation of an inner part.
+
 ### Code structure
 
 - **One least squares fit (`LinearFit`).** `trunk::affine_fit`,

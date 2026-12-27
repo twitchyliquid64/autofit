@@ -38,9 +38,13 @@ pub struct FitArgs {
     /// The weight of the similarity in the crowded score
     #[arg(long, default_value_t = 1.0)]
     crowding: f64,
-    /// The score penalty for each node of a model
-    #[arg(long, default_value_t = 0.001)]
+    /// The score penalty for each node of a model, as a part of the
+    /// variance of an output
+    #[arg(long, default_value_t = NodeCountPenalty::default().per_node)]
     complexity: f64,
+    /// The score penalty for each node of a model, as a part of the loss
+    #[arg(long, default_value_t = NodeCountPenalty::default().relative)]
+    relative_complexity: f64,
     /// The largest number of nodes of one expression (default: 60, or more
     /// for a table with many input columns)
     #[arg(long)]
@@ -211,7 +215,7 @@ fn read_file(path: &Path) -> Result<String, CliError> {
 
 /// Writes a checkpoint to a temporary file, then renames it to `path`,
 /// so an interrupted write does not destroy the last checkpoint.
-fn save_checkpoint(path: &Path, search: &Search, complexity: f64) -> Result<(), CliError> {
+fn save_checkpoint(path: &Path, search: &Search, args: &FitArgs) -> Result<(), CliError> {
     let error = |source| CliError::WriteFile {
         path: path.to_path_buf(),
         source,
@@ -220,8 +224,11 @@ fn save_checkpoint(path: &Path, search: &Search, complexity: f64) -> Result<(), 
     temporary.push(".tmp");
     let temporary = PathBuf::from(temporary);
     let mut text = Vec::new();
-    write_checkpoint(&mut text, search, &[("complexity", complexity.to_string())])
-        .map_err(error)?;
+    let settings = [
+        ("complexity", args.complexity.to_string()),
+        ("relative-complexity", args.relative_complexity.to_string()),
+    ];
+    write_checkpoint(&mut text, search, &settings).map_err(error)?;
     fs::write(&temporary, text).map_err(error)?;
     fs::rename(&temporary, path).map_err(error)
 }
@@ -277,6 +284,7 @@ pub fn run(args: FitArgs) -> Result<(), CliError> {
     let objective = || {
         Box::new(NodeCountPenalty {
             per_node: args.complexity,
+            relative: args.relative_complexity,
         })
     };
     let mut search = match &args.resume {
@@ -315,14 +323,14 @@ pub fn run(args: FitArgs) -> Result<(), CliError> {
         if let Some(path) = &args.checkpoint
             && search.rounds().is_multiple_of(CHECKPOINT_INTERVAL)
         {
-            save_checkpoint(path, &search, args.complexity)?;
+            save_checkpoint(path, &search, &args)?;
         }
     }
     if let Some(report) = &unprinted {
         print_progress(report);
     }
     if let Some(path) = &args.checkpoint {
-        save_checkpoint(path, &search, args.complexity)?;
+        save_checkpoint(path, &search, &args)?;
     }
     print_models(&search, holdout.as_ref(), args.top)
 }

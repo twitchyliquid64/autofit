@@ -184,12 +184,27 @@ with `#` are comments. The round trip is exact.
 
 ### Objective
 
-`NodeCountPenalty`: `score = loss + per_node * nodes` (default 0.001,
-`--complexity`). `nodes` is the node count of the outputs plus the trunk,
+`NodeCountPenalty`:
+`score = loss * (1 + relative * nodes) + per_node * nodes`. The defaults
+are `relative` 0.1 (`--relative-complexity`) and `per_node` 1e-5
+(`--complexity`). `nodes` is the node count of the outputs plus the trunk,
 with each trunk expression counted once. An embedding counts as 4 nodes,
 and an entry of an embedding with no variable counts as 0, so a table of
 constants over a category costs 4 for any number of variants. The default
-means "a node must explain 0.1% of the variance of an output". Everything
+means "a node must decrease the loss by about 10%, and by at least
+0.001% of the variance of an output".
+
+The relative penalty adapts to the noise. The loss of the best model is
+about the variance of the noise. A node that fits the noise decreases
+this loss by a small part, and a node of the correct structure decreases
+it by a large part, for each amount of noise. A penalty that is the same
+for each loss (0.001 before) was too large for noise of 1%: a correct
+part with a few more nodes than its approximation did not have the better
+score. A smaller penalty of this type was too small for noise of 10%: the
+models had 19 to 40 nodes and fitted the noise. The strategies still use
+a cost of 1e-3 for each node when they compare the expressions of the
+shapes (`strategy/shape.rs`), and the search for a term uses a penalty of
+0.002 with no relative part (`terms.rs`). Everything
 that compares candidates uses the score.
 
 ### Identity
@@ -521,7 +536,9 @@ autofit fit <table.csv> -o <column>... [options]
         --elite <fraction>      default 0.1
         --niche <similarity>    default 0.7
         --crowding <λ>          default 1.0
-        --complexity <per-node> default 0.001
+        --complexity <per-node> default 0.00001, a part of the variance
+        --relative-complexity <per-node>
+                                default 0.1, a part of the loss
         --max-nodes <n>         default 60, or more for a wide table
         --max-trunk <n>         default 4
         --weight <kind>=<w>     the weight of a strategy (repeat)
