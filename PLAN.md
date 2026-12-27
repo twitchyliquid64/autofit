@@ -314,6 +314,11 @@ columns. It is only a shape of the scan and of `Shapes`.
   targets, and each gives one expression.
 - The shape returns no expression without a product, and no expression
   with more than 10 terms.
+- For an output, the columns are the real input columns and the value of
+  each trunk expression of the candidate (`Evaluation::batches`), as for
+  each shape. A product can thus have a trunk expression as a factor. A
+  trunk expression can use only the inputs, so the regression for a trunk
+  expression has only the input columns.
 - The forward selection of `Ratio` does not find these sums: its terms
   have no product of three columns, and a proposal has at most 4 terms.
 

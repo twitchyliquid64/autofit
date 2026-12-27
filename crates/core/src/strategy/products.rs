@@ -120,7 +120,10 @@ pub(super) fn expressions(batch: &Batch, rng: &mut SearchRng) -> Vec<Node> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::evaluate::all_values;
+    use crate::candidate::Candidate;
+    use crate::csv::{CsvOptions, read_csv};
+    use crate::evaluate::{Evaluation, all_values};
+    use crate::expr::uses_variable;
     use rand::{RngExt, SeedableRng};
 
     /// The names of the columns of [`batch`].
@@ -176,6 +179,36 @@ mod tests {
     #[test]
     fn returns_nothing_for_a_linear_function() {
         assert!(largest_error(&batch(|[a, b, ..]| 2.0 * a - b + 1.0)).is_none());
+    }
+
+    #[test]
+    fn uses_the_value_of_a_trunk_expression_as_a_column() {
+        // The output is `t0 * x * z + 2 * z` with `t0 = root(x + 5, 2)`.
+        // No sum of products of `x` and `z` alone is equal to it.
+        let rows: Vec<String> = (0..40)
+            .map(|i| {
+                let (x, z) = (f64::from(i % 8) - 3.5, f64::from(i / 8) - 2.0);
+                format!("{x},{z},{}", (x + 5.0).sqrt() * x * z + 2.0 * z)
+            })
+            .collect();
+        let options = CsvOptions {
+            outputs: vec!["y".to_string()],
+            ..CsvOptions::default()
+        };
+        let text = format!("x,z,y\n{}", rows.join("\n"));
+        let table = read_csv(text.as_bytes(), &options).unwrap();
+        let candidate = Candidate::parse("t0 = root(x + 5, 2)\ny = t0", &table).unwrap();
+        let evaluation = Evaluation::new(&table);
+        let batches = evaluation.batches(&candidate).unwrap();
+        let mut rng = SearchRng::seed_from_u64(2);
+        let node = expressions(&batches[0], &mut rng)
+            .into_iter()
+            .next()
+            .unwrap();
+        assert!(uses_variable(&node, "t0"), "{node}");
+        let values = all_values(&node, &batches[0]).unwrap();
+        let errors = values.iter().zip(batches[0].targets().unwrap());
+        assert!(errors.fold(0.0, |m: f64, (v, y)| m.max((v - y).abs())) < 1e-9);
     }
 
     #[test]
