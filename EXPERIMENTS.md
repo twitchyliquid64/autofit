@@ -184,6 +184,30 @@ new result here, with the problems, the seeds, the rounds and the numbers.
   this step and 36 of 48 without. `tune_thresholds` of minicas 0.5.4 finds
   a threshold one row from the correct position; `three_slopes` went from
   8 to 16 of 16 seeds (40 rounds).
+- **The limit of the trunk (`max_trunk`) in a long run.** At the limit,
+  `Hoist` returns nothing, and `Share`, `Reuse` and `Geometry` use only
+  the present trunk expressions. A trunk expression leaves the trunk only
+  when no output uses it. A temporary example ran each search for 120
+  rounds with no stop at the target, and counted the trunk expressions of
+  each member after 30, 60 and 120 rounds.
+  `lennard_jones_pair`, `pair_forcefield`, `pair_forcefield_of_distance`,
+  `two_outputs_with_a_shared_ratio`, `three_outputs_with_a_shared_root`,
+  `two_outputs_with_two_shared_parts` and
+  `noisy_solution_of_two_equations`, 4 seeds, limits of 4 and 12: each
+  run was the same with both limits. No member had 4 trunk expressions,
+  and at most 1% of the members had 3. The limit of 4 thus has no effect
+  on the problems, which need at most 2 trunk expressions.
+  `two_outputs_with_two_shared_parts` and
+  `two_outputs_with_a_shared_root_of_a_ratio`, 8 seeds, limits of 1, 2
+  and 3: on the first problem, which needs 2 trunk expressions, the
+  members with 2 or more trunk expressions after 120 rounds were 6% with
+  a limit of 2 and 20% with a limit of 3 (39% with a limit of 4 and 4
+  seeds). The recovery was 0, 1 and 1 of 8, and the median loss was
+  1.1e-5 to 1.2e-5. On the second problem, which needs 1, the recovery
+  was 3, 3 and 4 of 8. A limit equal to the necessary number thus
+  decreases the members that have that number, but the test is too small
+  to show an effect on the recovery. No problem needs more than 2 trunk
+  expressions, so the problems cannot measure a larger limit.
 
 ### Selection and weights
 
