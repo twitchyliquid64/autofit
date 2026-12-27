@@ -132,8 +132,9 @@ struct Pull {
     curvature: f64,
 }
 
-/// Returns a batch of the input columns with a target for the trunk
-/// expression at `index`, or `None` if no output depends on it.
+/// Returns the target of the trunk expression at `index` and the weight of
+/// the target, for each row of the table. Returns `None` if no output
+/// depends on the trunk expression.
 ///
 /// The table has no targets for a trunk expression, so the errors of the
 /// outputs give them. The backward pass of each output gives the
@@ -143,16 +144,12 @@ struct Pull {
 /// damping `m`, this is `(curvature + m) * (d - gradient / (curvature +
 /// m))^2` plus a constant. The target is thus `t + gradient / (curvature +
 /// m)`, and the row has the weight `curvature + m`.
-///
-/// A batch has no weights, so the function draws the rows in proportion
-/// to their weights. The squared error over the batch is then in
-/// proportion to the first-order model of the loss of the candidate.
-fn trunk_batch(
+pub(super) fn trunk_targets(
     index: usize,
     candidate: &Candidate,
     batches: &[Batch],
     evaluation: &Evaluation,
-) -> Option<Batch> {
+) -> Option<(Vec<f64>, Vec<f64>)> {
     let rows = evaluation.inputs().sample_count();
     let name = trunk_name(index);
     let pulls = candidate
@@ -198,13 +195,30 @@ fn trunk_batch(
         .zip(pulls.iter().zip(&weights))
         .map(|(value, (pull, weight))| value.map(|v| v + pull.gradient / weight))
         .collect::<Option<Vec<_>>>()?;
+    Some((targets, weights))
+}
+
+/// Returns a batch of the input columns with a target for the trunk
+/// expression at `index`, or `None` if no output depends on it. See
+/// [`trunk_targets`].
+///
+/// A batch has no weights, so the function draws the rows in proportion
+/// to their weights. The squared error over the batch is then in
+/// proportion to the first-order model of the loss of the candidate.
+fn trunk_batch(
+    index: usize,
+    candidate: &Candidate,
+    batches: &[Batch],
+    evaluation: &Evaluation,
+) -> Option<Batch> {
+    let (targets, weights) = trunk_targets(index, candidate, batches, evaluation)?;
     // An overflow can make a target or the sum of the weights infinite.
     // The trunk expression then has no batch.
     evaluation
         .inputs()
         .clone()
         .with_targets(targets)
-        .and_then(|batch| batch.resample(&weights, rows))
+        .and_then(|batch| batch.resample(&weights, weights.len()))
         .ok()
 }
 

@@ -574,6 +574,19 @@ new result here, with the problems, the seeds, the rounds and the numbers.
   runs. The sum of the median times went from 404 s to 415 s.
   `solution_of_two_equations` did not change (4 of 16).
 
+- **`Shapes` on a trunk expression.** `Shapes` changed only outputs, so
+  the shapes that no other strategy has (the sum of hinges, the sum of
+  products, the power law, the scaled term) did not apply to a trunk
+  expression. `Shapes` now chooses a random output or trunk expression.
+  For a trunk expression it uses the first-order targets and the weights
+  of `trunk_targets`. 23 problems with a trunk, 16 seeds, 40 rounds: 243
+  of 368 before, 246 after. The 5 most difficult of them with seeds from
+  17: 35 of 80 before, 33 after. The recovery did not change.
+  `two_outputs_with_two_shared_parts` took about 16 s for each run and
+  not 10 s in both tests; the other times changed in both directions.
+  The change stays so that each strategy that fits the data applies to
+  the outputs and to the trunk expressions in the same way.
+
 ### Code structure
 
 - **One least squares fit (`LinearFit`).** `trunk::affine_fit`,

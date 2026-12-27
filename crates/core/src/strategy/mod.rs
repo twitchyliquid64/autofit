@@ -477,7 +477,7 @@ impl Offspring {
 }
 
 /// Returns the new candidates of the strategy for the member, or none if
-/// the strategy does not apply to the member. `Shapes`, `Mutation` and
+/// the strategy does not apply to the member. `Mutation` and
 /// `Crossover` change a random output. `Hoist`, `Share`, `Reuse` and
 /// `Geometry` change the trunk. Each other strategy
 /// changes a random output or trunk expression.
@@ -504,7 +504,7 @@ pub(crate) fn propose(
         StrategyKind::Dependence => dependence::propose(candidate, site(rng), ctx, rng),
         StrategyKind::Ratio => ratio::propose(member, site(rng), ctx, rng),
         StrategyKind::Pieces => pieces::propose(member, site(rng), ctx, rng),
-        StrategyKind::Shapes => shapes::propose(member, output(rng), ctx, rng),
+        StrategyKind::Shapes => shapes::propose(member, site(rng), ctx, rng),
         StrategyKind::Linearize => reshape::linearize(candidate, site(rng), ctx, rng),
         StrategyKind::Step => reshape::step(candidate, site(rng), ctx, rng),
         StrategyKind::Snap => snap::propose(candidate, site(rng), ctx).map(one),
@@ -948,6 +948,29 @@ mod tests {
         });
         let table = table("a,b,y", rows);
         let (member, results) = run(StrategyKind::Shapes, &table, "y = a / (b + 1)", &[], 0..60);
+        assert!(member.loss().total() > 1e-3);
+        assert!(best_loss(&results) < 1e-9, "{}", best_loss(&results));
+    }
+
+    #[test]
+    fn shapes_finds_a_part_of_a_trunk_expression() {
+        let rows = (0..100).map(|i| {
+            let a = f64::from(i * 37 % 100) / 50.0 + 0.3;
+            let b = f64::from(i) / 50.0 + 0.3;
+            vec![a, b, 2.0 * a / (1.0 + (a * b).sqrt()) + 1.0]
+        });
+        let table = table("a,b,y", rows);
+        let start = "t0 = a / (b + 1)\ny = 2 * t0 + 1";
+        let (member, results) = run_where(
+            StrategyKind::Shapes,
+            &table,
+            start,
+            &[],
+            0..60,
+            |member, changed| {
+                member.outputs() == changed.outputs() && member.trunk() != changed.trunk()
+            },
+        );
         assert!(member.loss().total() > 1e-3);
         assert!(best_loss(&results) < 1e-9, "{}", best_loss(&results));
     }

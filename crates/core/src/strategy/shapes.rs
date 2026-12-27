@@ -1,16 +1,22 @@
-//! The `Shapes` strategy: replace a part of an output with an expression of
-//! the shape that fits best.
+//! The `Shapes` strategy: replace a part of an output or of a trunk
+//! expression with an expression of the shape that fits best.
 //!
-//! The rest of the output gives the values that the part must have. If the
-//! output is `a / s`, then `s` must be `a / y` in each row. The strategy
+//! The rest of the expression gives the values that the part must have. If
+//! the output is `a / s`, then `s` must be `a / y` in each row. The strategy
 //! calculates these values, fits an expression of each shape to them, and
 //! compares the results on rows that the fits do not use.
+//!
+//! The table has no targets for a trunk expression. The strategy uses the
+//! targets and the weights of [`trunk_targets`] for it.
+
+use std::borrow::Cow;
 
 use minicas::core::ast::Node;
 use minicas::stats::{Batch, BlockEvaluator, Pass, Program};
 use rand::RngExt;
 
 use super::shape::{Shape, node_cost};
+use super::site::trunk_targets;
 use super::{Context, Offspring, Site};
 use crate::candidate::{Candidate, Scored, trunk_name};
 use crate::evaluate::{all_values, values};
@@ -98,7 +104,8 @@ impl Solution {
 }
 
 /// Returns the values that the part must have, and the weight of each row.
-/// `present` is the expression that the part has at present.
+/// `present` is the expression that the part has at present. `batch` has
+/// one row for each row of the table.
 ///
 /// The function solves `output = target` for the part in each row with
 /// Newton's method, from the present value of the part. If a row has no
@@ -119,11 +126,13 @@ fn needed(
     let targets = batch.targets()?;
     let start = all_values(present, batch)?;
     let name = trunk_name(PART);
+    // The batch of an output has the value of each trunk expression. The
+    // batch of a trunk expression has only the inputs.
     let columns: Vec<(String, Vec<f64>)> = (0..candidate.trunk().len())
         .map(trunk_name)
-        .map(|name| Some((name.clone(), batch.column(&name)?.to_vec())))
-        .chain([Some((name.clone(), start.clone()))])
-        .collect::<Option<_>>()?;
+        .filter_map(|name| Some((name.clone(), batch.column(&name)?.to_vec())))
+        .chain([(name.clone(), start.clone())])
+        .collect();
     let batch = ctx.evaluation.table().batch_for(None, &columns).ok()?;
     let program = Program::new(output);
     let constants: Vec<f64> = program
@@ -181,26 +190,82 @@ fn needed(
     )
 }
 
+/// The targets of the expression at a site, with one row for each row of
+/// the table.
+struct Targets<'a> {
+    /// The batch with the columns that the expression can use and the
+    /// targets.
+    batch: Cow<'a, Batch>,
+    /// The weight of the squared error of each row.
+    weights: Vec<f64>,
+    /// The variance of the targets, for the weights.
+    variance: f64,
+}
+
+impl<'a> Targets<'a> {
+    /// Returns the targets of the expression at the site, or `None` if the
+    /// site is a trunk expression that no output depends on.
+    fn new(
+        site: Site,
+        candidate: &Candidate,
+        batches: &'a [Batch],
+        ctx: &Context<'_>,
+    ) -> Option<Self> {
+        match site {
+            Site::Output(index) => Some(Self {
+                batch: Cow::Borrowed(&batches[index]),
+                weights: vec![1.0; batches[index].sample_count()],
+                variance: ctx.evaluation.variances()[index],
+            }),
+            Site::Trunk(index) => {
+                let (targets, weights) = trunk_targets(index, candidate, batches, ctx.evaluation)?;
+                let total: f64 = weights.iter().sum();
+                let pairs = || targets.iter().zip(&weights);
+                let mean = pairs().map(|(t, w)| t * w).sum::<f64>() / total;
+                let variance = pairs().map(|(t, w)| w * (t - mean).powi(2)).sum::<f64>() / total;
+                let batch = ctx.evaluation.inputs().clone().with_targets(targets).ok()?;
+                Some(Self {
+                    batch: Cow::Owned(batch),
+                    weights,
+                    // A variance of zero is 1, as for an output.
+                    variance: if variance > 0.0 { variance } else { 1.0 },
+                })
+                .filter(|targets| targets.variance.is_finite())
+            }
+        }
+    }
+}
+
 /// Returns candidates where the best expression of a shape replaces a random
-/// part of the output at `index`, or is added to the output. The candidates
-/// are in the order of their score on the test rows. The strategy does not
-/// compare them with the output: the other constants of the output often
-/// must change with the new part, and only the fit of the constants after
-/// the strategy changes them.
+/// part of the expression at the site, or is added to the expression. The
+/// candidates are in the order of their score on the test rows. The strategy
+/// does not compare them with the expression: the other constants of the
+/// candidate often must change with the new part, and only the fit of the
+/// constants after the strategy changes them.
 pub(super) fn propose(
     member: &Scored,
-    index: usize,
+    site: Site,
     ctx: &Context<'_>,
     rng: &mut SearchRng,
 ) -> Option<Vec<Offspring>> {
     let candidate = member.candidate();
-    let node = &candidate.outputs()[index];
+    let node = site.node(candidate);
     let batches = ctx.evaluation.batches(candidate).ok()?;
-    let batch = &batches[index];
-    let stats = member.analysis.stats(index, candidate, ctx.evaluation);
-    let focus = Focus::of(stats, ctx.options.focus);
+    let Targets {
+        batch,
+        weights: row_weights,
+        variance,
+    } = Targets::new(site, candidate, &batches, ctx)?;
+    let batch = batch.as_ref();
+    let stats = site.stats(member, ctx.evaluation)?;
+    let focus = Focus::of(&stats, ctx.options.focus);
     let (output, present) = with_part(node, focus.as_ref(), rng)?;
-    let (needed, weights) = needed(&output, &present, batch, candidate, ctx)?;
+    let (needed, slopes) = needed(&output, &present, batch, candidate, ctx)?;
+    let weights: Vec<f64> = slopes
+        .iter()
+        .zip(&row_weights)
+        .map(|(s, w)| s * w)
+        .collect();
     let targets = batch.targets()?;
     let test: Vec<bool> = weights
         .iter()
@@ -220,16 +285,21 @@ pub(super) fn propose(
         .with_targets(needed)
         .and_then(|batch| batch.resample(&fit_weights, rows))
         .ok()?;
-    let scale = 1.0
-        / (test.iter().filter(|test| **test).count() as f64 * ctx.evaluation.variances()[index]);
+    let test_weight: f64 = row_weights
+        .iter()
+        .zip(&test)
+        .filter(|(_, test)| **test)
+        .map(|(weight, _)| weight)
+        .sum();
+    let scale = 1.0 / (test_weight * variance);
     let score = |node: &Node| -> Option<f64> {
         let loss = values(node, batch)
             .into_iter()
             .zip(targets)
-            .zip(&test)
-            .filter(|(_, test)| **test)
-            .try_fold(0.0, |sum, ((value, y), _)| {
-                Some(sum + scale * (value? - y).powi(2))
+            .zip(test.iter().zip(&row_weights))
+            .filter(|(_, (test, _))| **test)
+            .try_fold(0.0, |sum, ((value, y), (_, weight))| {
+                Some(sum + scale * weight * (value? - y).powi(2))
             })?;
         loss.is_finite().then_some(loss + node_cost(node))
     };
@@ -249,5 +319,5 @@ pub(super) fn propose(
         .into_iter()
         .map(|(_, node)| node)
         .take(ctx.options.proposals_per_strategy);
-    Some(Site::Output(index).offspring(candidate, best))
+    Some(site.offspring(candidate, best))
 }
