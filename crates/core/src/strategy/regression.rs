@@ -366,6 +366,32 @@ impl Regression {
         )
     }
 
+    /// Returns all features, without those that explain little. Each step
+    /// removes every feature whose removal decreases the explained sum of
+    /// squares by at most `limit`, until a step removes no feature.
+    ///
+    /// A step removes many features with one inverse, so the function is
+    /// fast for many features. [`Self::reduced`] removes one feature in
+    /// each step, which is more exact if two features are almost equal.
+    pub(super) fn pruned(&self, limit: f64) -> Option<Vec<usize>> {
+        let all: Vec<usize> = (0..self.features.len()).collect();
+        // The matrix of all features must be positive definite.
+        inverse_cholesky(&self.matrix(&all))?;
+        std::iter::successors(Some(all), |selected| {
+            let inverse = inverse_cholesky(&self.matrix(selected))?;
+            let right: Vec<f64> = selected.iter().map(|&i| self.moments[i]).collect();
+            let kept: Vec<usize> = selected
+                .iter()
+                .zip(&inverse)
+                .enumerate()
+                .filter(|(j, (_, row))| dot(row, &right).powi(2) / row[*j] > limit)
+                .map(|(_, (i, _))| *i)
+                .collect();
+            (kept.len() < selected.len()).then_some(kept)
+        })
+        .last()
+    }
+
     /// Returns the matrix of the regression with the selected features, with
     /// the ridge on the diagonal.
     fn matrix(&self, selected: &[usize]) -> Vec<Vec<f64>> {
@@ -441,6 +467,12 @@ mod tests {
     #[test]
     fn reduced_keeps_a_small_feature_above_the_limit() {
         assert_eq!(regression().reduced(1e-12), Some(vec![0, 1, 2]));
+    }
+
+    #[test]
+    fn pruned_removes_each_feature_that_explains_little() {
+        assert_eq!(regression().pruned(1e-3), Some(vec![0, 1]));
+        assert_eq!(regression().pruned(1e-12), Some(vec![0, 1, 2]));
     }
 
     #[test]

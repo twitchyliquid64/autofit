@@ -119,6 +119,7 @@ crates/core/src/
     fit.rs thresholds.rs prune.rs redundancy.rs affine.rs split.rs
     dependence.rs ratio.rs pieces.rs shapes.rs snap.rs mutation.rs
     hinges.rs     a linear function plus a sum of hinges, a shape
+    products.rs   a sum of products of different columns, a shape
     crossover.rs trunk.rs similar.rs reuse.rs geometry.rs
   benches/round.rs                one round on a 1000-row table
   examples/recovery_report.rs     the recovery rate of each problem
@@ -251,7 +252,7 @@ target costs time but does not give a wrong score.
 | `Dependence` | 2 | `dependences` with each column as a regressor, each pair of category columns with the same variants (a shared table `e[a] + e[b]`), and a scale for each variant (`v * e[cat]`). |
 | `Ratio` | 1 | `p / (1 + q)` or its square root from a linear regression; such a ratio fitted to the residuals; `l + root(r, 2)`; partial fractions. A forward selection with a beam of 3 picks 2 to 4 terms. It compares the selections of a ratio by the squared error of the ratio, and not by the linear regression, which a divisor near zero can satisfy. The part with roots (`root(x, 2)`, `root(x, 3)`, `root(x * z, 2)` in the terms) is only a shape of the scan and of `Shapes`. A ratio whose divisor leads with a product of two columns and not with 1 (`p / (x * z + q)`, for a divisor with no constant such as `a * d - b * c`) is also only such a shape. |
 | `Pieces` | 0.2 | `q + max(d, 0)`, `q + min(d, 0)` or `q + {d if v < a; otherwise 0}`, with short polynomials `q` and `d`. A condition can be on one column, or on the sum, difference or product of two. A limit can have a column `w` as a factor. |
-| `Shapes` | 1 | Replaces a part of an output with an unknown, finds its values with Newton's method, and fits the shapes of `Ratio`, `Pieces`, the power law, the scaled term `e[c] * g(x)` and the sum of hinges to them. Orders the best result of each shape by its score on 25% of the rows that the fits do not use, and does not compare it with the output before the fit of the constants. |
+| `Shapes` | 1 | Replaces a part of an output with an unknown, finds its values with Newton's method, and fits the shapes of `Ratio`, `Pieces`, the power law, the scaled term `e[c] * g(x)`, the sum of hinges and the sum of products to them. Orders the best result of each shape by its score on 25% of the rows that the fits do not use, and does not compare it with the output before the fit of the constants. |
 | `Linearize` | 0.3 | Replaces a nonlinear operation with a linear function of an operand, if their squared correlation is at least 0.9. |
 | `Step` | 0.3 | Replaces nested `min` and `max` with a condition, if it explains at least 90% of their variance. |
 | `Snap` | 1 | `snap_constants`. The post-processing fits again, so a snapped constant stays only where the data fits it exactly. |
@@ -297,6 +298,24 @@ columns. It is only a shape of the scan and of `Shapes`.
 - The simplification does not write `a + max(b - a, 0)` as `max(a, b)`,
   so the expression has more nodes than a form with nested `min` and
   `max` (about 6 more for the range of three columns).
+
+### The sum of products (`strategy/products.rs`)
+
+- The shape is a constant plus terms `c * x`, `c * x * z` and
+  `c * x * z * w`, where the columns of a term are different. A
+  determinant has this shape. It is a shape of the scan and of `Shapes`.
+- One linear regression on all such terms gives the constants, with at
+  most 512 rows. It uses at most 9 columns (130 terms), and fewer if the
+  rows are fewer than 2 for each term. If the table has more columns, the
+  columns are a random selection.
+- `Regression::pruned` then removes, in one step, each term whose removal
+  increases the loss by at most a limit, and repeats the step until it
+  removes no term. The limits are 1e-3 and 1e-6 of the variance of the
+  targets, and each gives one expression.
+- The shape returns no expression without a product, and no expression
+  with more than 10 terms.
+- The forward selection of `Ratio` does not find these sums: its terms
+  have no product of three columns, and a proposal has at most 4 terms.
 
 ### Random edits (`mutate.rs`)
 
@@ -387,7 +406,8 @@ each category input. A seed candidate uses the same kind of seed for each
 output. Then 3 random mutations of random seeds, until the population has
 `capacity / 2` members or 10 × capacity attempts are used. The scan of the
 shapes (`strategy/scan.rs`) adds at most 6 candidates. It fits each shape
-of `Ratio` and `Pieces`, the power law and the sum of hinges to the targets, and also tries to remove an outer
+of `Ratio` and `Pieces`, the power law, the sum of hinges and the sum of
+products to the targets, and also tries to remove an outer
 operation (a power with one of 8 exponents, such as 1/2, 3/2 or -1, or a
 product or quotient with a column). It
 accepts only a loss of at most 1e-6 on the 25% of the rows that the fit

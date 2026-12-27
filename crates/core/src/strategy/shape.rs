@@ -6,7 +6,7 @@ use minicas::core::ast::Node;
 use minicas::stats::Batch;
 
 use super::power::Exponent;
-use super::{hinges, pieces, power, ratio, scaled};
+use super::{hinges, pieces, power, products, ratio, scaled};
 use crate::expr::node_count;
 use crate::rng::SearchRng;
 
@@ -53,11 +53,13 @@ pub(super) enum Shape {
     Scaled,
     /// A linear function plus a sum of hinges.
     Hinges,
+    /// A sum of products of at most three different columns.
+    Products,
 }
 
 impl Shape {
     /// Every shape, in a fixed order.
-    pub(super) const ALL: [Shape; 11] = [
+    pub(super) const ALL: [Shape; 12] = [
         Shape::Ratio(ratio::Kind::Ratio),
         Shape::Ratio(ratio::Kind::SumAndRoot),
         Shape::Ratio(ratio::Kind::Fractions),
@@ -69,6 +71,7 @@ impl Shape {
         Shape::Power,
         Shape::Scaled,
         Shape::Hinges,
+        Shape::Products,
     ];
 
     /// Returns expressions of the shape that approximate the targets.
@@ -79,6 +82,7 @@ impl Shape {
             Self::Power => power::expressions(batch, rng),
             Self::Scaled => scaled::expressions(batch),
             Self::Hinges => hinges::expressions(batch, rng),
+            Self::Products => products::expressions(batch, rng),
         }
     }
 }

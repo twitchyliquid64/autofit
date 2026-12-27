@@ -552,6 +552,28 @@ new result here, with the problems, the seeds, the rounds and the numbers.
   items of the second row are not all necessary. They stay until a test
   with more seeds.
 
+- **A sum of products as a shape.** The best models of the 18 problems
+  that did not recover with 4 seeds and 40 rounds were of three kinds.
+  For 6 problems the objective prefers a shorter model (a negative gap):
+  `pair_forcefield` and `pair_forcefield_of_distance` return only the
+  Coulomb term, `rectangles_in_a_grid` returns `pow(0.537 * n * m + 1.7,
+  2)`. For 7 problems the outer structure is correct and a smooth
+  expression is in the place of an inner part: `nesting_of_depth_4` has a
+  linear function in the place of `root(a / (1 + b) + c, 2)`. For 3
+  problems the model is far from the formula:
+  `determinant_of_3_columns` (loss 0.37), `solution_of_two_equations`
+  (0.54) and `median_of_three_ratios` (0.1). The determinant is a sum of
+  6 products of three columns, and no regression had such terms or more
+  than 4 terms. The new shape of the scan and of `Shapes` is one
+  regression on 1, each column and each product of two or three
+  different columns, and then the removal of the terms with no effect.
+  16 seeds, 40 rounds: `determinant_of_3_columns` went from 0 to 16 of
+  16, in the first round. The 14 problems that recover in part: 120 of
+  224 before, 127 after. All 163 problems, 4 seeds: 550 of 652 before,
+  562 after; without the determinant no problem changes by more than 2
+  runs. The sum of the median times went from 404 s to 415 s.
+  `solution_of_two_equations` did not change (4 of 16).
+
 ### Code structure
 
 - **One least squares fit (`LinearFit`).** `trunk::affine_fit`,

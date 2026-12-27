@@ -10,6 +10,7 @@ mod hinges;
 mod mutation;
 mod pieces;
 mod power;
+mod products;
 mod prune;
 mod ratio;
 mod redundancy;
