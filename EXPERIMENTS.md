@@ -767,6 +767,27 @@ new result here, with the problems, the seeds, the rounds and the numbers.
   A noisy copy has a target of 3 times the loss of the true model, so a
   recovered run can have an approximation of an inner part.
 
+- **A relative cost of the nodes in the comparisons of the strategies.**
+  The scan, `Shapes`, `Reuse` and the ratio of two sums of products
+  compare expressions by the loss plus 1e-3 for each node. A test used
+  the form of the objective, `loss * (1 + r * nodes) + f * nodes`, in
+  these comparisons. The 14 nested and noisy problems, 16 seeds, 40
+  rounds:
+
+  | Cost in the strategies | Recovered of 224 |
+  |---|---|
+  | `r` 0, `f` 1e-3 (selected) | 181 |
+  | `r` 0.1, `f` 1e-5 | 172 |
+  | `r` 0.1, `f` 1e-4 | 181 |
+  | `r` 0, `f` 1e-4 | 177 |
+
+  With the smallest cost, `root_plus_ratio` went from 16 to 10 of 16 and
+  `condition_with_a_limited_ratio` from 10 to 6: the comparison then
+  selects larger expressions of a shape, and each run takes longer. No
+  problem with noise changed. The cost stays 1e-3 for each node. These
+  comparisons select the proposals of a strategy, and the objective then
+  decides which ones stay.
+
 ### Code structure
 
 - **One least squares fit (`LinearFit`).** `trunk::affine_fit`,
