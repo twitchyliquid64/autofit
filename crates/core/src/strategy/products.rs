@@ -6,12 +6,21 @@
 //! then removes the terms that explain almost nothing. The forward
 //! selection of `Ratio` does not find these sums, because it has no
 //! products of three columns and proposes at most 4 terms.
+//!
+//! The second shape of the module is a ratio `p / (l + q)` of two such
+//! sums with products of at most two columns, where `l` is one term with
+//! the constant 1. The solution of two linear equations has this shape.
+//! The equation `y = p / (l + q)` is the same as `y * l = p - y * q`,
+//! which is linear in the constants. The shape solves one regression for
+//! each term `l` and returns the ratio with the smallest error.
 
-use minicas::core::ast::Node;
+use minicas::core::ast::{Binary, Node};
 use minicas::stats::Batch;
 
 use super::regression::{Feature, Regression, Term, Use};
 use super::sample::{Column, random_subset, real_columns, select, spaced_rows};
+use super::shape::node_cost;
+use crate::evaluate::all_values;
 use crate::rng::SearchRng;
 
 /// The largest number of columns of the regression. 9 columns give 130
@@ -27,6 +36,28 @@ const MAX_TERMS: usize = 10;
 /// The parts of the variance of the targets below which the shape removes
 /// a term. Each value gives one expression.
 const REMOVE_LIMITS: [f64; 2] = [1e-3, 1e-6];
+
+/// The largest number of columns of the regressions of a ratio. 6 columns
+/// give 22 terms, and 43 features for each leading term.
+const MAX_RATIO_COLUMNS: usize = 6;
+
+/// The largest number of rows of the regressions of a ratio.
+const MAX_RATIO_ROWS: usize = 192;
+
+/// The largest squared error of a ratio that the shape returns, as a part
+/// of the variance of the targets. A ratio of two sums with many terms
+/// approximates each smooth function, and such an approximation takes the
+/// place of a better expression of a different shape.
+const MAX_RATIO_LOSS: f64 = 1e-8;
+
+/// The largest number of columns in a term of a ratio.
+const RATIO_TERM_SIZE: usize = 2;
+
+/// Returns the number of terms of a ratio for the number of columns: 1,
+/// each column and each pair.
+fn ratio_term_count(columns: usize) -> usize {
+    1 + columns + columns * columns.saturating_sub(1) / 2
+}
 
 /// Returns the number of terms of the regression for the number of
 /// columns: 1, each column, each pair and each group of three.
@@ -114,6 +145,94 @@ pub(super) fn expressions(batch: &Batch, rng: &mut SearchRng) -> Vec<Node> {
         })
         .iter()
         .filter_map(|selected| regression.sum(selected, Use::Alone, 1.0))
+        .collect()
+}
+
+/// Returns the sum of the squares of the differences from the mean.
+fn sum_of_squares(values: &[f64]) -> f64 {
+    let mean = values.iter().sum::<f64>() / values.len().max(1) as f64;
+    values.iter().map(|v| (v - mean).powi(2)).sum()
+}
+
+/// Returns the ratios `p / (l + q)` for the leading term at `lead`, one for
+/// each value of [`REMOVE_LIMITS`]. `p` and `q` are sums of the terms, and
+/// `q` does not have the leading term. The list has no ratio whose `p` or
+/// `q` has no term, and no ratio with more than [`MAX_TERMS`] terms.
+fn ratios_with_lead(terms: &[Term], lead: usize, targets: &[f64]) -> Vec<Node> {
+    let negative: Vec<f64> = targets.iter().map(|y| -y).collect();
+    let scaled: Vec<f64> = targets
+        .iter()
+        .zip(&terms[lead].values)
+        .map(|(y, l)| y * l)
+        .collect();
+    let numerator = terms
+        .iter()
+        .filter_map(|term| Feature::new(term, Use::Alone, &[]));
+    let divisor = terms
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != lead)
+        .filter_map(|(_, term)| Feature::new(term, Use::Multiplied, &negative));
+    let regression = Regression::new(numerator.chain(divisor).collect(), &scaled);
+    let variance = sum_of_squares(&scaled);
+    REMOVE_LIMITS
+        .iter()
+        .filter_map(|limit| regression.pruned(limit * variance))
+        .filter(|selected| selected.len() <= MAX_TERMS)
+        .filter_map(|selected| {
+            let p = regression.sum(&selected, Use::Alone, 1.0)?;
+            let q = regression.sum(&selected, Use::Multiplied, 1.0)?;
+            Some(Binary::div(p, terms[lead].node.clone() + q).into())
+        })
+        .collect()
+}
+
+/// Returns the best ratio of two sums of products that is almost equal to
+/// the targets, or no expression if no leading term gives a ratio with a
+/// loss of at most [`MAX_RATIO_LOSS`]. The loss is the squared error over
+/// the rows of the batch, as a part of the variance of the targets. The
+/// best ratio has the smallest sum of the loss and the cost of its nodes.
+pub(super) fn ratios(batch: &Batch, rng: &mut SearchRng) -> Vec<Node> {
+    let Some(all_targets) = batch.targets() else {
+        return Vec::new();
+    };
+    let rows: Vec<usize> = spaced_rows(batch.sample_count(), MAX_RATIO_ROWS).collect();
+    // Each leading term gives one regression with a feature for each term
+    // of `p` and of `q`. The regression needs 2 rows for each feature.
+    let count = (0..=MAX_RATIO_COLUMNS)
+        .rev()
+        .find(|columns| 4 * ratio_term_count(*columns) <= rows.len())
+        .unwrap_or(0);
+    let columns = random_subset(
+        real_columns(batch, |values| select(values, &rows)),
+        count,
+        rng,
+    );
+    if columns.is_empty() {
+        return Vec::new();
+    }
+    let terms: Vec<Term> = terms(&columns, rows.len())
+        .into_iter()
+        .filter(|(_, size)| *size <= RATIO_TERM_SIZE)
+        .map(|(term, _)| term)
+        .collect();
+    let targets = select(all_targets, &rows);
+    let variance = sum_of_squares(all_targets);
+    let score = |node: &Node| -> Option<f64> {
+        let error: f64 = all_values(node, batch)?
+            .iter()
+            .zip(all_targets)
+            .map(|(value, y)| (value - y).powi(2))
+            .sum();
+        let loss = error / variance;
+        (loss <= MAX_RATIO_LOSS).then(|| loss + node_cost(node))
+    };
+    (0..terms.len())
+        .flat_map(|lead| ratios_with_lead(&terms, lead, &targets))
+        .filter_map(|node| Some((score(&node)?, node)))
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, node)| node)
+        .into_iter()
         .collect()
 }
 
@@ -209,6 +328,50 @@ mod tests {
         let values = all_values(&node, &batches[0]).unwrap();
         let errors = values.iter().zip(batches[0].targets().unwrap());
         assert!(errors.fold(0.0, |m: f64, (v, y)| m.max((v - y).abs())) < 1e-9);
+    }
+
+    /// Returns the largest error of the ratio over the rows, or `None` if
+    /// the shape returns no ratio.
+    fn largest_ratio_error(batch: &Batch) -> Option<f64> {
+        let mut rng = SearchRng::seed_from_u64(2);
+        let node = ratios(batch, &mut rng).into_iter().next()?;
+        let values = all_values(&node, batch).unwrap();
+        let errors = values.iter().zip(batch.targets().unwrap());
+        Some(errors.fold(0.0, |m: f64, (v, y)| m.max((v - y).abs())))
+    }
+
+    /// Returns a batch with 300 random rows, the columns `a` to `f` with
+    /// values from 0.5 to 2.5, and the targets of `f`.
+    fn positive_batch(f: impl Fn(&[f64; 6]) -> f64) -> Batch {
+        let mut rng = SearchRng::seed_from_u64(1);
+        let rows: Vec<[f64; 6]> = (0..300)
+            .map(|_| [(); 6].map(|()| rng.random_range(0.5..2.5)))
+            .collect();
+        let column = |i: usize| rows.iter().map(|row| row[i]).collect::<Vec<f64>>();
+        Batch::new(NAMES.into_iter().take(6).zip((0..6).map(column)))
+            .unwrap()
+            .with_targets(rows.iter().map(f).collect())
+            .unwrap()
+    }
+
+    #[test]
+    fn finds_the_solution_of_two_equations() {
+        // The divisor is at least 1.25 for these columns.
+        let batch = positive_batch(|[a, b, c, d, e, f]| (e * d - b * f) / (a * d + b * c + 1.0));
+        assert!(largest_ratio_error(&batch).unwrap() < 1e-8);
+    }
+
+    #[test]
+    fn finds_a_ratio_with_a_divisor_that_has_no_constant() {
+        let batch = positive_batch(|[a, b, c, d, e, f]| (e * d - b * f) / (a * d + 2.0 * b * c));
+        assert!(largest_ratio_error(&batch).unwrap() < 1e-8);
+    }
+
+    #[test]
+    fn returns_no_ratio_without_targets() {
+        let batch = Batch::new([("a", vec![1.0, 2.0, 3.0])]).unwrap();
+        let mut rng = SearchRng::seed_from_u64(2);
+        assert!(ratios(&batch, &mut rng).is_empty());
     }
 
     #[test]

@@ -587,6 +587,32 @@ new result here, with the problems, the seeds, the rounds and the numbers.
   The change stays so that each strategy that fits the data applies to
   the outputs and to the trunk expressions in the same way.
 
+- **A ratio of two sums of products as a shape.**
+  `solution_of_two_equations` is `(e * d - b * f) / (a * d - b * c)`. The
+  ratio with a leading product of `Ratio` selects at most 4 terms from a
+  long list and found it in 4 of 16 runs. The new shape of the scan and
+  of `Shapes` solves `y * l = p - y * q` for each term `l` of 1, the
+  columns and the products of two columns, and removes the terms with no
+  effect. 16 seeds, 40 rounds:
+
+  | Problem | Before | Each ratio | Only a ratio with a loss of at most 1e-8 (selected) |
+  |---|---|---|---|
+  | `solution_of_two_equations` | 4 | 16 | 16 |
+  | `continued_fraction_of_depth_3` | 1 | 15 | 16 |
+  | `posterior_probability` | 10 | 16 | 16 |
+  | `different_shape_in_each_branch` | 9 | 4 | 6 |
+  | `shape_for_each_variant` | 2 | 0 | 1 |
+  | 17 problems with ratios and nesting, total of 272 | 142 | 154 | 161 |
+
+  With no limit on the loss, the ratio approximates each smooth target
+  and takes the place of other proposals of `Shapes`. With the limit,
+  32 new seeds gave `different_shape_in_each_branch` 13 before and 14
+  after, and `shape_for_each_variant` 2 and 2. All 163 problems, 4 seeds,
+  seeds from 1 and from 5: 563 and 550 of 652 before, 562 and 560 after.
+  Over both, the three problems of the table went from 8 to 24 of 24, and
+  the other problems lost 7 runs, each change at most 2 of 4. The times
+  of the problems that do not recover did not change.
+
 ### Code structure
 
 - **One least squares fit (`LinearFit`).** `trunk::affine_fit`,

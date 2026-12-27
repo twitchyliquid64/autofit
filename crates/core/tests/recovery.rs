@@ -82,6 +82,8 @@ recovery_tests! {
     mean_after_one_more_value
     largest_eigenvalue
     determinant_of_3_columns
+    solution_of_two_equations
+    continued_fraction_of_depth_3
     score_from_three_counts
     harmonic_mean_of_three
     mean_with_two_weights

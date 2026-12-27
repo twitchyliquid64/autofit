@@ -119,7 +119,8 @@ crates/core/src/
     fit.rs thresholds.rs prune.rs redundancy.rs affine.rs split.rs
     dependence.rs ratio.rs pieces.rs shapes.rs snap.rs mutation.rs
     hinges.rs     a linear function plus a sum of hinges, a shape
-    products.rs   a sum of products of different columns, a shape
+    products.rs   a sum of products of different columns, and a ratio
+                  of two such sums, two shapes
     crossover.rs trunk.rs similar.rs reuse.rs geometry.rs
   benches/round.rs                one round on a 1000-row table
   examples/recovery_report.rs     the recovery rate of each problem
@@ -252,7 +253,7 @@ target costs time but does not give a wrong score.
 | `Dependence` | 2 | `dependences` with each column as a regressor, each pair of category columns with the same variants (a shared table `e[a] + e[b]`), and a scale for each variant (`v * e[cat]`). |
 | `Ratio` | 1 | `p / (1 + q)` or its square root from a linear regression; such a ratio fitted to the residuals; `l + root(r, 2)`; partial fractions. A forward selection with a beam of 3 picks 2 to 4 terms. It compares the selections of a ratio by the squared error of the ratio, and not by the linear regression, which a divisor near zero can satisfy. The part with roots (`root(x, 2)`, `root(x, 3)`, `root(x * z, 2)` in the terms) is only a shape of the scan and of `Shapes`. A ratio whose divisor leads with a product of two columns and not with 1 (`p / (x * z + q)`, for a divisor with no constant such as `a * d - b * c`) is also only such a shape. |
 | `Pieces` | 0.2 | `q + max(d, 0)`, `q + min(d, 0)` or `q + {d if v < a; otherwise 0}`, with short polynomials `q` and `d`. A condition can be on one column, or on the sum, difference or product of two. A limit can have a column `w` as a factor. |
-| `Shapes` | 1 | Replaces a part of an output or of a trunk expression with an unknown, finds its values with Newton's method, and fits the shapes of `Ratio`, `Pieces`, the power law, the scaled term `e[c] * g(x)`, the sum of hinges and the sum of products to them. Orders the best result of each shape by its score on 25% of the rows that the fits do not use, and does not compare it with the output before the fit of the constants. For a trunk expression, the targets and the weights of the rows are those of the damped Gauss-Newton step (`trunk_targets`). |
+| `Shapes` | 1 | Replaces a part of an output or of a trunk expression with an unknown, finds its values with Newton's method, and fits the shapes of `Ratio`, `Pieces`, the power law, the scaled term `e[c] * g(x)`, the sum of hinges, the sum of products and the ratio of two sums of products to them. Orders the best result of each shape by its score on 25% of the rows that the fits do not use, and does not compare it with the output before the fit of the constants. For a trunk expression, the targets and the weights of the rows are those of the damped Gauss-Newton step (`trunk_targets`). |
 | `Linearize` | 0.3 | Replaces a nonlinear operation with a linear function of an operand, if their squared correlation is at least 0.9. |
 | `Step` | 0.3 | Replaces nested `min` and `max` with a condition, if it explains at least 90% of their variance. |
 | `Snap` | 1 | `snap_constants`. The post-processing fits again, so a snapped constant stays only where the data fits it exactly. |
@@ -321,6 +322,18 @@ columns. It is only a shape of the scan and of `Shapes`.
   expression has only the input columns.
 - The forward selection of `Ratio` does not find these sums: its terms
   have no product of three columns, and a proposal has at most 4 terms.
+- The second shape of the module is a ratio `p / (l + q)` of two such
+  sums, with products of at most two columns. `l` is one term with the
+  constant 1. The solution of two linear equations and a continued
+  fraction have this shape. `y * l = p - y * q` is linear in the
+  constants, so one regression for each term `l` gives `p` and `q`, and
+  `Regression::pruned` removes the terms with no effect. The shape uses
+  at most 6 columns (22 terms) and 192 rows.
+- The shape returns the ratio with the smallest sum of its loss and the
+  cost of its nodes, and only if the loss is at most 1e-8 of the variance
+  of the targets. Without this limit, a ratio with many terms
+  approximates each smooth function and takes the place of the
+  expressions of the other shapes.
 
 ### Random edits (`mutate.rs`)
 

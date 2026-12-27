@@ -55,11 +55,13 @@ pub(super) enum Shape {
     Hinges,
     /// A sum of products of at most three different columns.
     Products,
+    /// A ratio of two sums of products of at most two different columns.
+    ProductRatio,
 }
 
 impl Shape {
     /// Every shape, in a fixed order.
-    pub(super) const ALL: [Shape; 12] = [
+    pub(super) const ALL: [Shape; 13] = [
         Shape::Ratio(ratio::Kind::Ratio),
         Shape::Ratio(ratio::Kind::SumAndRoot),
         Shape::Ratio(ratio::Kind::Fractions),
@@ -72,6 +74,7 @@ impl Shape {
         Shape::Scaled,
         Shape::Hinges,
         Shape::Products,
+        Shape::ProductRatio,
     ];
 
     /// Returns expressions of the shape that approximate the targets.
@@ -83,6 +86,7 @@ impl Shape {
             Self::Scaled => scaled::expressions(batch),
             Self::Hinges => hinges::expressions(batch, rng),
             Self::Products => products::expressions(batch, rng),
+            Self::ProductRatio => products::ratios(batch, rng),
         }
     }
 }
