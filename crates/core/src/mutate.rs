@@ -141,6 +141,23 @@ fn periodic(rng: &mut SearchRng, operand: Node) -> Node {
     }
 }
 
+/// The probability that a random operation is a remainder.
+const REMAINDER_PROBABILITY: f64 = 0.05;
+
+/// Returns a random divisor of a remainder: a whole number from 2 to 12
+/// (75%) or a real variable (25%). If there is no real variable, the
+/// divisor is a whole number.
+///
+/// The loss is not continuous in a divisor, so the fit of the constants
+/// does not find it. Most tables with a remainder have a divisor that is a
+/// small whole number, such as 2, 7 or 12.
+fn random_divisor(rng: &mut SearchRng, variables: &Variables) -> Node {
+    match variables.reals.choose(rng) {
+        Some(name) if rng.random_bool(0.25) => Node::var(name.as_str()),
+        _ => Node::constant(rng.random_range(2..=12)),
+    }
+}
+
 /// Returns a random expression with at most `depth` levels of operations
 /// above the leaves. If the expression is a constant, it is a constant for
 /// the role.
@@ -160,6 +177,10 @@ fn random_expression(
     if rng.random_bool(PERIODIC_PROBABILITY) {
         let operand = term(rng);
         return periodic(rng, operand);
+    }
+    if rng.random_bool(REMAINDER_PROBABILITY) {
+        let dividend = term(rng);
+        return Binary::rem(dividend, random_divisor(rng, variables)).into();
     }
     match rng.random_range(0..9) {
         0 => Binary::add(term(rng), term(rng)).into(),
@@ -243,10 +264,13 @@ enum Edit {
     WrapLimit,
     /// Replace a subexpression `e` with `sin(c * e)` or `cos(c * e)`.
     WrapPeriodic,
+    /// Replace a subexpression `e` with `rem(e, d)`, where `d` is a whole
+    /// number from 2 to 12 or a random real variable.
+    WrapRemainder,
 }
 
 /// Every kind of edit.
-const EDITS: [Edit; 11] = [
+const EDITS: [Edit; 12] = [
     Edit::ReplaceSubtree,
     Edit::ChangeOperator,
     Edit::WrapNonlinear,
@@ -258,6 +282,7 @@ const EDITS: [Edit; 11] = [
     Edit::MultiplyEmbedding,
     Edit::WrapLimit,
     Edit::WrapPeriodic,
+    Edit::WrapRemainder,
 ];
 
 /// Returns the integer value of the constant node, or `None` if the node is
@@ -289,6 +314,9 @@ impl Edit {
             // No strategy adds a sine or a cosine. The weight is about 10%
             // of the sum of the weights.
             Self::WrapPeriodic => 1.5,
+            // About 3% of the sum of the weights. The edit helps only if
+            // its divisor is the divisor of the formula.
+            Self::WrapRemainder => 0.5,
         }
     }
 
@@ -393,6 +421,9 @@ impl Edit {
                 // The fit changes the factor, which sets the period.
                 let operand = scaled(rng, target.clone());
                 Some(periodic(rng, operand))
+            }),
+            Self::WrapRemainder => edit_random_real(rng, node, focus, |rng, target| {
+                Some(Binary::rem(target.clone(), random_divisor(rng, variables)).into())
             }),
             Self::MultiplyEmbedding => edit_random_real(rng, node, focus, |rng, target| {
                 Some(Binary::mul(target.clone(), random_embedding(rng, variables)?).into())
@@ -655,6 +686,19 @@ mod tests {
             let unary = n.as_unary().expect("the node is a unary operation");
             assert_eq!(without_scale(unary.operand()), &x());
         });
+    }
+
+    #[test]
+    fn wrap_remainder_divides_by_a_whole_number_or_a_variable() {
+        let results = results(Edit::WrapRemainder, "x");
+        results.iter().for_each(|n| {
+            let (op, dividend, divisor) = operation(n);
+            assert_eq!((op, dividend), (BinaryOp::Rem, &x()));
+            let whole = integer(divisor).is_some_and(|d| (2..=12).contains(&d));
+            assert!(whole || divisor.as_var().is_some(), "{n}");
+        });
+        assert!(results.iter().any(|n| operation(n).2.as_var().is_some()));
+        assert!(results.iter().any(|n| operation(n).2.as_const().is_some()));
     }
 
     #[test]

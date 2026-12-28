@@ -44,8 +44,8 @@ re-exports `minicas`.
   It parses from text (`"2 * x + 1".parse::<Node>()`) and prints with
   `Display`. Constants are exact rationals.
 - Operators: `UnaryOp::{Negate, Abs, Sin, Cos}`; `BinaryOp::{Add, Sub, Mul,
-  Div, Pow, Root, Min, Max, Cmp(..), PlusOrMinus}`. The operand of a sine
-  or a cosine is in radians. There is **no** `exp` or `log`. autofit never
+  Div, Pow, Root, Min, Max, Rem, Cmp(..), PlusOrMinus}`. The operand of a
+  sine or a cosine is in radians. `rem(a, b)` is `a - b * floor(a / b)`. There is **no** `exp` or `log`. autofit never
   generates `PlusOrMinus`, because it has two values.
 - `Piecewise`: text form `{a if x < 1; otherwise b}`.
 - `Embed`: a table with one expression per variant of an enumeration, text
@@ -123,6 +123,7 @@ crates/core/src/
     products.rs   a sum of products of different columns, and a ratio
                   of two such sums, two shapes
     waves.rs      a polynomial plus sines of a column, a shape
+    remainders.rs a polynomial plus terms of a remainder, a shape
     crossover.rs trunk.rs similar.rs reuse.rs geometry.rs
   benches/round.rs                one round on a 1000-row table
   examples/recovery_report.rs     the recovery rate of each problem
@@ -390,6 +391,47 @@ The scan of the initial population fits the shape each time. `Shapes`
 fits it with a probability of 0.15 (`WAVES_PROBABILITY`), because a wave
 with a long period approximates a smooth part that has no sine.
 
+### The sum with remainders (`strategy/remainders.rs`)
+
+The shape is a polynomial of degree 2 plus terms of `u = rem(v + o, p)`:
+`u`, `u^2`, `|u - p / 2|` and `u * w` for a different column `w`. `v` is
+a column, `p` is a constant divisor and `o` is an offset. The loss is not
+continuous in `p`, so the fit does not find it. The shape finds `p` from
+the order of the rows:
+
+- With the correct `p`, two rows with almost the same `rem(v, p)` have
+  almost the same target. The shape sorts the rows by `rem(v, p)` and
+  takes the differences of the targets of adjacent rows. A regression of
+  these differences on the differences of each column removes the linear
+  terms, such as `t / 2` in `t / 2 + 2 * rem(t, 3)`. The roughness is the
+  sum of the squares of what stays, without the largest one, divided by
+  the value of a random order. The largest one is the step where `u`
+  returns to 0.
+- The list of the divisors has `k / 4` periods in the range of the
+  column, from 1.5 to 32 periods and at most one period for each 6 rows.
+  If the smallest roughness of the list is more than 0.5, the column has
+  no remainder. Most tables stop here, so the shape costs little.
+- The roughness has many local minimums near the correct `p`. 4 steps
+  look at 33 divisors each, in a distance that becomes smaller. The
+  shape does this for the best divisor of the list and for 1/2 and 1/3
+  of it, because the targets also repeat after 2 or 3 periods.
+- The position of the largest step gives `o`. The shape tries each
+  divisor and the simple number near it (a denominator of at most 4),
+  each with this offset and with the offset 0. Whole-number columns
+  give the same roughness for each divisor of an interval, and the
+  simple number is then the correct one.
+- One regression for each of these remainders gives the expression. A
+  second remainder comes from the same steps on the targets minus the
+  regression with the best first remainder. The shape returns an
+  expression only if the squared error is at most 1e-3 of the variance,
+  and fits all constants. The derivative of `rem(a, p)` for `p` is
+  `-floor(a / p)`, so the fit makes `p` exact when each row is in the
+  correct period.
+
+The shape also has the terms `rem(v, w)` and `rem(v, w) / w` for two
+columns, which need no search. The scan and each call of `Shapes` fit
+the shape.
+
 ### The values that a part must have (`strategy/shapes.rs`)
 
 `Shapes` replaces a part of an expression with an unknown and solves
@@ -443,8 +485,10 @@ proposes only the first 3 expressions.
   in `[-2, 2]` (30%). Inner nodes are `+`, `-`, `*`, `/`, `pow` with an
   exponent in `{2, 3, -1}`, a square root, `abs`, `min` and `max`, each
   with the same probability, and `sin` and `cos` with a probability of 0.1
-  each (`PERIODIC_PROBABILITY`). An inserted subtree has a depth of at
-  most 2.
+  each (`PERIODIC_PROBABILITY`), and `rem` with a probability of 0.05
+  (`REMAINDER_PROBABILITY`). The divisor of a new remainder is a whole
+  number from 2 to 12 (75%) or a real input (25%), because the fit does
+  not find a divisor. An inserted subtree has a depth of at most 2.
 - The edits each have a weight in `Edit::weight`: replace a subtree,
   change an operator, wrap in `abs` or a square, multiply or add a
   variable, change an exponent, wrap in an embedding, add a product of two
@@ -452,7 +496,8 @@ proposes only the first 3 expressions.
   constants, wrap in `min` or `max` (`WrapLimit`), and replace `e` with
   `sin(c * e)` or `cos(c * e)` (`WrapPeriodic`). The fit changes the
   factor `c`, which sets the period. The shape of the waves
-  (`strategy/waves.rs`) also adds a sine or a cosine. No edit only
+  (`strategy/waves.rs`) also adds a sine or a cosine. `WrapRemainder`
+  replaces `e` with `rem(e, d)`, with a divisor as above. No edit only
   removes nodes: `Prune`, `Redundancy` and the simplification do this.
 - A new constant is never 0, and a new factor, dividend or divisor is
   never 1 or -1 (`ConstantRole`), because the simplification removes
@@ -658,6 +703,10 @@ autofit completions <shell>
   approximates the table with two sines. `product_of_two_waves` and
   `sine_of_a_ratio` recover with 8 and 12 of 16 seeds: the operand of a
   wave of the shape is one column, and a multiplier is not a wave.
+- The problems with a remainder (`remainders()`): 16 of 18 recover with
+  15 or 16 of 16 seeds. `remainder_of_a_ratio` (`rem(a / (1 + b), 2)`)
+  does not recover: the dividend of the shape is one column plus an
+  offset. `sawtooth_in_a_ratio` recovers with 12 of 16 seeds.
 - A sine with a long period is in the best model of some problems that
   have no sine. It approximates a smooth part, as a polynomial does.
 - Most problems recover with each seed in one or two rounds, so they only

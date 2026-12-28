@@ -289,6 +289,7 @@ pub fn all() -> Vec<Problem> {
         compositions(),
         nesting_ladder(),
         periodic(),
+        remainders(),
         noisy_copies(),
     ]
     .into_iter()
@@ -2067,7 +2068,9 @@ fn nested_limit(v: &[f64]) -> f64 {
 
 /// The name of each problem that has a copy with noise, and the name of
 /// the copy.
-const NOISY_COPIES: [(&str, &str); 7] = [
+const NOISY_COPIES: [(&str, &str); 9] = [
+    ("sawtooth_on_a_line", "noisy_sawtooth_on_a_line"),
+    ("sawtooth_with_a_limit", "noisy_sawtooth_with_a_limit"),
     ("nesting_of_depth_1", "noisy_nesting_of_depth_1"),
     ("nesting_of_depth_2", "noisy_nesting_of_depth_2"),
     ("nesting_of_depth_3", "noisy_nesting_of_depth_3"),
@@ -2088,7 +2091,7 @@ const NOISY_COPIES: [(&str, &str); 7] = [
 /// has an approximation in the place of an inner part has a loss of about
 /// 1e-3, which is 10 times the loss of the true model.
 fn noisy_copies() -> Vec<Problem> {
-    [nesting_ladder(), ladders(), linear_algebra()]
+    [nesting_ladder(), ladders(), linear_algebra(), remainders()]
         .into_iter()
         .flatten()
         .filter_map(|problem| {
@@ -2244,5 +2247,137 @@ fn periodic() -> Vec<Problem> {
         )
         .outputs(&["qx", "qy"])
         .rows(200),
+    ]
+}
+
+/// Problems whose formula has a remainder. The loss is not continuous in
+/// the divisor of a remainder, so the fit of the constants does not find
+/// the divisor.
+fn remainders() -> Vec<Problem> {
+    let x = [Real("x", 0.0, 10.0)];
+    vec![
+        Problem::new("sawtooth", &x, "y = rem(x, 2)", |v| {
+            vec![v[0].rem_euclid(2.0)]
+        }),
+        // The divisor is not a whole number, and the steps are not at the
+        // multiples of the divisor.
+        Problem::new(
+            "sawtooth_with_a_phase",
+            &x,
+            "y = 3 * rem(x + 7/10, 3/2)",
+            |v| vec![3.0 * (v[0] + 0.7).rem_euclid(1.5)],
+        )
+        .rows(200),
+        Problem::new(
+            "sawtooth_on_a_line",
+            &[Real("t", 0.0, 12.0)],
+            "y = 1/2 * t + 2 * rem(t, 3)",
+            |v| vec![0.5 * v[0] + 2.0 * v[0].rem_euclid(3.0)],
+        )
+        .rows(200),
+        // The distance of `x` from the nearest odd number.
+        Problem::new("triangle_wave", &x, "y = |rem(x, 2) - 1|", |v| {
+            vec![(v[0].rem_euclid(2.0) - 1.0).abs()]
+        })
+        .rows(200),
+        Problem::new(
+            "parabola_in_each_period",
+            &x,
+            "y = pow(rem(x, 5/2) - 1, 2)",
+            |v| vec![(v[0].rem_euclid(2.5) - 1.0).powi(2)],
+        )
+        .rows(200),
+        // `x` without its part after the decimal point.
+        Problem::new("whole_part", &x, "y = x - rem(x, 1)", |v| {
+            vec![v[0].floor()]
+        })
+        .rows(200),
+        Problem::new(
+            "hour_of_the_day",
+            &[Whole("hours", 0, 500)],
+            "y = rem(hours, 24)",
+            |v| vec![v[0].rem_euclid(24.0)],
+        )
+        .rows(200),
+        Problem::new(
+            "cost_with_a_charge_for_each_odd_number",
+            &[Whole("n", 0, 60), Real("a", -2.0, 2.0)],
+            "y = a + 3 * rem(n, 2)",
+            |v| vec![v[1] + 3.0 * v[0].rem_euclid(2.0)],
+        ),
+        Problem::new(
+            "items_left_after_full_boxes",
+            &[Whole("items", 1, 100), Whole("size", 2, 9)],
+            "y = rem(items, size)",
+            |v| vec![v[0].rem_euclid(v[1])],
+        )
+        .rows(200),
+        Problem::new(
+            "number_of_full_boxes",
+            &[Whole("items", 1, 100), Whole("size", 2, 9)],
+            "y = (items - rem(items, size)) / size",
+            |v| vec![(v[0] / v[1]).floor()],
+        )
+        .rows(200),
+        // An angle that is the sum of two angles, in one turn of 6 units.
+        Problem::new(
+            "sum_of_two_angles_in_one_turn",
+            &[Real("a", 0.0, 6.0), Real("b", 0.0, 6.0)],
+            "y = rem(a + b, 6)",
+            |v| vec![(v[0] + v[1]).rem_euclid(6.0)],
+        )
+        .rows(200),
+        Problem::new(
+            "sawtooth_with_an_amplitude_from_a_column",
+            &[Real("x", 0.0, 10.0), Real("a", 0.5, 3.0)],
+            "y = a * rem(x, 2)",
+            |v| vec![v[1] * v[0].rem_euclid(2.0)],
+        )
+        .rows(200),
+        // The next problems have a remainder inside a different operation
+        // or two remainders.
+        Problem::new(
+            "sum_of_two_sawtooths",
+            &[Real("x", 0.0, 10.0), Real("z", 0.0, 10.0)],
+            "y = rem(x, 2) + 2 * rem(z, 3)",
+            |v| vec![v[0].rem_euclid(2.0) + 2.0 * v[1].rem_euclid(3.0)],
+        )
+        .rows(300),
+        Problem::new(
+            "sawtooth_with_a_limit",
+            &[Real("x", 0.0, 10.0), Real("a", 0.0, 2.0)],
+            "y = min(rem(x, 2), a)",
+            |v| vec![v[0].rem_euclid(2.0).min(v[1])],
+        )
+        .rows(300),
+        Problem::new(
+            "sawtooth_in_a_ratio",
+            &[Real("x", 0.0, 10.0), Real("b", 0.0, 2.0)],
+            "y = rem(x, 2) / (1 + b)",
+            |v| vec![v[0].rem_euclid(2.0) / (1.0 + v[1])],
+        )
+        .rows(300),
+        Problem::new(
+            "root_of_a_sawtooth_plus_a_column",
+            &[Real("x", 0.0, 10.0), Real("a", 0.0, 2.0)],
+            "y = root(rem(x, 3) + a, 2)",
+            |v| vec![(v[0].rem_euclid(3.0) + v[1]).sqrt()],
+        )
+        .rows(300),
+        Problem::new(
+            "sawtooth_with_an_amplitude_for_each_category",
+            &[Real("x", 0.0, 10.0), Category("kind", &["P", "Q", "R"])],
+            "y = kind[P: 1, Q: 2, R: -1] * rem(x, 2)",
+            |v| vec![[1.0, 2.0, -1.0][v[1] as usize] * v[0].rem_euclid(2.0)],
+        )
+        .rows(300),
+        // The dividend is the formula of `nesting_of_depth_1`.
+        Problem::new(
+            "remainder_of_a_ratio",
+            &[Real("a", 0.5, 12.0), Real("b", 0.0, 2.0)],
+            "y = rem(a / (1 + b), 2)",
+            |v| vec![(v[0] / (1.0 + v[1])).rem_euclid(2.0)],
+        )
+        .rows(300),
     ]
 }

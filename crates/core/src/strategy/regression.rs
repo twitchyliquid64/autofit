@@ -459,6 +459,93 @@ impl Regression {
     }
 }
 
+/// The smallest part of the sum of squares of a term that is not in the
+/// span of the terms before it. A term with a smaller part is not in a
+/// regression.
+const MIN_NEW_PART: f64 = 1e-9;
+
+/// Returns the values minus their projection on each vector of the basis.
+/// The vectors of the basis are orthogonal and have the norm 1.
+fn without_basis(mut values: Vec<f64>, basis: &[Vec<f64>]) -> Vec<f64> {
+    basis.iter().for_each(|q| {
+        let product = dot(q, &values);
+        values
+            .iter_mut()
+            .zip(q)
+            .for_each(|(v, q)| *v -= product * q);
+    });
+    values
+}
+
+/// Returns the values divided by their norm, or `None` if the square of
+/// the norm is less than [`MIN_NEW_PART`] of `before`, the sum of squares
+/// of the term before the projection.
+fn normalised(values: Vec<f64>, before: f64) -> Option<Vec<f64>> {
+    let squares = dot(&values, &values);
+    (squares.is_finite() && squares > MIN_NEW_PART * before).then(|| {
+        let norm = squares.sqrt();
+        values.into_iter().map(|v| v / norm).collect()
+    })
+}
+
+/// The terms that a regression has at present, for a search that adds
+/// terms. The search of the waves solves one regression for each
+/// frequency. With the basis, such a regression has only the new terms.
+pub(super) struct Present {
+    /// Orthogonal vectors with the norm 1 that have the same span as the
+    /// terms.
+    basis: Vec<Vec<f64>>,
+    /// The targets minus their projection on the basis.
+    residuals: Vec<f64>,
+}
+
+impl Present {
+    /// Returns the basis of the terms and the residuals of the targets.
+    pub(super) fn new(terms: impl IntoIterator<Item = Vec<f64>>, targets: &[f64]) -> Self {
+        let basis = terms
+            .into_iter()
+            .fold(Vec::new(), |mut basis: Vec<Vec<f64>>, values| {
+                let before = dot(&values, &values);
+                basis.extend(normalised(without_basis(values, &basis), before));
+                basis
+            });
+        let residuals = without_basis(targets.to_vec(), &basis);
+        Self { basis, residuals }
+    }
+
+    /// Returns the residuals: the targets minus their projection on the
+    /// terms.
+    pub(super) fn residuals(&self) -> &[f64] {
+        &self.residuals
+    }
+
+    /// Returns the sum of squares of the residuals that the new terms
+    /// explain, or `None` if their regression has no solution.
+    pub(super) fn gain(&self, terms: impl IntoIterator<Item = Vec<f64>>) -> Option<f64> {
+        let new: Vec<Vec<f64>> = terms
+            .into_iter()
+            .filter_map(|values| {
+                let before = dot(&values, &values);
+                normalised(without_basis(values, &self.basis), before)
+            })
+            .collect();
+        let matrix: Vec<Vec<f64>> = new
+            .iter()
+            .enumerate()
+            .map(|(i, a)| {
+                new.iter()
+                    .enumerate()
+                    .map(|(j, b)| dot(a, b) + if i == j { RIDGE } else { 0.0 })
+                    .collect()
+            })
+            .collect();
+        let right: Vec<f64> = new.iter().map(|a| dot(a, &self.residuals)).collect();
+        let solution = solve_cholesky(&matrix, &right)?;
+        let gain = dot(&solution, &right);
+        gain.is_finite().then_some(gain)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

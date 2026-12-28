@@ -100,16 +100,16 @@ fn with_part(node: &Node, focus: Option<&Focus>, rng: &mut SearchRng) -> Option<
 }
 
 /// Returns true if the expression has only constants, variables, negations
-/// and binary operations that are not a minimum or a maximum.
+/// and binary operations that are not a minimum, a maximum or a remainder.
 fn is_arithmetic(node: &Node) -> bool {
     let here = node.as_const().is_some()
         || node.as_var().is_some()
         || node
             .as_unary()
             .is_some_and(|unary| matches!(unary.op(), UnaryOp::Negate))
-        || node
-            .as_binary()
-            .is_some_and(|binary| !matches!(binary.op(), BinaryOp::Min | BinaryOp::Max));
+        || node.as_binary().is_some_and(|binary| {
+            !matches!(binary.op(), BinaryOp::Min | BinaryOp::Max | BinaryOp::Rem)
+        });
     here && node.children().all(is_arithmetic)
 }
 
@@ -535,6 +535,7 @@ mod tests {
         assert!(arithmetic("(2 * x - 1) / pow(z, 2)"));
         assert!(!arithmetic("x + min(z, 1)"));
         assert!(!arithmetic("x * |z|"));
+        assert!(!arithmetic("x + rem(z, 2)"));
     }
 
     #[test]

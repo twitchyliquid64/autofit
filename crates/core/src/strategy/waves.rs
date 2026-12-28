@@ -18,10 +18,9 @@ use std::f64::consts::TAU;
 use minicas::core::ast::{Binary, Node, Unary};
 use minicas::stats::{Batch, BatchTrace, FitOptions, fit_constants};
 
-use super::regression::{Feature, RIDGE, Regression, Term, Use};
+use super::regression::{Feature, Present, Regression, Term, Use};
 use super::sample::{Column, random_subset, real_columns, select, spaced_rows};
 use crate::expr::constant;
-use crate::linalg::{dot, solve_cholesky};
 use crate::rng::SearchRng;
 
 /// The largest number of columns of the regression. 3 columns give at most
@@ -165,87 +164,6 @@ enum Role {
     },
 }
 
-/// The smallest part of the sum of squares of a term that is not in the
-/// span of the terms before it. A term with a smaller part is not in a
-/// regression.
-const MIN_NEW_PART: f64 = 1e-9;
-
-/// Returns the values minus their projection on each vector of the basis.
-/// The vectors of the basis are orthogonal and have the norm 1.
-fn without_basis(mut values: Vec<f64>, basis: &[Vec<f64>]) -> Vec<f64> {
-    basis.iter().for_each(|q| {
-        let product = dot(q, &values);
-        values
-            .iter_mut()
-            .zip(q)
-            .for_each(|(v, q)| *v -= product * q);
-    });
-    values
-}
-
-/// Returns the values divided by their norm, or `None` if the square of
-/// the norm is less than [`MIN_NEW_PART`] of `before`, the sum of squares
-/// of the term before the projection.
-fn normalised(values: Vec<f64>, before: f64) -> Option<Vec<f64>> {
-    let squares = dot(&values, &values);
-    (squares.is_finite() && squares > MIN_NEW_PART * before).then(|| {
-        let norm = squares.sqrt();
-        values.into_iter().map(|v| v / norm).collect()
-    })
-}
-
-/// The terms that a regression has at present, for the search for one more
-/// wave. The search solves one regression for each frequency. With the
-/// basis, such a regression has only the terms of the new wave.
-struct Present {
-    /// Orthogonal vectors with the norm 1 that have the same span as the
-    /// terms.
-    basis: Vec<Vec<f64>>,
-    /// The targets minus their projection on the basis.
-    residuals: Vec<f64>,
-}
-
-impl Present {
-    /// Returns the basis of the terms and the residuals of the targets.
-    fn new(terms: Vec<(Role, Vec<f64>)>, targets: &[f64]) -> Self {
-        let basis = terms
-            .into_iter()
-            .fold(Vec::new(), |mut basis: Vec<Vec<f64>>, (_, values)| {
-                let before = dot(&values, &values);
-                basis.extend(normalised(without_basis(values, &basis), before));
-                basis
-            });
-        let residuals = without_basis(targets.to_vec(), &basis);
-        Self { basis, residuals }
-    }
-
-    /// Returns the sum of squares of the residuals that the terms of a new
-    /// wave explain, or `None` if their regression has no solution.
-    fn gain(&self, terms: Vec<(Role, Vec<f64>)>) -> Option<f64> {
-        let new: Vec<Vec<f64>> = terms
-            .into_iter()
-            .filter_map(|(_, values)| {
-                let before = dot(&values, &values);
-                normalised(without_basis(values, &self.basis), before)
-            })
-            .collect();
-        let matrix: Vec<Vec<f64>> = new
-            .iter()
-            .enumerate()
-            .map(|(i, a)| {
-                new.iter()
-                    .enumerate()
-                    .map(|(j, b)| dot(a, b) + if i == j { RIDGE } else { 0.0 })
-                    .collect()
-            })
-            .collect();
-        let right: Vec<f64> = new.iter().map(|a| dot(a, &self.residuals)).collect();
-        let solution = solve_cholesky(&matrix, &right)?;
-        let gain = dot(&solution, &right);
-        gain.is_finite().then_some(gain)
-    }
-}
-
 /// The data of the regressions: the columns, the terms of the polynomial
 /// and the multipliers of a wave of each column.
 struct Data<'a> {
@@ -379,7 +297,7 @@ impl<'a> Data<'a> {
         let ratio = (5.0_f64.sqrt() - 1.0) / 2.0;
         let merit = |frequency: f64| {
             let terms = self.wave_terms(0, Wave { frequency, ..wave });
-            present.gain(terms).unwrap_or(f64::NEG_INFINITY)
+            present.gain(values_of(terms)).unwrap_or(f64::NEG_INFINITY)
         };
         let step = self.step(wave.column);
         let (low, high) = (0..REFINE_STEPS).fold(
@@ -409,13 +327,13 @@ impl<'a> Data<'a> {
     /// frequency of each wave [`REFINE_PASSES`] times, with the other
     /// waves in the regression.
     fn with_next_wave(&self, waves: &[Wave]) -> Option<Vec<Wave>> {
-        let present = Present::new(self.terms(waves), &self.targets);
+        let present = Present::new(values_of(self.terms(waves)), &self.targets);
         let next = (0..self.columns.len())
             .flat_map(|column| {
                 self.frequencies(column)
                     .map(move |frequency| Wave { column, frequency })
             })
-            .filter_map(|wave| Some((wave, present.gain(self.wave_terms(0, wave))?)))
+            .filter_map(|wave| Some((wave, present.gain(values_of(self.wave_terms(0, wave)))?)))
             .max_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(wave, _)| self.refined(&present, wave))?;
         let all: Vec<Wave> = waves.iter().copied().chain([next]).collect();
@@ -431,7 +349,7 @@ impl<'a> Data<'a> {
                 .filter(|(i, _)| *i != position)
                 .map(|(_, wave)| *wave)
                 .collect();
-            let present = Present::new(self.terms(&others), &self.targets);
+            let present = Present::new(values_of(self.terms(&others)), &self.targets);
             all[position] = self.refined(&present, all[position]);
             all
         }))
@@ -497,6 +415,11 @@ impl<'a> Data<'a> {
     }
 }
 
+/// Returns the values of each term.
+fn values_of(terms: Vec<(Role, Vec<f64>)>) -> impl Iterator<Item = Vec<f64>> {
+    terms.into_iter().map(|(_, values)| values)
+}
+
 /// Returns `c * node`, or the constant `c` if the node is the constant 1.
 fn scaled(c: f64, node: &Node) -> Node {
     if node.as_const().is_some() {
@@ -511,7 +434,8 @@ fn scaled(c: f64, node: &Node) -> Node {
 ///
 /// The search for a frequency does not have the later waves in its
 /// regression, so the frequency has a small error. The fit removes it.
-fn fitted(node: Node, batch: &Batch) -> Node {
+/// The shape of the remainders uses the function for its divisors.
+pub(super) fn fitted(node: Node, batch: &Batch) -> Node {
     let options = FitOptions {
         max_iterations: FIT_ITERATIONS,
         ..FitOptions::default()

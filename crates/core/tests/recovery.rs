@@ -140,6 +140,21 @@ recovery_tests! {
     range_of_a_projectile
     law_of_cosines
     rotation_of_a_point
+    sawtooth
+    sawtooth_with_a_phase
+    sawtooth_on_a_line
+    triangle_wave
+    parabola_in_each_period
+    whole_part
+    hour_of_the_day
+    cost_with_a_charge_for_each_odd_number
+    items_left_after_full_boxes
+    number_of_full_boxes
+    sum_of_two_angles_in_one_turn
+    sawtooth_with_an_amplitude_from_a_column
+    sum_of_two_sawtooths
+    root_of_a_sawtooth_plus_a_column
+    noisy_sawtooth_on_a_line
 }
 
 slow_recovery_tests! {
@@ -193,6 +208,9 @@ slow_recovery_tests! {
     product_of_two_waves
     sine_of_a_ratio
     wave_with_an_amplitude_for_each_category
+    sawtooth_with_a_limit
+    sawtooth_in_a_ratio
+    sawtooth_with_an_amplitude_for_each_category
 }
 
 #[test]

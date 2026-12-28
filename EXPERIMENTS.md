@@ -978,6 +978,61 @@ new result here, with the problems, the seeds, the rounds and the numbers.
   after. The CPU time for all problems: about 2300 s before, 1711 s and
   1855 s after, because the periodic problems stop in round 1.
 
+- **Remainder (minicas 0.10).** The random edits can add `rem`: a random
+  operation is a remainder with the probability 0.05, and the edit
+  `WrapRemainder` (weight 0.5) replaces `e` with `rem(e, d)`. The
+  divisor is a whole number from 2 to 12 or a column. `remainders()` has
+  18 problems with a remainder, and 2 of them have a copy with noise.
+
+  The first 12 problems (one remainder of a column, at the top of the
+  expression), 16 seeds, 40 rounds, with the random edits only: 67 of
+  192. `sum_of_two_angles_in_one_turn` 16 (a condition has the same
+  values), `sawtooth_on_a_line` 13, `cost_with_a_charge_for_each_odd_number`
+  10, `sawtooth` 8, the 8 others 0 to 6. Of 125 failed models, 6 had a
+  remainder.
+
+- **The shape of the remainders (`strategy/remainders.rs`).** A
+  polynomial of degree 2 plus terms of `rem(v + o, p)`, with `p` from
+  the roughness of the targets in the order of `rem(v, p)` (see
+  `PLAN.md`). The same 12 problems: 192 of 192, each in round 1 or 2,
+  from the scan of the initial population.
+
+  The first version of the roughness used the residuals of the
+  polynomial and a golden-section search. It did not find `1.37` in
+  `3 * rem(a + 0.7, 1.37)` or `2.5` in `pow(rem(a, 2.5) - 1, 2)`: the
+  polynomial takes a part of the periodic term, and the roughness has
+  many local minimums. The regression of the differences on the
+  differences of the columns and the search in 4 steps found both.
+
+  6 more problems have a remainder inside a different operation or two
+  remainders. These 6 and the 2 noisy copies, 16 seeds, 40 rounds, with
+  the shape in each call of `Shapes` and in 15% of the calls: 88 and 68
+  of 128. `sum_of_two_sawtooths` was 2 and 0 of 16, because the
+  regression with one remainder has a large error. With the search for a
+  second remainder on the targets minus the first regression it is 16.
+
+  All 20 problems, 16 seeds, 40 rounds, and the 18 difficult problems of
+  the test of the waves (8 seeds from 101), for the probability of the
+  shape in `Shapes`:
+
+  | Version | Remainders, of 320 | Difficult, of 144 | CPU time, difficult |
+  |---|---|---|---|
+  | No shape | | 101 | 1057 s |
+  | 15% | 277 | 99 | 1060 s |
+  | 50% | 283 | 93 | 1171 s |
+  | 100% | 294 | 96 | 1212 s |
+  | 100%, 4 divisors for each period in the list (was 8) (selected) | 293 | 95 | 1086 s |
+
+  The difficult problems gave 93 to 101 with no order, which is noise.
+  All problems, 4 seeds, seeds from 1 and from 5: the 170 problems with
+  no sine and no remainder 629 and 625 of 680 before, 627 and 626 after;
+  the remainders 72 and 75 of 80; the CPU time 1768 s and 1856 s (1648 s
+  and 1778 s before, with 20 fewer problems).
+
+  The selected version, recovered of 16: `sawtooth_with_a_limit` 15,
+  `sawtooth_in_a_ratio` 12, `noisy_sawtooth_with_a_limit` 10,
+  `remainder_of_a_ratio` 0, each other problem 16.
+
 ### Code structure
 
 - **One least squares fit (`LinearFit`).** `trunk::affine_fit`,
