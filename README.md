@@ -83,9 +83,7 @@ fy = t2 - 3
 ```
 
 `t1` is the sum over the slots of `t0 * ux` and `t2` is the sum of `t0 *
-uy`. An output that uses `t0` gets the sum of `t0` over the slots. The
-strategy that proposes such a shared expression is off by default. Turn
-it on with `--weight shared-slots=1`.
+uy`. An output that uses `t0` gets the sum of `t0` over the slots.
 
 - The slot columns of the stem `r` are `r1`, `r2`, ... up to the first
   number with no column. Every stem must have the same number of slots.

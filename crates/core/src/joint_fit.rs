@@ -331,18 +331,28 @@ impl<'a> Problem<'a> {
                             )
                             .with_derivatives_for(derivatives),
                         (Level::Slot, false) => {
-                            let extra: Vec<(String, Vec<f64>)> = used
-                                .iter()
-                                .map(|u| (trunk_name(u.index), vec![0.0; rows * self.slots()]))
-                                .collect();
-                            let batch = self
-                                .evaluation
-                                .table()
-                                .slot_batch_with(&extra)
-                                .expect("a table with a stem has a slot batch");
                             let ids: Vec<NodeId> =
                                 used.iter().flat_map(|u| u.ids.iter().copied()).collect();
-                            BlockEvaluator::with_sensitivities(&part.program, &batch, &ids)
+                            let cached = self
+                                .evaluation
+                                .slot_trunk_inputs(used.iter().map(|u| u.index));
+                            // The search has a batch with a column for
+                            // each trunk expression. An expression with a
+                            // larger index needs its own batch.
+                            let own = cached.is_none().then(|| {
+                                let extra: Vec<(String, Vec<f64>)> = used
+                                    .iter()
+                                    .map(|u| (trunk_name(u.index), vec![0.0; rows * self.slots()]))
+                                    .collect();
+                                self.evaluation
+                                    .table()
+                                    .slot_batch_with(&extra)
+                                    .expect("a table with a stem has a slot batch")
+                            });
+                            let batch = cached
+                                .or(own.as_ref())
+                                .expect("one of the two batches is present");
+                            BlockEvaluator::with_sensitivities(&part.program, batch, &ids)
                                 .with_derivatives_for(derivatives)
                         }
                     }

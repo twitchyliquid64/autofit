@@ -7,7 +7,7 @@
 //! compares the results on rows that the fits do not use.
 //!
 //! The table has no targets for a trunk expression. The strategy uses the
-//! targets and the weights of [`trunk_targets`] for it.
+//! targets and the weights of [`trunk_site`] for it.
 
 use std::borrow::Cow;
 
@@ -19,7 +19,7 @@ use super::pieces::polynomial_terms;
 use super::regression::{Feature, Regression, Use};
 use super::sample::{random_subset, real_columns};
 use super::shape::{Shape, node_cost};
-use super::site::trunk_targets;
+use super::site::trunk_site;
 use super::{Context, Offspring, Site};
 use crate::candidate::{Candidate, Scored, trunk_name};
 use crate::evaluate::{all_values, values};
@@ -383,12 +383,12 @@ impl<'a> Targets<'a> {
                 variance: ctx.evaluation.variances()[index],
             }),
             Site::Trunk(index) => {
-                let (targets, weights) = trunk_targets(index, candidate, batches, ctx.evaluation)?;
+                let (batch, weights) = trunk_site(index, candidate, batches, ctx.evaluation)?;
+                let targets = batch.targets()?;
                 let total: f64 = weights.iter().sum();
                 let pairs = || targets.iter().zip(&weights);
                 let mean = pairs().map(|(t, w)| t * w).sum::<f64>() / total;
                 let variance = pairs().map(|(t, w)| w * (t - mean).powi(2)).sum::<f64>() / total;
-                let batch = ctx.evaluation.inputs().clone().with_targets(targets).ok()?;
                 Some(Self {
                     batch: Cow::Owned(batch),
                     weights,

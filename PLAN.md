@@ -208,7 +208,10 @@ t2 = t0 * uy
 ```
 
 The batch of a trunk expression that uses earlier ones is the slot batch
-with one more column for each of them. A sample with no value in a used
+with one more column for each of them. The evaluation and the joint fit
+do not build this batch for each candidate: `Evaluation` has one slot
+batch with a column for each of the first 32 trunk expressions, and the
+evaluator gets the values with `set_column`. A sample with no value in a used
 expression has no value. `Candidate::new` refuses a trunk that is not
 valid. A strategy can still make one from a valid candidate (an edit can
 remove the last stem of an expression that uses the trunk). The
@@ -313,9 +316,20 @@ proportion to the weights, so every minicas function works on a trunk
 expression without change. `finish` calculates the true loss, so a wrong
 target costs time but does not give a wrong score.
 
-A trunk expression of the slot level is not a site (`Site::all`). Its
-batch has one sample for each slot, and the targets are known only for
-the sum over the slots. `Mutation`, `Slots`, `SharedSlots` and the joint fit make or change it.
+A trunk expression of the slot level is a site too. Its batch is the slot
+batch with one column for each earlier trunk expression, so a strategy
+can use the stems and the earlier trunk expressions. The target and the
+weight are for each slot of each row. The derivative of an output with
+respect to the value of a slot has two parts: the derivative through the
+sum over the slots, and the derivative through each later trunk
+expression that uses the value (the chain rule, `Chain` in `site.rs`).
+The target of a slot does not use the changes of the other slots of the
+row, so each slot gets the whole error of the row, as in one step of the
+fit of an additive model. The batch of the site has one sample for each
+row of the table, drawn from the slots in proportion to the weights. A
+trunk expression of the row level that a later trunk expression uses
+gets its targets through the same chain rule. `Mutation`, `Slots` and
+`SharedSlots` also make or change an expression of the slot level.
 
 | Kind | Weight | What it does |
 |---|---|---|
@@ -340,7 +354,7 @@ the sum over the slots. `Mutation`, `Slots`, `SharedSlots` and the joint fit mak
 | `Geometry` | 0.5 | For a table with points (columns such as `x1`, `y1`, `z1`): adds a distance, a norm or a dot product to the trunk, and a power of it to an output. Also a shared power `u = pow(c / t, m)` and `a0 + b * (u^2 + p * u)`, the form of the Lennard-Jones potential. |
 
 | `Slots` | 1 | For a table with slots: adds a slot sum to an output. Fits each shape `c * f(s) * w` to the residuals by linear least squares. `c` is a constant, an embedding over a category stem, or an embedding over a category column of the row and a category stem. `f(s)` is `a`, `a * s`, `a / s`, `a + b * s` or `a + b / s` for a real stem `s`. `w` is 1 or a second real stem. Chooses one shape at random, with the weight `gain / (1 - gain + 0.01)`, where `gain` is the part of the squared residuals that the shape removes. |
-| `SharedSlots` | 0 | Off by default: it did not help on the table of molecular forces (`EXPERIMENTS.md`). For a table with slots and two or more outputs: adds one trunk expression `g = c * f(s)` of the forms of `Slots` and, for two or more of at most 4 random outputs, the sum of `g * w`. For each `g` and each assignment of a `w` or of no sum to each output, one least squares fit on at most 1000 rows gives the coefficients of `g` from the residuals of all the outputs, each divided by the variance of its output. The choice has the weight of `Slots`. |
+| `SharedSlots` | 1 | For a table with slots and two or more outputs: adds one trunk expression `g = c * f(s)` of the forms of `Slots` and, for two or more of at most 4 random outputs, the sum of `g * w`. For each `g` and each assignment of a `w` or of no sum to each output, one least squares fit on at most 1000 rows gives the coefficients of `g` from the residuals of all the outputs, each divided by the variance of its output. The choice has the weight of `Slots`. |
 
 The weights are in one table, `StrategyKind::default_weight`. A weight of 0
 turns a strategy off, and `--weight kind=w` changes one. A member draws its
@@ -795,21 +809,20 @@ autofit completions <shell>
 - After the cancellation step and the subsample, the largest costs are the
   fit and the exact arithmetic of the simplification.
 - Slot sums (sections 4 and 6), the next steps:
-  - An expression that several slot sums share. The model, the evaluation
-    and the joint fit have it. `SharedSlots` makes one, but it is off: the
-    search then gets a smaller model with a better score and a worse test
-    loss in the same time. Open: the search stops early with a shared
-    expression, because no site strategy changes it. `Hoist` and `Share`
-    could also move a common factor of two slot sums into one.
+  - A round is about two times slower with shared expressions on the
+    table of molecular forces. Each trunk expression of the slot level has
+    one sample for each slot, and the batch of a site of the slot level is
+    built for each job. minicas has no batch that shares its columns with
+    a second batch, so a batch with one more column is a full copy.
+  - `Hoist` and `Share` do not move a common factor of two slot sums into
+    one shared expression.
+  - The target of a slot has the whole error of the row. A target that
+    uses the other slots of the row (the least squares solution for the
+    row) is not tested.
   - A weight column for each slot (0 or 1), for a table where the number
     of neighbours changes from row to row.
   - A sum over pairs of slots, for the terms that depend on the angle
     between two neighbours.
-  - The strategies that change a site do not apply to a slot sum. A target
-    for each slot (the value of the slot plus an equal part of the
-    difference of the row) would let them work on the slot batch. The
-    strategies that use `Evaluation::orders` need the rows of the table
-    and must be checked first.
   - The identity inlines a slot sum into the outputs, as it inlines each
     trunk expression. The key and the signature do not show that the part
     is a sum over the slots.

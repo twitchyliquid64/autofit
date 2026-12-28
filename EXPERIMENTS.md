@@ -1151,11 +1151,36 @@ loss is the loss on the test frames, so 1 is the loss of the mean.
   - The default penalty (0.1) still gives a constant. A shared expression
     with an embedding over two elements has about 20 nodes, and no such
     expression removes two thirds of the loss.
-  - Result: no gain in 240 s, so the weight of `SharedSlots` is 0. The
-    model format, the evaluation and the joint fit stay, and
-    `--weight shared-slots=1` turns the strategy on. Not tested: a longer
-    run, and the cause of the early stop (probably that no site strategy
-    changes a shared expression).
+  - Result: no gain in 240 s with the strategies that change a site
+    unable to change an expression of the slot level. See the next item.
+- **Each trunk expression of the slot level is a site.** Each slot gets a
+  target from the errors of the outputs (`trunk_targets`), so `Fit`,
+  `Dependence`, `Shapes` and the other strategies that change a site
+  change a slot sum and a shared expression. Same table and settings,
+  seeds 0 and 1, two runs at the same time. The value is the sum of the
+  three test losses.
+
+  | Search | Test loss | Score | Nodes | Rounds |
+  |---|---|---|---|---|
+  | Before the shared expression | 0.48, 0.61 | 1.67, 2.00 | 136, 121 | 76, 49 |
+  | Sites, `SharedSlots` weight 0 | 0.54, 0.41 | 1.77, 1.85 | 121, 184 | 66, 51 |
+  | Sites, `SharedSlots` weight 1 | 0.41, 0.59 | 1.31, 1.59 | 137, 90 | 34, 34 |
+
+  - With `SharedSlots`, the score is better for both seeds and the test
+    loss is equal or better, in half of the rounds. The models have
+    shared expressions that the site strategies changed, for example a
+    piecewise function of `r` with an embedding over `el0` and `el`, used
+    with `ux`, `uy` and `uz`. Seed 0 no longer stops near 0.68. Seed 1
+    stops at 0.54 after round 20.
+  - The sites alone (weight 0) give no clear change of the test loss.
+  - The first version built a slot batch for each trunk expression that
+    uses an earlier one, in each evaluation: 29 and 30 rounds, and test
+    losses of 0.47 and 0.59. A profile showed the copy of the category
+    columns first. One batch for the whole search with a column for each
+    trunk expression gives 34 rounds.
+  - Result: the weight of `SharedSlots` is 1. Two seeds are few, and the
+    gain of the test loss is in the range of the seeds. The gain of the
+    score is not.
 
 ## Did not help
 

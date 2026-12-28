@@ -104,6 +104,34 @@ pub(crate) fn values(node: &Node, batch: &Batch) -> Vec<Option<f64>> {
     values
 }
 
+/// Returns the value of the expression for each sample of the batch, as
+/// [`values`] does, with the values of `columns` in place of the columns
+/// of the batch with the same names. The batch has a real column for each
+/// name.
+fn values_with(node: &Node, batch: &Batch, columns: &[(String, Vec<f64>)]) -> Vec<Option<f64>> {
+    let program = Program::new(node);
+    let constants: Vec<f64> = program
+        .constants(node)
+        .expect("the program is the program of the expression");
+    let mut evaluator = program.block_evaluator::<f64>(batch);
+    columns.iter().for_each(|(name, column)| {
+        evaluator
+            .set_column(name, column)
+            .expect("the expression uses the column and the batch has it");
+    });
+    let mut values = Vec::with_capacity(batch.sample_count());
+    evaluator
+        .run(&constants, Pass::Forward, |block| {
+            values.extend((0..block.len()).map(|row| block.root(row)));
+        })
+        .expect("the constants are the constants of the program");
+    values
+}
+
+/// The number of trunk columns of the batch of
+/// [`Evaluation::slot_trunk_inputs`].
+const SLOT_TRUNK_COLUMNS: usize = 32;
+
 /// Returns the value of the expression for each row of the batch, or `None`
 /// if a row has no real value.
 pub(crate) fn all_values(node: &Node, batch: &Batch) -> Option<Vec<f64>> {
@@ -189,13 +217,24 @@ impl TrunkValues {
 
 /// Returns the extra columns of the slot batch for a trunk expression of
 /// the slot level that uses earlier trunk expressions: the value of each
-/// used trunk expression for each sample. A value of the row level is the
-/// same for each slot of the row. A missing value is 0 in the column.
+/// used trunk expression for each sample.
 fn used_columns(node: &Node, values: &TrunkValues) -> Vec<(String, Vec<f64>)> {
     let mut used: Vec<usize> = trunk_uses(node).collect();
     used.sort_unstable();
     used.dedup();
-    used.into_iter()
+    trunk_sample_columns(used, values)
+}
+
+/// Returns one column of the slot batch for each of the trunk expressions
+/// at `indices`: the value of the expression for each sample. A value of
+/// the row level is the same for each slot of the row. A missing value is
+/// 0 in the column.
+fn trunk_sample_columns(
+    indices: impl IntoIterator<Item = usize>,
+    values: &TrunkValues,
+) -> Vec<(String, Vec<f64>)> {
+    indices
+        .into_iter()
         .map(|index| {
             let present = |value: &Option<f64>| value.unwrap_or(0.0);
             let column: Vec<f64> = match values.levels[index] {
@@ -213,12 +252,16 @@ fn used_columns(node: &Node, values: &TrunkValues) -> Vec<(String, Vec<f64>)> {
 /// Returns the values of the trunk expressions over the table, or `None`
 /// if the trunk is not valid (see [`trunk_levels`]). `inputs` is the batch
 /// of the inputs and `slot_inputs` is the batch of the slots, if the table
-/// has slots.
+/// has slots. `slot_trunk` is the batch of
+/// [`Evaluation::slot_trunk_inputs`], if the caller has it. With it, the
+/// function does not build a batch for each trunk expression that uses
+/// earlier ones.
 fn trunk_values(
     trunk: &[Node],
     table: &Table,
     inputs: &Batch,
     slot_inputs: Option<&Batch>,
+    slot_trunk: Option<&Batch>,
 ) -> Option<TrunkValues> {
     let levels = trunk_levels(trunk, table)?;
     let slots = table.slot_count().unwrap_or(1);
@@ -237,20 +280,29 @@ fn trunk_values(
                     Level::Row => values(node, inputs).into_iter().map(finite).collect(),
                     Level::Slot => {
                         let extra = used_columns(node, &done);
-                        let own = (!extra.is_empty())
-                            .then(|| table.slot_batch_with(&extra))
-                            .flatten();
-                        let batch = own
-                            .as_ref()
-                            .or(slot_inputs)
-                            .expect("a table with a stem has a slot batch");
+                        let used: Vec<usize> = trunk_uses(node).collect();
+                        let cached = slot_trunk
+                            .filter(|_| used.iter().all(|index| *index < SLOT_TRUNK_COLUMNS));
+                        let found = match (extra.is_empty(), cached) {
+                            (true, _) => values(
+                                node,
+                                slot_inputs.expect("a table with a stem has a slot batch"),
+                            ),
+                            (false, Some(batch)) => values_with(node, batch, &extra),
+                            (false, None) => values(
+                                node,
+                                &table
+                                    .slot_batch_with(&extra)
+                                    .expect("a table with a stem has a slot batch"),
+                            ),
+                        };
                         let present = |sample: usize| {
-                            trunk_uses(node).all(|used| match done.levels[used] {
-                                Level::Slot => done.samples[used][sample].is_some(),
-                                Level::Row => done.samples[used][sample / slots].is_some(),
+                            used.iter().all(|used| match done.levels[*used] {
+                                Level::Slot => done.samples[*used][sample].is_some(),
+                                Level::Row => done.samples[*used][sample / slots].is_some(),
                             })
                         };
-                        values(node, batch)
+                        found
                             .into_iter()
                             .enumerate()
                             .map(|(sample, value)| finite(value).filter(|_| present(sample)))
@@ -273,6 +325,9 @@ pub struct Evaluation {
     inputs: Batch,
     /// The batch of the slots of the table. See [`Table::slot_batch`].
     slot_inputs: Option<Batch>,
+    /// The batch of the slots with a column of zeros for each of the
+    /// first trunk expressions. See [`Evaluation::slot_trunk_inputs`].
+    slot_trunk_inputs: Option<Batch>,
     batches: Vec<Batch>,
     /// The batches of a subsample of the rows. See
     /// [`Evaluation::sample_batches`].
@@ -366,6 +421,13 @@ impl Evaluation {
             table: table.clone(),
             inputs: batch(None),
             slot_inputs: table.slot_batch(),
+            slot_trunk_inputs: table.slot_count().and_then(|slots| {
+                let zeros = vec![0.0; table.rows() * slots];
+                let columns: Vec<(String, Vec<f64>)> = (0..SLOT_TRUNK_COLUMNS)
+                    .map(|index| (trunk_name(index), zeros.clone()))
+                    .collect();
+                table.slot_batch_with(&columns)
+            }),
             batches: (0..table.outputs().len()).map(|i| batch(Some(i))).collect(),
             sample_batches: (0..table.outputs().len())
                 .map(|i| {
@@ -427,10 +489,38 @@ impl Evaluation {
         self.slot_inputs.as_ref()
     }
 
+    /// Returns the batch of the slots with a column of zeros for the trunk
+    /// expression at each of the `indices`, or `None` if the table has no
+    /// slots or the batch has no column for an index. An evaluator of the
+    /// batch gets the values of a trunk expression from `set_column`, so
+    /// the search does not build a batch for each candidate.
+    pub(crate) fn slot_trunk_inputs(
+        &self,
+        mut indices: impl Iterator<Item = usize>,
+    ) -> Option<&Batch> {
+        self.slot_trunk_inputs
+            .as_ref()
+            .filter(|_| indices.all(|index| index < SLOT_TRUNK_COLUMNS))
+    }
+
     /// Returns the values of the trunk expressions, or `None` if the trunk
     /// is not valid (see [`trunk_levels`]).
     pub(crate) fn trunk_values(&self, trunk: &[Node]) -> Option<TrunkValues> {
-        trunk_values(trunk, &self.table, &self.inputs, self.slot_inputs.as_ref())
+        trunk_values(
+            trunk,
+            &self.table,
+            &self.inputs,
+            self.slot_inputs.as_ref(),
+            self.slot_trunk_inputs.as_ref(),
+        )
+    }
+
+    /// Returns the batch of the slots with one column for each trunk
+    /// expression before `index`, or `None` if the table has no slots. A
+    /// trunk expression of the slot level at `index` can use each column.
+    pub(crate) fn slot_batch_before(&self, index: usize, values: &TrunkValues) -> Option<Batch> {
+        self.table
+            .slot_batch_with(&trunk_sample_columns(0..index, values))
     }
 
     /// Returns the value of each trunk expression for each row, as the
@@ -591,7 +681,7 @@ pub fn predict(model: &Model, table: &Table) -> Result<Vec<Prediction>, ModelErr
         .batch_for(None, &[])
         .expect("the table checked its columns");
     let slot_inputs = table.slot_batch();
-    let trunk_values = trunk_values(model.trunk(), table, &inputs, slot_inputs.as_ref())
+    let trunk_values = trunk_values(model.trunk(), table, &inputs, slot_inputs.as_ref(), None)
         .expect("the check of the variables accepts only a valid trunk");
     let trunk: Vec<Vec<Option<f64>>> = (0..model.trunk().len())
         .map(|i| trunk_values.rows(i))

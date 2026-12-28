@@ -193,9 +193,8 @@ impl StrategyKind {
             Self::Geometry => 0.5,
             // The strategy applies only to a table with slots.
             Self::Slots => 1.0,
-            // The strategy did not decrease the test loss on the table of
-            // molecular forces (`EXPERIMENTS.md`), so it is off.
-            Self::SharedSlots => 0.0,
+            // The strategy applies only to a table with slots.
+            Self::SharedSlots => 1.0,
             // With a larger weight, approximations with two pieces can fill
             // the population.
             Self::Pieces => 0.2,
@@ -499,10 +498,10 @@ impl Offspring {
 
 /// Returns the new candidates of the strategy for the member, or none if
 /// the strategy does not apply to the member. `Mutation` and
-/// `Crossover` change a random output. `Mutation` can also change a slot
-/// sum. `Hoist`, `Share`, `Reuse`, `Geometry` and `Slots` change the
-/// trunk. Each other strategy changes a random output or a trunk
-/// expression that is not a slot sum.
+/// `Crossover` change a random output. `Mutation` can also change a
+/// trunk expression of the slot level. `Hoist`, `Share`, `Reuse`,
+/// `Geometry`, `Slots` and `SharedSlots` change the trunk. Each other
+/// strategy changes a random output or a random trunk expression.
 ///
 /// A strategy returns `None` if it does not apply. A strategy that makes one
 /// candidate returns the candidate, and the candidate gets the usual fit.
@@ -1593,5 +1592,42 @@ mod tests {
                 .enumerate()
                 .all(|(i, x)| !chosen[..i].contains(x))
         );
+    }
+
+    #[test]
+    fn dependence_changes_an_expression_that_two_slot_sums_share() {
+        // The true shared expression is `el[A: 2, B: 3] * (r - 1)`.
+        let table = crate::table::shared_slot_table(120);
+        let start = "t0 = 2 * (r - 1)\nt1 = t0 * ux\nt2 = t0 * uy\nfa = t1\nfb = t2";
+        let (member, results) = run_on_trunk(StrategyKind::Dependence, &table, start);
+        let best = results
+            .iter()
+            .map(|result| result.loss().total())
+            .fold(f64::INFINITY, f64::min);
+        assert!(
+            best < 0.2 * member.loss().total(),
+            "the best loss is {best} of {}",
+            member.loss().total()
+        );
+    }
+
+    #[test]
+    fn each_strategy_runs_on_a_candidate_with_a_shared_slot_expression() {
+        let table = crate::table::shared_slot_table(60);
+        let start = "t0 = {2 * (r - 1) if r < 3/2; otherwise 3 * r - 5/2} + 1/7\n\
+                     t1 = t0 * ux + 1/5\nt2 = t0 * uy\nfa = t1 + t0 / 9\nfb = t2 + 1/3";
+        let changed: usize = StrategyKind::ALL
+            .into_iter()
+            .map(|kind| {
+                let (member, results) = run_where(kind, &table, start, &[start], 0..6, |m, c| {
+                    m.outputs() == c.outputs() && m.trunk() != c.trunk()
+                });
+                results
+                    .iter()
+                    .filter(|result| result.loss().total() < member.loss().total())
+                    .count()
+            })
+            .sum();
+        assert!(changed > 0);
     }
 }
