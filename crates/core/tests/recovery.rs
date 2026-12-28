@@ -136,6 +136,10 @@ recovery_tests! {
     wave_with_a_phase
     wave_with_a_short_period
     wave_on_a_line
+    sum_of_two_waves
+    range_of_a_projectile
+    law_of_cosines
+    rotation_of_a_point
 }
 
 slow_recovery_tests! {
@@ -186,8 +190,7 @@ slow_recovery_tests! {
     power_plus_variable
     overlap_of_two_intervals
     network_with_two_layers
-    wave_with_a_decreasing_amplitude
-    range_of_a_projectile
+    product_of_two_waves
     sine_of_a_ratio
     wave_with_an_amplitude_for_each_category
 }

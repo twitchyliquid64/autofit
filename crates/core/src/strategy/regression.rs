@@ -423,6 +423,19 @@ impl Regression {
             .collect()
     }
 
+    /// Returns the constant of the term of each selected feature, or `None`
+    /// if the regression has no solution.
+    pub(super) fn constants(&self, selected: &[usize]) -> Option<Vec<f64>> {
+        let (solution, _) = self.solve(selected)?;
+        Some(
+            selected
+                .iter()
+                .zip(solution)
+                .map(|(&i, c)| c / self.features[i].norm)
+                .collect(),
+        )
+    }
+
     /// Returns the sum of the terms with their constants, for the terms with
     /// this use. Each constant is multiplied by `scale`. Returns `None` if
     /// there is no such term or if a constant is not finite.

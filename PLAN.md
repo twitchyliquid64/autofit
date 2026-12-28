@@ -122,6 +122,7 @@ crates/core/src/
     hinges.rs     a linear function plus a sum of hinges, a shape
     products.rs   a sum of products of different columns, and a ratio
                   of two such sums, two shapes
+    waves.rs      a polynomial plus sines of a column, a shape
     crossover.rs trunk.rs similar.rs reuse.rs geometry.rs
   benches/round.rs                one round on a 1000-row table
   examples/recovery_report.rs     the recovery rate of each problem
@@ -359,6 +360,36 @@ columns. It is only a shape of the scan and of `Shapes`.
 - `approximate_ratios` returns at most 3 ratios with a loss of at most
   1e-2. Only `Shapes` uses them, and only as below.
 
+### The sum of waves (`strategy/waves.rs`)
+
+The shape is a polynomial of degree 2 plus terms `c * m * sin(w * v + p)`.
+`v` is a column, and `m` is 1, a different column, its square or a
+product of two different columns. The fit of the constants finds the
+frequency `w` only from a start near the solution, so the shape searches
+for it:
+
+- For a known `w`, the term is `c1 * m * sin(w * v) + c2 * m * cos(w * v)`,
+  which is linear in its constants. For each column `v` and each frequency
+  of a list, one regression gives the sum of squares that the wave
+  explains. The list has the frequencies with `k / 4` periods in the range
+  of the column, up to 8 periods and at most one period for each 6 rows.
+- The terms at present (the polynomial and the earlier waves) have an
+  orthogonal basis (`Present`), so the regression for a frequency has only
+  the terms of the new wave.
+- A golden-section search moves `w` between the two adjacent frequencies
+  of the list. A second wave comes from the same steps with the first
+  wave in the regression. The shape then moves each frequency 3 times
+  with the other wave in the regression, because the first frequency has
+  an error if the regression does not have the second wave.
+- The shape removes the terms that explain little, writes a sine and a
+  cosine with the same wave and the same multiplier as one sine with a
+  phase, and fits all constants. It returns an expression only if the
+  squared error is at most 1e-3 of the variance.
+
+The scan of the initial population fits the shape each time. `Shapes`
+fits it with a probability of 0.25 (`WAVES_PROBABILITY`), because a wave
+with a long period approximates a smooth part that has no sine.
+
 ### The values that a part must have (`strategy/shapes.rs`)
 
 `Shapes` replaces a part of an expression with an unknown and solves
@@ -420,8 +451,8 @@ proposes only the first 3 expressions.
   variables, multiply by a linear function, multiply by an embedding of
   constants, wrap in `min` or `max` (`WrapLimit`), and replace `e` with
   `sin(c * e)` or `cos(c * e)` (`WrapPeriodic`). The fit changes the
-  factor `c`, which sets the period. Only the random edits add a sine or
-  a cosine: no strategy and no shape has one. No edit only
+  factor `c`, which sets the period. The shape of the waves
+  (`strategy/waves.rs`) also adds a sine or a cosine. No edit only
   removes nodes: `Prune`, `Redundancy` and the simplification do this.
 - A new constant is never 0, and a new factor, dividend or divisor is
   never 1 or -1 (`ConstantRole`), because the simplification removes
@@ -621,13 +652,14 @@ autofit completions <shell>
 - Hard problems: `lennard_jones_pair` recovers with 6 of 32 seeds, and
   `three_slopes` with about 70% of seeds. `ratio_with_a_root_in_the_divisor`
   and `two_outputs_with_a_shared_ratio` recover with 2 and 3 of 8 seeds.
-- The periodic problems (`periodic()`): a formula with one sine or cosine
-  recovers with most seeds. `sum_of_two_waves`, `law_of_cosines` and
-  `rotation_of_a_point` do not recover (0 to 2 of 16 seeds). The shapes
-  approximate these tables to a loss of about 1e-5 with no sine, and an
-  edit of such a model does not give the formula. A shape with a sine and
-  a cosine of one column, with the period from a scan of the least
-  squares error, is not tested yet.
+- The periodic problems (`periodic()`): 9 of 12 recover with each seed.
+  `wave_with_a_decreasing_amplitude` (`cos(2 * x) / (1 + x)`) recovers
+  with 8 of 16 seeds: the shape of the waves has no ratio, and the search
+  approximates the table with two sines. `product_of_two_waves` and
+  `sine_of_a_ratio` recover with 11 and 14 of 16 seeds: the operand of a
+  wave of the shape is one column, and a multiplier is not a wave.
+- A sine with a long period is in the best model of some problems that
+  have no sine. It approximates a smooth part, as a polynomial does.
 - Most problems recover with each seed in one or two rounds, so they only
   detect a regression. To compare versions of the search, use the problems
   that do not always recover and the ladders: the largest size that

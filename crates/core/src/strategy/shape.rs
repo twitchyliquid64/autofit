@@ -6,7 +6,7 @@ use minicas::core::ast::Node;
 use minicas::stats::Batch;
 
 use super::power::Exponent;
-use super::{hinges, pieces, power, products, ratio, scaled};
+use super::{hinges, pieces, power, products, ratio, scaled, waves};
 use crate::expr::node_count;
 use crate::rng::SearchRng;
 
@@ -57,11 +57,13 @@ pub(super) enum Shape {
     Products,
     /// A ratio of two sums of products of at most two different columns.
     ProductRatio,
+    /// A polynomial of degree 2 plus sines and cosines of a column.
+    Waves,
 }
 
 impl Shape {
     /// Every shape, in a fixed order.
-    pub(super) const ALL: [Shape; 13] = [
+    pub(super) const ALL: [Shape; 14] = [
         Shape::Ratio(ratio::Kind::Ratio),
         Shape::Ratio(ratio::Kind::SumAndRoot),
         Shape::Ratio(ratio::Kind::Fractions),
@@ -75,6 +77,7 @@ impl Shape {
         Shape::Hinges,
         Shape::Products,
         Shape::ProductRatio,
+        Shape::Waves,
     ];
 
     /// Returns expressions of the shape that approximate the targets.
@@ -87,6 +90,7 @@ impl Shape {
             Self::Hinges => hinges::expressions(batch, rng),
             Self::Products => products::expressions(batch, rng),
             Self::ProductRatio => products::ratios(batch, rng),
+            Self::Waves => waves::expressions(batch, rng),
         }
     }
 
@@ -102,7 +106,8 @@ impl Shape {
             | Self::Power
             | Self::Scaled
             | Self::Hinges
-            | Self::Products => Vec::new(),
+            | Self::Products
+            | Self::Waves => Vec::new(),
         }
     }
 }

@@ -65,6 +65,13 @@ const LARGE_PART: f64 = 0.9;
 /// The smallest number of nodes of a large subexpression.
 const LARGE_NODES: usize = 4;
 
+/// The probability that the strategy fits the shape of the waves. A wave
+/// with a long period approximates a smooth part, and such an expression
+/// takes the place of a better expression of a different shape. With the
+/// probability 1, the search recovered fewer problems that have no sine,
+/// and a round took 36% more time.
+const WAVES_PROBABILITY: f64 = 0.25;
+
 /// The smallest number of rows that give an expression.
 const MIN_ROWS: usize = 12;
 
@@ -481,6 +488,10 @@ pub(super) fn propose(
     let mut found: Vec<(f64, Node)> = Shape::ALL
         .iter()
         .filter_map(|shape| {
+            // The scan of the initial population fits the waves each time.
+            if matches!(shape, Shape::Waves) && !rng.random_bool(WAVES_PROBABILITY) {
+                return None;
+            }
             shape
                 .expressions(&fit, rng)
                 .into_iter()

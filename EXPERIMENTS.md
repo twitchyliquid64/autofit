@@ -927,6 +927,50 @@ new result here, with the problems, the seeds, the rounds and the numbers.
   columns to a loss far below the noise. The copies did not test the
   sine, so the list of problems does not have them.
 
+- **The shape of the waves (`strategy/waves.rs`).** A polynomial of
+  degree 2 plus at most 2 waves `c * m * sin(w * v + p)`, with the
+  frequency from one regression for each frequency of a list (see
+  `PLAN.md`). The 12 periodic problems, 16 seeds, 40 rounds, and 18
+  difficult problems that have no sine (9 problems that changed the most
+  in a run of all problems, and the nesting ladder with its noisy
+  copies), 8 seeds from 101, 40 rounds:
+
+  | Version | Periodic, of 192 | Difficult, of 144 | CPU time, difficult |
+  |---|---|---|---|
+  | No shape of the waves | 118 | 98 | 966 s |
+  | In the scan and in each call of `Shapes` | 182 | 87 | 1848 s |
+  | The same, with a loss of at most 1e-3 and 4 frequencies for each period (was 8) | 176 | 91 | 1702 s |
+  | The same, with the orthogonal basis and 128 rows (was 160) | 176 | 88 | 1318 s |
+  | In the scan only | 168 | 98 | 957 s |
+  | In the scan and in 25% of the calls of `Shapes` (selected) | 177 | 98 | 1030 s |
+
+  With the shape in each call of `Shapes`, the difficult problems lost
+  about 10 recoveries in each of 3 versions. Of 13 failed models of 4 of
+  these problems, 6 had a sine with a long period, such as
+  `sin(0.7 * x)`: an approximation of a smooth part. The same 4 problems
+  had 5 failed models without the shape, and 4 of these had a sine from
+  the random edits. `product_of_two_waves` needs the shape in `Shapes`:
+  4 of 16 with the scan only, 11 to 16 with `Shapes`.
+
+  The first version of the scan solved a complete regression (22 to 34
+  terms) for each frequency, and a round took 2 times the CPU time. The
+  basis of the terms at present leaves a regression of at most 12 terms
+  for each frequency.
+
+  The selected version, recovered of 16: `sine`, `wave_with_a_phase`,
+  `wave_with_a_short_period`, `wave_on_a_line`, `sum_of_two_waves`,
+  `range_of_a_projectile`, `law_of_cosines`,
+  `wave_with_an_amplitude_for_each_category` and `rotation_of_a_point`
+  16, most in round 1; `sine_of_a_ratio` 14, `product_of_two_waves` 11,
+  `wave_with_a_decreasing_amplitude` 8 (10 before the shape: the search
+  now approximates this table with two sines).
+
+  All problems, 4 seeds, 40 rounds, seeds from 1 and from 5. The 170
+  problems that have no sine: 625 and 622 of 680 before, 630 and 627
+  after. The 12 periodic problems: 28 and 28 of 48 before, 45 and 44
+  after. The CPU time for all problems: about 2300 s before, 1711 s and
+  1855 s after, because the periodic problems stop in round 1.
+
 ### Code structure
 
 - **One least squares fit (`LinearFit`).** `trunk::affine_fit`,

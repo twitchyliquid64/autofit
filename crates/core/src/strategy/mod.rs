@@ -28,6 +28,7 @@ mod snap;
 mod split;
 mod thresholds;
 mod trunk;
+mod waves;
 
 use std::fmt;
 use std::str::FromStr;
