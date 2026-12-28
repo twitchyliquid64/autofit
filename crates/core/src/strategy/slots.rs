@@ -378,6 +378,12 @@ pub(super) fn propose(
         .iter()
         .map(|(_, gain)| gain / (1.0 - gain.min(1.0) + REMAINDER_FLOOR))
         .collect();
+    // With no positive weight, `pick_index` gives each index the same
+    // probability. No shape decreases the residuals, so the strategy does
+    // not apply.
+    if !weights.iter().any(|weight| *weight > 0.0) {
+        return None;
+    }
     let chosen = pick_index(rng, &weights)?;
     let sum = shapes[chosen].node(&fits[chosen].0)?;
     let name = trunk_name(candidate.trunk().len());
@@ -446,6 +452,13 @@ mod tests {
             .map(|result| evaluation.loss(result).unwrap().total())
             .fold(f64::INFINITY, f64::min);
         assert!(best < 1e-12, "the best loss is {best}");
+    }
+
+    #[test]
+    fn does_not_apply_if_no_slot_sum_decreases_the_residuals() {
+        // The residuals of this candidate are rounding errors.
+        let text = "t0 = el[B: 3, A: 2] * (r - 1) * u\ny = t0 + x / 2";
+        assert!(propose_all(&slot_table(80), text).is_empty());
     }
 
     #[test]
