@@ -418,14 +418,6 @@ impl Table {
     /// each stem, with the value of the slot, and a column for each input
     /// column, with the value of the row.
     pub(crate) fn slot_batch(&self) -> Option<Batch> {
-        self.slot_batch_with(&[])
-    }
-
-    /// Returns the batch of [`Table::slot_batch`] with the `extra` real
-    /// columns, or `None` if the table has no slots. An extra column has
-    /// one finite value for each sample, and a name that no column of the
-    /// batch has.
-    pub(crate) fn slot_batch_with(&self, extra: &[(String, Vec<f64>)]) -> Option<Batch> {
         let slots = self.slot_count()?;
         let real = |index: usize| match &self.inputs[index].values {
             Values::Real(values) => values.as_slice(),
@@ -452,8 +444,7 @@ impl Table {
                             .collect();
                         (stem.name.clone(), values)
                     }),
-            )
-            .chain(extra.iter().cloned());
+            );
         let batch = Batch::new(reals).expect("the columns are finite and have distinct names");
         let batch = self
             .inputs

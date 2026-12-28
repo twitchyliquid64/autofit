@@ -11,7 +11,7 @@ use minicas::core::ast::{Node, NodeId};
 use minicas::stats::{Block, BlockEvaluator, Pass, Program, fittable_constants};
 
 use crate::candidate::{Candidate, trunk_name};
-use crate::evaluate::{Evaluation, Level, trunk_levels};
+use crate::evaluate::{Evaluation, Level, trunk_levels, with_columns};
 use crate::linalg::solve_cholesky;
 
 /// The damping at the start of the fit.
@@ -333,25 +333,19 @@ impl<'a> Problem<'a> {
                         (Level::Slot, false) => {
                             let ids: Vec<NodeId> =
                                 used.iter().flat_map(|u| u.ids.iter().copied()).collect();
-                            let cached = self
-                                .evaluation
-                                .slot_trunk_inputs(used.iter().map(|u| u.index));
-                            // The search has a batch with a column for
-                            // each trunk expression. An expression with a
-                            // larger index needs its own batch.
-                            let own = cached.is_none().then(|| {
-                                let extra: Vec<(String, Vec<f64>)> = used
-                                    .iter()
-                                    .map(|u| (trunk_name(u.index), vec![0.0; rows * self.slots()]))
-                                    .collect();
+                            // The batch shares the columns of the slot
+                            // batch. `Problem::set_used` sets the column
+                            // of each used trunk expression.
+                            let extra: Vec<(String, Vec<f64>)> = used
+                                .iter()
+                                .map(|u| (trunk_name(u.index), vec![0.0; rows * self.slots()]))
+                                .collect();
+                            let batch = &with_columns(
                                 self.evaluation
-                                    .table()
-                                    .slot_batch_with(&extra)
-                                    .expect("a table with a stem has a slot batch")
-                            });
-                            let batch = cached
-                                .or(own.as_ref())
-                                .expect("one of the two batches is present");
+                                    .slot_inputs()
+                                    .expect("a table with a stem has a slot batch"),
+                                extra,
+                            );
                             BlockEvaluator::with_sensitivities(&part.program, batch, &ids)
                                 .with_derivatives_for(derivatives)
                         }

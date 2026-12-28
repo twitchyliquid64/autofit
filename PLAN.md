@@ -208,10 +208,9 @@ t2 = t0 * uy
 ```
 
 The batch of a trunk expression that uses earlier ones is the slot batch
-with one more column for each of them. The evaluation and the joint fit
-do not build this batch for each candidate: `Evaluation` has one slot
-batch with a column for each of the first 32 trunk expressions, and the
-evaluator gets the values with `set_column`. A sample with no value in a used
+with one more column for each of them. The new batch shares the
+columns of the slot batch (`Batch::with_column`), so no column is
+copied. A sample with no value in a used
 expression has no value. `Candidate::new` refuses a trunk that is not
 valid. A strategy can still make one from a valid candidate (an edit can
 remove the last stem of an expression that uses the trunk). The
@@ -810,10 +809,9 @@ autofit completions <shell>
   fit and the exact arithmetic of the simplification.
 - Slot sums (sections 4 and 6), the next steps:
   - A round is about two times slower with shared expressions on the
-    table of molecular forces. Each trunk expression of the slot level has
-    one sample for each slot, and the batch of a site of the slot level is
-    built for each job. minicas has no batch that shares its columns with
-    a second batch, so a batch with one more column is a full copy.
+    table of molecular forces. The copy of a batch is not the cause
+    (`EXPERIMENTS.md`). Each trunk expression of the slot level has one
+    sample for each slot. The cost of each step is not measured.
   - `Hoist` and `Share` do not move a common factor of two slot sums into
     one shared expression.
   - The target of a slot has the whole error of the row. A target that

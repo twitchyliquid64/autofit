@@ -1181,6 +1181,20 @@ loss is the loss on the test frames, so 1 is the loss of the mean.
   - Result: the weight of `SharedSlots` is 1. Two seeds are few, and the
     gain of the test loss is in the range of the seeds. The gain of the
     score is not.
+  - minicas 0.12 has `Batch::with_column`, and a batch shares its columns
+    with its copies. The slot batch with the columns of the trunk
+    expressions is then not a copy, and the one batch for the whole
+    search is not necessary. The same four runs give the same models and
+    35 rounds against 34 with `SharedSlots`, 66 and 52 against 66 and 51
+    without. The copy of a batch is thus not the cause of the slow
+    rounds.
+- **The problem suite after the slot changes.** Every problem, 8 seeds, 60
+  rounds. No problem has slots. The commit before the shared expression,
+  the commit with the slot sites, and the same code with minicas 0.12
+  each recover 1500 of 1616 runs, with the same number of recovered
+  seeds, the same rounds, the same loss and the same gap for each
+  problem. The sum of the times is 725 s with minicas 0.11 and 691 s
+  with minicas 0.12, on a machine with other work.
 
 ## Did not help
 
