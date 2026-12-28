@@ -665,6 +665,27 @@ mod tests {
     }
 
     #[test]
+    fn finds_a_function_of_columns_with_underscores() {
+        let rows = (0..20).map(|i| {
+            let x = f64::from(i) / 4.0 - 2.0;
+            vec![x, 3.0 * x + 2.0]
+        });
+        let table = table("x_in,y", rows);
+        let mut search = search(&table, 20);
+        (0..3).for_each(|_| {
+            search.round();
+        });
+        assert!(search.best().loss().total() < 1e-9);
+        // The model text has the names of the columns and parses again.
+        let text = search.best().candidate().to_string();
+        assert!(text.contains("x_in"), "{text}");
+        assert_eq!(
+            Candidate::parse(&text, &table).unwrap(),
+            *search.best().candidate()
+        );
+    }
+
+    #[test]
     fn finds_a_slot_sum() {
         // y = 0.5 * x + the sum over 3 slots of a[el] * (r - 1) * u.
         let table = crate::table::slot_table(120);

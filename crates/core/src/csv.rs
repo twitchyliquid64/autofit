@@ -6,7 +6,7 @@ use std::io;
 use minicas::core::EnumTy;
 
 use crate::error::CsvError;
-use crate::table::{Input, Output, Table, Values};
+use crate::table::{Input, Output, Table, Values, is_name};
 
 /// What [`read_csv`] does with an output name that is not in the header.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -100,7 +100,7 @@ impl Cells<'_> {
     /// Returns a category column. The variants are the distinct cell texts
     /// in the order of their first row.
     fn categories(&self) -> Result<Input, CsvError> {
-        if let Some((row, text)) = self.rows().find(|(_, text)| !is_variant_name(text)) {
+        if let Some((row, text)) = self.rows().find(|(_, text)| !is_name(text)) {
             return Err(CsvError::InvalidCategory {
                 row,
                 column: self.name.to_string(),
@@ -131,16 +131,6 @@ impl Cells<'_> {
     }
 }
 
-/// Returns true if the text is a letter or `_` followed by letters, digits
-/// and `_`. This is the rule of minicas for a variant name.
-fn is_variant_name(text: &str) -> bool {
-    let mut chars = text.chars();
-    chars
-        .next()
-        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
 /// Reads a table from CSV text with a header row. The columns in
 /// `options.outputs` are the outputs. The columns in `options.ignore` are
 /// not in the table. Every other column is an input. The reader removes
@@ -148,6 +138,10 @@ fn is_variant_name(text: &str) -> bool {
 ///
 /// An input column is real if every cell is a finite number. Otherwise it
 /// is a category column, and each distinct cell text is a category.
+///
+/// A column name is a letter or `_`, then letters, digits and `_`, such as
+/// `x`, `speed2` or `r_ij`. It is not `true` or `false`, and it is not `t`
+/// followed by digits.
 ///
 /// `options.slots` names the stems of the slot columns. For the stem `r`,
 /// the input columns `r1`, `r2`, ... are the slots of a row. See

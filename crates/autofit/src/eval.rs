@@ -14,8 +14,8 @@ use crate::error::CliError;
 pub struct EvalArgs {
     /// The model file
     model: PathBuf,
-    /// The table file (CSV with a header row). A column name is letters
-    /// followed by optional digits
+    /// The table file (CSV with a header row). A column name is a letter
+    /// or `_`, then letters, digits and `_`
     table: PathBuf,
     /// An output column of the table (repeat for several). The default is
     /// each output of the model that the table has

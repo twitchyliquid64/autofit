@@ -31,9 +31,9 @@ The table is CSV with a header row. A column where every cell is a number
 is a real input. Any other input column is a category column, and the
 model can use it in an embedding such as `colour[Red: 1, Green: 2x]`.
 
-- A column name is letters followed by optional digits, such as `x` or
-  `speed2`. The names `t0`, `t1`, ... are reserved for the trunk
-  expressions of a model.
+- A column name is a letter or `_`, then letters, digits and `_`, such
+  as `x`, `speed2` or `r_ij`. It must not be `true` or `false`. The names
+  `t0`, `t1`, ... are reserved for the trunk expressions of a model.
 - `-o` names an output column. An output column must be real.
 - `--ignore` leaves a column out.
 - A cell must not be empty, and a number must be finite.
@@ -74,7 +74,9 @@ every slot, and the search does not have to find it again for each slot.
   number with no column. Every stem must have the same number of slots.
 - The columns of one stem are all real or all category columns. A
   category stem has each category of its columns.
-- A stem must be letters only, and it must not be the name of a column.
+- A stem follows the rule for a column name. It must not end with a
+  digit, and it must not be the name of a column. The stem `r_` has the
+  slot columns `r_1`, `r_2`, ...
 - The slot columns stay normal input columns, so an output can still use
   `r1`. Only a trunk expression can use a stem.
 - A slot sum can also use the columns that are not slot columns, such as

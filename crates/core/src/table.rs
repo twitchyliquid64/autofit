@@ -164,12 +164,21 @@ fn repeat_each<T: Clone>(values: &[T], count: usize) -> impl Iterator<Item = T> 
         .flat_map(move |value| std::iter::repeat_n(value.clone(), count))
 }
 
-/// Returns true if the name is letters followed by optional digits, and
-/// minicas reads it as one variable with that name.
+/// Returns true if the name is a letter or `_`, then letters, digits and
+/// `_`. This is the rule of minicas for the name of a variable.
+pub(crate) fn is_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Returns true if the name is a valid name and minicas reads it as one
+/// variable with that name. minicas reads `true` and `false` as boolean
+/// values, and not as variables.
 fn is_identifier(name: &str) -> bool {
-    let digits = name.trim_end_matches(|c: char| c.is_ascii_digit());
-    !digits.is_empty()
-        && digits.chars().all(|c| c.is_ascii_alphabetic())
+    is_name(name)
         && name
             .parse::<Node>()
             .is_ok_and(|node| node.as_var().is_some_and(|var| var.ident() == name))
@@ -280,7 +289,8 @@ impl Table {
     ///
     /// # Errors
     ///
-    /// Returns [`TableError::InvalidName`] if a stem is not letters only,
+    /// Returns [`TableError::InvalidName`] if a stem is not a valid name,
+    /// [`TableError::InvalidStem`] if a stem ends with a digit,
     /// [`TableError::ReservedName`] if a stem is the name of a trunk
     /// expression, [`TableError::DuplicateName`] if a stem occurs two
     /// times or is the name of a column, [`TableError::NoSlotColumn`] if
@@ -294,8 +304,10 @@ impl Table {
             .enumerate()
             .map(|(i, name)| {
                 let name = name.as_ref();
-                if !name.chars().all(|c| c.is_ascii_alphabetic()) {
-                    return Err(TableError::InvalidName(name.to_string()));
+                // A digit at the end of a stem would be read as a part of
+                // the number of the slot.
+                if name.ends_with(|c: char| c.is_ascii_digit()) {
+                    return Err(TableError::InvalidStem(name.to_string()));
                 }
                 check_name(name)?;
                 let is_column = self
@@ -743,6 +755,10 @@ mod tests {
                 found: 1
             })
         );
+        assert_eq!(
+            table().with_slots(&["a1"]),
+            Err(TableError::InvalidStem("a1".to_string()))
+        );
         assert_eq!(table().with_slots(&["a"]).unwrap().slot_count(), Some(2));
     }
 
@@ -758,9 +774,15 @@ mod tests {
             Err(TableError::ReservedName("t3".to_string()))
         );
         assert_eq!(
-            Table::new(vec![real("x_1", &[1.0])], output("y")),
-            Err(TableError::InvalidName("x_1".to_string()))
+            Table::new(vec![real("x-1", &[1.0])], output("y")),
+            Err(TableError::InvalidName("x-1".to_string()))
         );
+        assert_eq!(
+            Table::new(vec![real("true", &[1.0])], output("y")),
+            Err(TableError::InvalidName("true".to_string()))
+        );
+        assert!(Table::new(vec![real("x_1", &[1.0])], output("max_rate2_b")).is_ok());
+        assert!(Table::new(vec![real("_x", &[1.0])], output("t_3")).is_ok());
         assert_eq!(
             Table::new(vec![real("1x", &[1.0])], output("y")),
             Err(TableError::InvalidName("1x".to_string()))

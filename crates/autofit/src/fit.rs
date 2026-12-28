@@ -18,8 +18,8 @@ use crate::error::CliError;
 #[derive(Args)]
 #[command(group(ArgGroup::new("limit").required(true).multiple(true).args(["rounds", "time", "target_loss"])))]
 pub struct FitArgs {
-    /// The table file (CSV with a header row). A column name is letters
-    /// followed by optional digits
+    /// The table file (CSV with a header row). A column name is a letter
+    /// or `_`, then letters, digits and `_`
     table: PathBuf,
     /// An output column (repeat for several)
     #[arg(short, long = "output", value_name = "COLUMN", required = true)]

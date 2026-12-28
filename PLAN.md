@@ -144,6 +144,8 @@ crates/autofit/src/
 
 - CSV with a header row. The caller names the output columns. Every other
   column is an input (`--ignore` removes a column).
+- A column name is a letter or `_`, then letters, digits and `_`, and
+  minicas must read it as one variable (`true` is not a column name).
 - A column where every cell parses as a finite `f64` is real. Any other
   input column is a category column. Its variants are the distinct cell
   texts in order of first appearance. An output column must be real.
@@ -161,7 +163,8 @@ crates/autofit/src/
   `r1`, `r2`, ... up to the first number with no column. Every stem has
   the same number of slots, and its columns are all real or all category
   columns. The type of a category stem has each category of its columns.
-  A stem is letters only and is not the name of a column. The slot
+  A stem is a valid column name that does not end with a digit and is
+  not the name of a column. The slot
   columns stay input columns.
 - `Table::slot_batch` has one sample for each slot of each row, with the
   samples of a row adjacent. It has a column for each stem, and each

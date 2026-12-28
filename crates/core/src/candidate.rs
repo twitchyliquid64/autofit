@@ -13,7 +13,7 @@ use crate::evaluate::{Evaluated, Loss};
 use crate::expr::node_count;
 use crate::identity::CandidateSignature;
 use crate::objective::Objective;
-use crate::table::{Table, Values, is_trunk_name};
+use crate::table::{Table, Values, is_name, is_trunk_name};
 
 /// Returns the name of the trunk expression at `index`.
 pub(crate) fn trunk_name(index: usize) -> String {
@@ -162,12 +162,6 @@ fn check_expression(
     })
 }
 
-/// Returns true if the name is letters followed by optional digits.
-fn is_model_name(name: &str) -> bool {
-    let letters = name.trim_end_matches(|c: char| c.is_ascii_digit());
-    !letters.is_empty() && letters.chars().all(|c| c.is_ascii_alphabetic())
-}
-
 impl FromStr for Model {
     type Err = ModelError;
 
@@ -194,7 +188,7 @@ impl FromStr for Model {
                             .split_once('=')
                             .ok_or(ModelError::MissingEquals { line })?;
                         let name = name.trim();
-                        if !is_model_name(name) {
+                        if !is_name(name) {
                             return Err(ModelError::InvalidName {
                                 line,
                                 name: name.to_string(),
@@ -543,6 +537,17 @@ mod tests {
                 found: "t1".to_string()
             })
         );
+    }
+
+    #[test]
+    fn model_names_can_have_underscores() {
+        let model: Model = "t0 = x_1 * 2\ny_out = t0 + _b\n".parse().unwrap();
+        assert_eq!(model.outputs()[0].0, "y_out");
+        assert_eq!(model.to_string().parse::<Model>().unwrap(), model);
+        assert!(matches!(
+            "y-out = x".parse::<Model>(),
+            Err(ModelError::InvalidName { line: 1, .. })
+        ));
     }
 
     #[test]

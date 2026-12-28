@@ -11,11 +11,16 @@ pub enum TableError {
     /// The table has no input columns.
     #[error("the table has no input columns")]
     NoInputs,
-    /// A column name is not a valid minicas identifier.
+    /// A column name or a stem is not a valid minicas identifier.
     #[error(
-        "the column name `{0}` is not a valid identifier: use letters, then optional digits (for example `x` or `speed2`)"
+        "the name `{0}` is not a valid identifier: use a letter or `_`, then letters, digits and `_` (for example `x`, `speed2` or `r_ij`), and not `true` or `false`"
     )]
     InvalidName(String),
+    /// A stem ends with a digit.
+    #[error(
+        "the stem `{0}` ends with a digit: the digits at the end of a slot column are the number of the slot"
+    )]
+    InvalidStem(String),
     /// A column name is `t` followed by digits. These names are for the
     /// trunk expressions of a model.
     #[error(
