@@ -132,6 +132,10 @@ recovery_tests! {
     orbital_period
     power_of_two_fifths
     production_function
+    sine
+    wave_with_a_phase
+    wave_with_a_short_period
+    wave_on_a_line
 }
 
 slow_recovery_tests! {
@@ -163,7 +167,6 @@ slow_recovery_tests! {
     product_of_polynomials
     three_slopes
     exponential
-    sine
     logarithm
     bell_curve
     damped_wave
@@ -183,6 +186,10 @@ slow_recovery_tests! {
     power_plus_variable
     overlap_of_two_intervals
     network_with_two_layers
+    wave_with_a_decreasing_amplitude
+    range_of_a_projectile
+    sine_of_a_ratio
+    wave_with_an_amplitude_for_each_category
 }
 
 #[test]

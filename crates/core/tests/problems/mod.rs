@@ -288,6 +288,7 @@ pub fn all() -> Vec<Problem> {
         statistics(),
         compositions(),
         nesting_ladder(),
+        periodic(),
         noisy_copies(),
     ]
     .into_iter()
@@ -887,7 +888,6 @@ fn approximations() -> Vec<Problem> {
         Problem::approximate("exponential", &[Real("x", -1.0, 2.0)], 1e-3, |v| {
             vec![v[0].exp()]
         }),
-        Problem::approximate("sine", &[Real("x", -3.0, 3.0)], 5e-3, |v| vec![v[0].sin()]),
         Problem::approximate("bell_curve", &[Real("x", -3.0, 3.0)], 5e-3, |v| {
             vec![(-v[0] * v[0]).exp()]
         }),
@@ -2141,5 +2141,108 @@ fn nesting_ladder() -> Vec<Problem> {
             },
         )
         .rows(400),
+    ]
+}
+
+/// The input column `x` of a wave, which is about 2 periods of `sin(2 * x)`.
+const WAVE: [Column; 1] = [Real("x", 0.0, 6.0)];
+
+/// Problems whose formula has a sine or a cosine. The search must find the
+/// operator and the period. A sine has the same values as a cosine with a
+/// different phase, so the best model can have either operator.
+fn periodic() -> Vec<Problem> {
+    vec![
+        Problem::new("sine", &[Real("x", -3.0, 3.0)], "y = sin(x)", |v| {
+            vec![v[0].sin()]
+        }),
+        Problem::new(
+            "wave_with_a_phase",
+            &WAVE,
+            "y = 2 * sin(3/2 * x + 1/2)",
+            |v| vec![2.0 * (1.5 * v[0] + 0.5).sin()],
+        ),
+        // The period is 1/5 of the range of `x`.
+        Problem::new("wave_with_a_short_period", &WAVE, "y = cos(5 * x)", |v| {
+            vec![(5.0 * v[0]).cos()]
+        })
+        .rows(200),
+        Problem::new(
+            "wave_on_a_line",
+            &[Real("t", 0.0, 12.0)],
+            "y = 3/10 * t + 2 * sin(3/2 * t) + 1",
+            |v| vec![0.3 * v[0] + 2.0 * (1.5 * v[0]).sin() + 1.0],
+        )
+        .rows(200),
+        Problem::new(
+            "sum_of_two_waves",
+            &WAVE,
+            "y = sin(x) + 1/2 * cos(3 * x)",
+            |v| vec![v[0].sin() + 0.5 * (3.0 * v[0]).cos()],
+        )
+        .rows(200),
+        Problem::new(
+            "wave_with_a_decreasing_amplitude",
+            &WAVE,
+            "y = cos(2 * x) / (1 + x)",
+            |v| vec![(2.0 * v[0]).cos() / (1.0 + v[0])],
+        ),
+        Problem::new(
+            "product_of_two_waves",
+            &[Real("a", -3.0, 3.0), Real("b", -3.0, 3.0)],
+            "y = sin(a) * cos(b)",
+            |v| vec![v[0].sin() * v[1].cos()],
+        )
+        .rows(200),
+        Problem::new(
+            "range_of_a_projectile",
+            &[Real("speed", 1.0, 20.0), Real("angle", 0.1, 1.5)],
+            "y = pow(speed, 2) * sin(2 * angle) / 10",
+            |v| vec![v[0] * v[0] * (2.0 * v[1]).sin() / 10.0],
+        )
+        .rows(200),
+        // The third side of a triangle from two sides and their angle.
+        Problem::new(
+            "law_of_cosines",
+            &[
+                Real("a", 1.0, 5.0),
+                Real("b", 1.0, 5.0),
+                Real("angle", 0.2, 3.0),
+            ],
+            "y = root(pow(a, 2) + pow(b, 2) - 2 * a * b * cos(angle), 2)",
+            |v| vec![(v[0] * v[0] + v[1] * v[1] - 2.0 * v[0] * v[1] * v[2].cos()).sqrt()],
+        )
+        .rows(200),
+        // The operand of the sine is the formula of `nesting_of_depth_1`.
+        Problem::new(
+            "sine_of_a_ratio",
+            &[Real("a", 0.5, 6.0), Real("b", 0.0, 2.0)],
+            "y = sin(a / (1 + b))",
+            |v| vec![(v[0] / (1.0 + v[1])).sin()],
+        )
+        .rows(200),
+        Problem::new(
+            "wave_with_an_amplitude_for_each_category",
+            &[Real("x", 0.0, 6.0), Category("kind", &["P", "Q", "R"])],
+            "y = kind[P: 1, Q: 2, R: -1] * sin(2 * x)",
+            |v| vec![[1.0, 2.0, -1.0][v[1] as usize] * (2.0 * v[0]).sin()],
+        )
+        .rows(200),
+        // A point after a rotation about the origin. The two outputs use
+        // the same sine and the same cosine.
+        Problem::new(
+            "rotation_of_a_point",
+            &[
+                Real("px", -2.0, 2.0),
+                Real("py", -2.0, 2.0),
+                Real("angle", -3.0, 3.0),
+            ],
+            "qx = px * cos(angle) - py * sin(angle)\nqy = px * sin(angle) + py * cos(angle)",
+            |v| {
+                let (sin, cos) = v[2].sin_cos();
+                vec![v[0] * cos - v[1] * sin, v[0] * sin + v[1] * cos]
+            },
+        )
+        .outputs(&["qx", "qy"])
+        .rows(200),
     ]
 }

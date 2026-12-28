@@ -882,6 +882,51 @@ new result here, with the problems, the seeds, the rounds and the numbers.
   used. Each failed run has a different form of the same formula, so one
   rule for one form has no effect on the count.
 
+- **Sine and cosine (minicas 0.9).** The random edits can add `sin` and
+  `cos`: a random operation of `ReplaceSubtree` is one of them with the
+  probability `PERIODIC_PROBABILITY`, and the edit `WrapPeriodic`
+  replaces `e` with `sin(c * e)` or `cos(c * e)`. No strategy and no
+  shape has a sine. The 12 problems of `periodic()` have a formula with
+  a sine or a cosine; `sine` was an approximation problem before and now
+  has the true model `sin(x)`. 16 seeds, 40 rounds, recovered of 16:
+
+  | Problem | Probability 0.05, weight 0.3 | Probability 0.2, weight 1.5 (selected) |
+  |---|---|---|
+  | `sine` | 14 | 16 |
+  | `wave_with_a_phase` | 11 | 16 |
+  | `wave_with_a_short_period` | 16 | 16 |
+  | `wave_on_a_line` | 13 | 16 |
+  | `sum_of_two_waves` | 0 | 2 |
+  | `wave_with_a_decreasing_amplitude` | 4 | 10 |
+  | `product_of_two_waves` | 2 | 5 |
+  | `range_of_a_projectile` | 2 | 8 |
+  | `law_of_cosines` | 0 | 0 |
+  | `sine_of_a_ratio` | 6 | 14 |
+  | `wave_with_an_amplitude_for_each_category` | 12 | 15 |
+  | `rotation_of_a_point` | 0 | 0 |
+  | Total of 192 | 80 | 118 |
+
+  The 170 other problems, 4 seeds, 40 rounds, seeds from 1 and from 5:
+  625 of 680 with minicas 0.9 and no sine (seeds from 1 only), 627 and
+  627 with the small probability, 625 and 622 with the large one. The
+  difference is noise, so the large probability has no cost that this
+  size shows. The CPU time for all problems went from 1349 s to about
+  2300 s, because the periodic problems that do not recover run for all
+  40 rounds.
+
+  A run that does not recover has a model with no sine and a loss of
+  1e-7 to 1e-4: a polynomial, a ratio or a condition with 30 to 60
+  nodes. Two models of `sum_of_two_waves` have one sine, of `2.2 * x`
+  and of `2.9 * x`, inside a ratio or a condition. The formula has
+  `sin(x)` and `cos(3 * x)`. Each gap is positive (0.0001 to 0.002), so the objective prefers
+  the formula and the search does not find it.
+
+  Copies of `wave_with_a_phase` and `range_of_a_projectile` with noise
+  of 1% recovered with each seed in 4 rounds, but not with a sine: a
+  polynomial or a ratio approximates a smooth function of one or two
+  columns to a loss far below the noise. The copies did not test the
+  sine, so the list of problems does not have them.
+
 ### Code structure
 
 - **One least squares fit (`LinearFit`).** `trunk::affine_fit`,

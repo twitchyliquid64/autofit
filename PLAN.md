@@ -1,7 +1,7 @@
 # autofit design
 
 autofit reads a table of data and searches for
-[minicas](https://docs.rs/minicas/0.8.3/minicas/) expressions that calculate
+[minicas](https://docs.rs/minicas/0.9.0/minicas/) expressions that calculate
 the output columns from the input columns. The search is a long-running,
 multi-threaded evolutionary search. It keeps a population of candidates:
 the best by score (the elite set) and others that are structurally
@@ -43,9 +43,10 @@ re-exports `minicas`.
 - `core::ast::Node`: `Const`, `Var`, `Unary`, `Binary`, `Piecewise`, `Embed`.
   It parses from text (`"2 * x + 1".parse::<Node>()`) and prints with
   `Display`. Constants are exact rationals.
-- Operators: `UnaryOp::{Negate, Abs}`; `BinaryOp::{Add, Sub, Mul, Div, Pow,
-  Root, Min, Max, Cmp(..), PlusOrMinus}`. There is **no** `exp`, `log` or
-  `sin`. autofit never generates `PlusOrMinus`, because it has two values.
+- Operators: `UnaryOp::{Negate, Abs, Sin, Cos}`; `BinaryOp::{Add, Sub, Mul,
+  Div, Pow, Root, Min, Max, Cmp(..), PlusOrMinus}`. The operand of a sine
+  or a cosine is in radians. There is **no** `exp` or `log`. autofit never
+  generates `PlusOrMinus`, because it has two values.
 - `Piecewise`: text form `{a if x < 1; otherwise b}`.
 - `Embed`: a table with one expression per variant of an enumeration, text
   form `a[Yes: 2x, No: 1]`. This is how a model uses a category column.
@@ -409,13 +410,18 @@ proposes only the first 3 expressions.
   uniformly.
 - A random expression has leaves that are a real input (70%) or a constant
   in `[-2, 2]` (30%). Inner nodes are `+`, `-`, `*`, `/`, `pow` with an
-  exponent in `{2, 3, -1}`, a square root, `abs`, `min` and `max`. An
-  inserted subtree has a depth of at most 2.
+  exponent in `{2, 3, -1}`, a square root, `abs`, `min` and `max`, each
+  with the same probability, and `sin` and `cos` with a probability of 0.1
+  each (`PERIODIC_PROBABILITY`). An inserted subtree has a depth of at
+  most 2.
 - The edits each have a weight in `Edit::weight`: replace a subtree,
   change an operator, wrap in `abs` or a square, multiply or add a
   variable, change an exponent, wrap in an embedding, add a product of two
   variables, multiply by a linear function, multiply by an embedding of
-  constants, and wrap in `min` or `max` (`WrapLimit`). No edit only
+  constants, wrap in `min` or `max` (`WrapLimit`), and replace `e` with
+  `sin(c * e)` or `cos(c * e)` (`WrapPeriodic`). The fit changes the
+  factor `c`, which sets the period. Only the random edits add a sine or
+  a cosine: no strategy and no shape has one. No edit only
   removes nodes: `Prune`, `Redundancy` and the simplification do this.
 - A new constant is never 0, and a new factor, dividend or divisor is
   never 1 or -1 (`ConstantRole`), because the simplification removes
@@ -615,6 +621,13 @@ autofit completions <shell>
 - Hard problems: `lennard_jones_pair` recovers with 6 of 32 seeds, and
   `three_slopes` with about 70% of seeds. `ratio_with_a_root_in_the_divisor`
   and `two_outputs_with_a_shared_ratio` recover with 2 and 3 of 8 seeds.
+- The periodic problems (`periodic()`): a formula with one sine or cosine
+  recovers with most seeds. `sum_of_two_waves`, `law_of_cosines` and
+  `rotation_of_a_point` do not recover (0 to 2 of 16 seeds). The shapes
+  approximate these tables to a loss of about 1e-5 with no sine, and an
+  edit of such a model does not give the formula. A shape with a sine and
+  a cosine of one column, with the period from a scan of the least
+  squares error, is not tested yet.
 - Most problems recover with each seed in one or two rounds, so they only
   detect a regression. To compare versions of the search, use the problems
   that do not always recover and the ladders: the largest size that

@@ -126,6 +126,21 @@ fn random_leaf(rng: &mut SearchRng, variables: &Variables, role: ConstantRole) -
     }
 }
 
+/// The probability that a random operation is a sine or a cosine. Each of
+/// the two has the probability 0.1. Each of the 9 other operations has the
+/// probability 0.089.
+const PERIODIC_PROBABILITY: f64 = 0.2;
+
+/// Returns the sine or the cosine of the operand, each with the same
+/// probability.
+fn periodic(rng: &mut SearchRng, operand: Node) -> Node {
+    if rng.random_bool(0.5) {
+        Unary::sin(operand).into()
+    } else {
+        Unary::cos(operand).into()
+    }
+}
+
 /// Returns a random expression with at most `depth` levels of operations
 /// above the leaves. If the expression is a constant, it is a constant for
 /// the role.
@@ -142,6 +157,10 @@ fn random_expression(
         |rng: &mut SearchRng| random_expression(rng, variables, depth - 1, ConstantRole::Term);
     let factor =
         |rng: &mut SearchRng| random_expression(rng, variables, depth - 1, ConstantRole::Factor);
+    if rng.random_bool(PERIODIC_PROBABILITY) {
+        let operand = term(rng);
+        return periodic(rng, operand);
+    }
     match rng.random_range(0..9) {
         0 => Binary::add(term(rng), term(rng)).into(),
         1 => Binary::sub(term(rng), term(rng)).into(),
@@ -222,10 +241,12 @@ enum Edit {
     /// Replace a subexpression `e` with `min(e, l)` or `max(e, l)`, where
     /// `l` is a random leaf.
     WrapLimit,
+    /// Replace a subexpression `e` with `sin(c * e)` or `cos(c * e)`.
+    WrapPeriodic,
 }
 
 /// Every kind of edit.
-const EDITS: [Edit; 10] = [
+const EDITS: [Edit; 11] = [
     Edit::ReplaceSubtree,
     Edit::ChangeOperator,
     Edit::WrapNonlinear,
@@ -236,6 +257,7 @@ const EDITS: [Edit; 10] = [
     Edit::MultiplyLinear,
     Edit::MultiplyEmbedding,
     Edit::WrapLimit,
+    Edit::WrapPeriodic,
 ];
 
 /// Returns the integer value of the constant node, or `None` if the node is
@@ -264,6 +286,9 @@ impl Edit {
             | Self::CombineVariable
             | Self::WrapEmbedding
             | Self::MultiplyLinear => 1.0,
+            // No strategy adds a sine or a cosine. The weight is about 10%
+            // of the sum of the weights.
+            Self::WrapPeriodic => 1.5,
         }
     }
 
@@ -364,6 +389,11 @@ impl Edit {
                     Binary::max(target.clone(), limit).into()
                 })
             }),
+            Self::WrapPeriodic => edit_random_real(rng, node, focus, |rng, target| {
+                // The fit changes the factor, which sets the period.
+                let operand = scaled(rng, target.clone());
+                Some(periodic(rng, operand))
+            }),
             Self::MultiplyEmbedding => edit_random_real(rng, node, focus, |rng, target| {
                 Some(Binary::mul(target.clone(), random_embedding(rng, variables)?).into())
             }),
@@ -393,6 +423,7 @@ pub(crate) fn mutate(
 mod tests {
     use super::*;
     use crate::csv::{CsvOptions, read_csv};
+    use minicas::core::ast::UnaryOp;
     use rand::SeedableRng;
 
     fn variables() -> Variables {
@@ -607,6 +638,38 @@ mod tests {
             assert!(results.iter().any(|n| operation(n).0 == op), "{op:?}");
         });
         assert!(results.iter().all(|n| operation(n).1 == &x()));
+    }
+
+    #[test]
+    fn wrap_periodic_gives_a_sine_and_a_cosine_of_a_scaled_expression() {
+        let results = results(Edit::WrapPeriodic, "x");
+        [UnaryOp::Sin, UnaryOp::Cos].into_iter().for_each(|op| {
+            assert!(
+                results
+                    .iter()
+                    .any(|n| n.as_unary().is_some_and(|unary| unary.op() == op)),
+                "{op:?}"
+            );
+        });
+        results.iter().for_each(|n| {
+            let unary = n.as_unary().expect("the node is a unary operation");
+            assert_eq!(without_scale(unary.operand()), &x());
+        });
+    }
+
+    #[test]
+    fn some_random_expressions_are_periodic() {
+        let periodic = |n: &Node| {
+            n.as_unary()
+                .is_some_and(|unary| matches!(unary.op(), UnaryOp::Sin | UnaryOp::Cos))
+        };
+        let count = random_expressions()
+            .iter()
+            .filter(|node| any_node(node, &periodic))
+            .count();
+        // About 70% of the expressions have an operation, and 20% of the
+        // first operations are periodic.
+        assert!((40..200).contains(&count), "{count} of 500 expressions");
     }
 
     #[test]
