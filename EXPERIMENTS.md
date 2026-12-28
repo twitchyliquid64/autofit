@@ -1239,6 +1239,16 @@ loss is the loss on the test frames, so 1 is the loss of the mean.
   - Result: the last version stays. It costs less for each round, and no
     measurement shows a loss. The gain is not proved. A test with more
     seeds and a longer time is necessary to rank the versions.
+  - One seed (10) for 600 s, `SharedSlots` on, the two versions at the
+    same time. All rows: test loss 0.329 (0.067, 0.150 and 0.112 for the
+    three outputs), loss 0.241, score 1.354, 216 nodes, 46 rounds. A
+    random subsample of 5: test loss 0.321 (0.077, 0.134 and 0.110), loss
+    0.274, score 1.407, 194 nodes, 57 rounds. The two versions are equal
+    for this seed. The search with the subsamples has a loss of 0.30
+    after three quarters of its rounds, and the search on all rows has
+    0.90 there and 0.24 at the end. Both test losses are lower than each
+    result for 240 s, so the search still makes progress after 4 minutes.
+    One seed does not rank the versions.
 - **The problem suite after the slot changes.** Every problem, 8 seeds, 60
   rounds. No problem has slots. The commit before the shared expression,
   the commit with the slot sites, and the same code with minicas 0.12
