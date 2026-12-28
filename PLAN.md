@@ -1,7 +1,7 @@
 # autofit design
 
 autofit reads a table of data and searches for
-[minicas](https://docs.rs/minicas/0.9.0/minicas/) expressions that calculate
+[minicas](https://docs.rs/minicas/0.10.0/minicas/) expressions that calculate
 the output columns from the input columns. The search is a long-running,
 multi-threaded evolutionary search. It keeps a population of candidates:
 the best by score (the elite set) and others that are structurally
