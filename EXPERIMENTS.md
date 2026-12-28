@@ -1101,8 +1101,32 @@ loss is the loss on the test frames, so 1 is the loss of the mean.
     for H, 0.23, 0.17 and 0.07 for C, and 0.18, 0.12 and 0.77 for O.
 - The local frame is the better table. The default penalty does not
   start on either table, because no small expression decreases the loss
-  by 10%. The models repeat one structure for each neighbour. `PLAN.md`
-  has a proposal for a sum over slots.
+  by 10%. The models repeat one structure for each neighbour.
+- **Slot sums** (`--slots el,r,ux,uy,uz`). The table is the local frame
+  with 5 neighbours and each unit vector column (`md_local.py
+  --all-components`), 9000 rows. Each run has 240 s, 4 threads and
+  `--relative-complexity 0.02`. The value is the sum of the three test
+  losses.
+  - No slots, seeds 0 and 1: 0.86 and 0.96, with 73 and 52 nodes.
+  - Slots, seeds 0, 1 and 2: 0.52, 0.71 and 0.51, with 138, 106 and 148
+    nodes. The `Slots` strategy chose a shape with a probability in
+    proportion to the part of the squared residuals that the shape
+    removes.
+  - Slots with the weight `gain / (1 - gain + 0.01)` for a shape, seeds
+    0, 1 and 2: 0.48, 0.61 and 0.62. The difference from the weight
+    before is in the range of the seeds. The weight stays, because the
+    strategy then selects a shape with no error in a few uses.
+  - A model has slot sums of the form of a bond, for example
+    `t1 = (el0[C: el[H: 208, C: 762, O: 674], ...] + el0[C: el[H: -435, C:
+    -989, O: -788], ...] / r) * uz`, used in `f3`.
+  - The default penalty (0.1) still gives a constant, with 5 and with 8
+    neighbours. The loss of a candidate is the sum over the three
+    outputs, so a slot sum that removes most of the loss of one output
+    removes less than a third of the loss of the candidate, and each
+    node costs 10% of the loss. One expression that the three outputs share (`PLAN.md`,
+    section 10) is the next step.
+  - 8 neighbours with 0.02: 1.11 (seed 0), worse than 5 neighbours in the
+    same time. A round is slower, and the run had 57 rounds against 72.
 
 ## Did not help
 

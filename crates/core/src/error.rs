@@ -57,6 +57,22 @@ pub enum TableError {
     /// A category column has a variant of a different enumeration type.
     #[error("column `{0}` has a variant that is not of the type of the column")]
     WrongEnum(String),
+    /// The table has no column for the first slot of a stem.
+    #[error("the table has no input column `{0}1` for the first slot of the stem `{0}`")]
+    NoSlotColumn(String),
+    /// Two stems have different numbers of slots.
+    #[error("the stem `{stem}` has {found} slots, but the first stem has {expected} slots")]
+    SlotCountMismatch {
+        /// The name of the stem.
+        stem: String,
+        /// The number of slots of the first stem.
+        expected: usize,
+        /// The number of slots of this stem.
+        found: usize,
+    },
+    /// The columns of a stem are not all real or all category columns.
+    #[error("the columns of the stem `{0}` are not all real columns or all category columns")]
+    SlotTypeMismatch(String),
 }
 
 /// An error from the conversion of CSV text to a [`Table`](crate::Table).

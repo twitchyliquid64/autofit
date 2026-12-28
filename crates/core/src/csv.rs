@@ -29,6 +29,8 @@ pub struct CsvOptions {
     pub ignore: Vec<String>,
     /// What to do with an output name that is not in the header.
     pub missing_output: MissingOutput,
+    /// The stems of the slot columns. See [`Table::with_slots`].
+    pub slots: Vec<String>,
 }
 
 /// The cells of one column, with the row of each cell counted from 1.
@@ -147,6 +149,10 @@ fn is_variant_name(text: &str) -> bool {
 /// An input column is real if every cell is a finite number. Otherwise it
 /// is a category column, and each distinct cell text is a category.
 ///
+/// `options.slots` names the stems of the slot columns. For the stem `r`,
+/// the input columns `r1`, `r2`, ... are the slots of a row. See
+/// [`Table::with_slots`].
+///
 /// # Errors
 ///
 /// Returns [`CsvError::Read`] if the text is not valid CSV,
@@ -158,7 +164,8 @@ fn is_variant_name(text: &str) -> bool {
 /// number, [`CsvError::NonFinite`] for a number that is NaN or infinite,
 /// [`CsvError::InvalidCategory`] for a category that is not a valid
 /// variant name, and [`CsvError::Table`] if the columns do not make a
-/// valid table.
+/// valid table or if the table does not have the slot columns of
+/// `options.slots`.
 pub fn read_csv(reader: impl io::Read, options: &CsvOptions) -> Result<Table, CsvError> {
     let mut reader = ::csv::ReaderBuilder::new()
         .trim(::csv::Trim::All)
@@ -215,7 +222,7 @@ pub fn read_csv(reader: impl io::Read, options: &CsvOptions) -> Result<Table, Cs
                 .output()
         })
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(Table::new(inputs, outputs)?)
+    Ok(Table::new(inputs, outputs)?.with_slots(&options.slots)?)
 }
 
 #[cfg(test)]

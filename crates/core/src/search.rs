@@ -280,6 +280,13 @@ impl Search {
         if options.population.capacity == 0 {
             return Err(SearchError::ZeroCapacity);
         }
+        let mut options = options;
+        if table.slot_count().is_none() {
+            // The strategy applies only to a table with slots. With a
+            // weight of 0, a search on a table with no slots draws the
+            // same strategies as it did before the strategy existed.
+            options.strategy.weights.set(StrategyKind::Slots, 0.0);
+        }
         if !options.strategy.weights.is_valid() {
             return Err(SearchError::InvalidWeights);
         }
@@ -287,7 +294,6 @@ impl Search {
             return Err(SearchError::InvalidSimplifyProbability);
         }
         let variables = Variables::of(table);
-        let mut options = options;
         options
             .strategy
             .max_nodes
@@ -646,6 +652,22 @@ mod tests {
             vec![x1, x2, x3, x1 * x2 + x3]
         });
         let table = table("xa,xb,xc,y", rows);
+        let mut search = search(&table, 40);
+        (0..30).for_each(|_| {
+            search.round();
+        });
+        assert!(
+            search.best().loss().total() < 1e-6,
+            "best: {} with loss {}",
+            search.best().candidate(),
+            search.best().loss().total()
+        );
+    }
+
+    #[test]
+    fn finds_a_slot_sum() {
+        // y = 0.5 * x + the sum over 3 slots of a[el] * (r - 1) * u.
+        let table = crate::table::slot_table(120);
         let mut search = search(&table, 40);
         (0..30).for_each(|_| {
             search.round();

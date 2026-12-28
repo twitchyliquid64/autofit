@@ -15,7 +15,6 @@ use minicas::stats::{Batch, Program};
 use super::sample::sampled_rows;
 use super::{Context, pick_weighted};
 use crate::candidate::{Candidate, trunk_name};
-use crate::evaluate::values;
 use crate::expr::{affine, is_real};
 use crate::linalg::{LinearFit, dot};
 use crate::rng::SearchRng;
@@ -258,7 +257,7 @@ pub(super) fn share(
         .iter()
         .enumerate()
         .filter_map(|(i, node)| {
-            let column = values(node, ctx.evaluation.inputs());
+            let column = ctx.evaluation.trunk_values(node);
             let sampled = sampled_rows(column.len())
                 .map(|row| column[row])
                 .collect::<Option<Vec<f64>>>()?;

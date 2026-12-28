@@ -16,7 +16,7 @@ use super::sample::{Column, random_subset, real_columns, sampled_rows, select};
 use super::shape::node_cost;
 use super::{Context, pick_index};
 use crate::candidate::{Candidate, Scored, trunk_name};
-use crate::evaluate::{all_values, values};
+use crate::evaluate::values;
 use crate::expr::{node_count, uses_variable};
 use crate::finish::drop_unused_trunk;
 use crate::identity::inline_trunk;
@@ -69,14 +69,24 @@ pub(super) fn propose(
     let shared = match source.checked_sub(outputs.len()) {
         Some(index) => index,
         None => {
-            trunk.push(inline_trunk(&outputs[source], candidate.trunk()));
+            let inlined = inline_trunk(&outputs[source], candidate.trunk());
+            // An output that uses a slot sum is not a function of the
+            // inputs of the row.
+            if ctx.evaluation.table().uses_stem(&inlined) {
+                return None;
+            }
+            trunk.push(inlined);
             trunk.len() - 1
         }
     };
     let name = trunk_name(shared);
     let inputs = ctx.evaluation.inputs();
     let rows: Vec<usize> = sampled_rows(inputs.sample_count()).collect();
-    let shared_values = all_values(&trunk[shared], inputs)?;
+    let shared_values = ctx
+        .evaluation
+        .trunk_values(&trunk[shared])
+        .into_iter()
+        .collect::<Option<Vec<f64>>>()?;
     // A batch of the inputs and the shared values gives the values of a
     // ratio.
     let with_shared = ctx

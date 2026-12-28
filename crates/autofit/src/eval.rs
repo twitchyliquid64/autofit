@@ -14,7 +14,8 @@ use crate::error::CliError;
 pub struct EvalArgs {
     /// The model file
     model: PathBuf,
-    /// The table file (CSV with a header row)
+    /// The table file (CSV with a header row). A column name is letters
+    /// followed by optional digits
     table: PathBuf,
     /// An output column of the table (repeat for several). The default is
     /// each output of the model that the table has
@@ -23,6 +24,10 @@ pub struct EvalArgs {
     /// A column to leave out (repeat for several)
     #[arg(long, value_name = "COLUMN")]
     ignore: Vec<String>,
+    /// The stems of the slot columns that the search used, separated by
+    /// commas
+    #[arg(long, value_name = "STEMS", value_delimiter = ',')]
+    slots: Vec<String>,
 }
 
 /// Returns the text of a file.
@@ -67,6 +72,7 @@ pub fn run(args: EvalArgs) -> Result<(), CliError> {
         outputs,
         ignore: args.ignore,
         missing_output,
+        slots: args.slots,
     };
     let table = read_csv(read_file(&args.table)?.as_bytes(), &options).map_err(|source| {
         CliError::Table {

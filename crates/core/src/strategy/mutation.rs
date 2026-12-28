@@ -1,16 +1,42 @@
-//! The `Mutation` strategy: one random edit of one output.
+//! The `Mutation` strategy: one random edit of one output or of one slot
+//! sum.
 
 use super::Context;
 use crate::candidate::{Candidate, Scored};
 use crate::focus::Focus;
-use crate::mutate::mutate;
+use crate::mutate::{Variables, mutate};
 use crate::rng::SearchRng;
+use rand::RngExt;
+use rand::seq::IndexedRandom;
 
 /// The number of edits to try before the strategy gives up.
 const ATTEMPTS: usize = 10;
 
+/// The probability that the strategy edits a slot sum, if the candidate
+/// has one.
+const SLOT_SUM_PROBABILITY: f64 = 0.5;
+
+/// Returns the candidate after one random edit of a random slot sum, or
+/// `None` if no edit applies after several attempts. The edit uses the
+/// stems of the table and the input columns that are not slot columns.
+fn edit_slot_sum(
+    candidate: &Candidate,
+    slot_sums: &[usize],
+    ctx: &Context<'_>,
+    rng: &mut SearchRng,
+) -> Option<Candidate> {
+    let index = *slot_sums.choose(rng)?;
+    let variables = Variables::of_slots(ctx.evaluation.table())?;
+    let node = &candidate.trunk()[index];
+    (0..ATTEMPTS)
+        .find_map(|_| mutate(rng, node, &variables, ctx.options.node_limit(), None))
+        .map(|changed| candidate.with_trunk(index, changed))
+}
+
 /// Returns the candidate after one random edit of one output, or `None`
-/// if no edit applies after several attempts.
+/// if no edit applies after several attempts. If the candidate has a slot
+/// sum, the strategy edits a random slot sum in half of its uses, and not
+/// the output.
 pub(super) fn propose(
     member: &Scored,
     output: usize,
@@ -18,6 +44,17 @@ pub(super) fn propose(
     rng: &mut SearchRng,
 ) -> Option<Candidate> {
     let candidate = member.candidate();
+    let table = ctx.evaluation.table();
+    let slot_sums: Vec<usize> = candidate
+        .trunk()
+        .iter()
+        .enumerate()
+        .filter(|(_, node)| table.uses_stem(node))
+        .map(|(index, _)| index)
+        .collect();
+    if !slot_sums.is_empty() && rng.random_bool(SLOT_SUM_PROBABILITY) {
+        return edit_slot_sum(candidate, &slot_sums, ctx, rng);
+    }
     let node = &candidate.outputs()[output];
     let stats = member.analysis.stats(output, candidate, ctx.evaluation);
     let focus = Focus::of(stats, ctx.options.focus);

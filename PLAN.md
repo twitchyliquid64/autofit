@@ -89,7 +89,8 @@ command line.
 crates/core/src/
   lib.rs          re-exports, crate docs
   error.rs        the error enums (thiserror)
-  table.rs        Table, Input, Output; conversion to Batch; holdout split
+  table.rs        Table, Input, Output, Stem; conversion to Batch; the
+                  slot batch; holdout split
   csv.rs          reads a Table from CSV text
   candidate.rs    Model, Candidate, Scored, the text format of a model
   evaluate.rs     Evaluation: per-output batches, samples, loss, validity
@@ -125,6 +126,7 @@ crates/core/src/
     waves.rs      a polynomial plus sines of a column, a shape
     remainders.rs a polynomial plus terms of a remainder, a shape
     crossover.rs trunk.rs similar.rs reuse.rs geometry.rs
+    slots.rs      adds a slot sum to an output
   benches/round.rs                one round on a 1000-row table
   examples/recovery_report.rs     the recovery rate of each problem
   examples/profile.rs             where a search spends its time
@@ -154,6 +156,16 @@ crates/autofit/src/
   column name that is `t` followed by digits (reserved for the trunk).
 - `Table::split(holdout_fraction, seed)` gives the holdout rows with a
   deterministic shuffle.
+- A table can have slots (`Table::with_slots`, `--slots`). The caller
+  names the stems. The slot columns of the stem `r` are the input columns
+  `r1`, `r2`, ... up to the first number with no column. Every stem has
+  the same number of slots, and its columns are all real or all category
+  columns. The type of a category stem has each category of its columns.
+  A stem is letters only and is not the name of a column. The slot
+  columns stay input columns.
+- `Table::slot_batch` has one sample for each slot of each row, with the
+  samples of a row adjacent. It has a column for each stem, and each
+  input column with the value of the row.
 
 ### Candidate and the model text
 
@@ -171,6 +183,21 @@ y2 = t0 / (z + 3)
 
 One line per trunk expression, then one line per output. Lines that start
 with `#` are comments. The round trip is exact.
+
+A trunk expression that uses a stem of the table is a slot sum. Its value
+for a row is the sum of its values for each slot of the row
+(`Evaluation::trunk_values`). It can use the stems and the input columns.
+An output cannot use a stem. The model text has no mark for a slot sum:
+the table decides.
+
+```
+t0 = el[H: 310, C: 420, O: 450] * (r - 1.1) * ux
+f1 = t0 + 12
+```
+
+`predict` gives each category column, and each category stem, the type of
+the embeddings of the model, so a model is valid for a table with the
+categories in a different order.
 
 ### Loss and validity
 
@@ -260,6 +287,10 @@ proportion to the weights, so every minicas function works on a trunk
 expression without change. `finish` calculates the true loss, so a wrong
 target costs time but does not give a wrong score.
 
+A slot sum is not a site (`Site::all`). Its batch has one sample for each
+slot, and the targets are known only for the sum over the slots.
+`Mutation`, `Slots` and the joint fit change a slot sum.
+
 | Kind | Weight | What it does |
 |---|---|---|
 | `Fit` | 1 | Returns the member to fit with 200 iterations, and 2 copies with each constant multiplied by a random factor in `[0.5, 2]`, to fit from a different start. |
@@ -275,12 +306,14 @@ target costs time but does not give a wrong score.
 | `Linearize` | 0.3 | Replaces a nonlinear operation with a linear function of an operand, if their squared correlation is at least 0.9. |
 | `Step` | 0.3 | Replaces nested `min` and `max` with a condition, if it explains at least 90% of their variance. |
 | `Snap` | 1 | `snap_constants`. The post-processing fits again, so a snapped constant stays only where the data fits it exactly. |
-| `Mutation` | 4 | One random edit (below). |
+| `Mutation` | 4 | One random edit (below) of an output. If the candidate has a slot sum, half of the uses edit a random slot sum. The variables of that edit are the stems and the input columns that are not slot columns. |
 | `Crossover` | 1 | Replaces a random subtree with a subtree of the same output of another member. |
 | `Hoist` | 0.2 | Moves a subexpression of at least 3 nodes whose structure occurs twice into a new trunk expression. Each occurrence becomes `scale * t + offset`. |
 | `Share` | 0.2 | Replaces output subexpressions whose values have a squared correlation of at least 0.9999 with `scale * t + offset`, for one trunk expression `t`. |
 | `Reuse` | 0.5 | For several outputs: makes one output a trunk expression, and writes each other output as a short sum, or a ratio of sums, of it and the input columns. |
 | `Geometry` | 0.5 | For a table with points (columns such as `x1`, `y1`, `z1`): adds a distance, a norm or a dot product to the trunk, and a power of it to an output. Also a shared power `u = pow(c / t, m)` and `a0 + b * (u^2 + p * u)`, the form of the Lennard-Jones potential. |
+
+| `Slots` | 1 | For a table with slots: adds a slot sum to an output. Fits each shape `c * f(s) * w` to the residuals by linear least squares. `c` is a constant, an embedding over a category stem, or an embedding over a category column of the row and a category stem. `f(s)` is `a`, `a * s`, `a / s`, `a + b * s` or `a + b / s` for a real stem `s`. `w` is 1 or a second real stem. Chooses one shape at random, with the weight `gain / (1 - gain + 0.01)`, where `gain` is the part of the squared residuals that the shape removes. |
 
 The weights are in one table, `StrategyKind::default_weight`. A weight of 0
 turns a strategy off, and `--weight kind=w` changes one. A member draws its
@@ -559,6 +592,11 @@ factorization, and accepts a step only if the loss decreases. A parameter
 with no effect gets a small term on the diagonal. There are no log-scale
 parameters.
 
+The evaluator of a slot sum runs on the slot batch. The value of a row is
+the sum of the values of its samples, and the derivative with respect to
+a constant is the sum of the derivatives of its samples. One constant of
+a slot sum is one parameter, so the slots cannot get different constants.
+
 ## 7. The search (`search.rs`)
 
 ### Initial population
@@ -624,6 +662,7 @@ of threads. Two tests check this, one with terms.
 autofit fit <table.csv> -o <column>... [options]
     -o, --output <column>       an output column (repeat for several)
         --ignore <column>       a column to leave out (repeat)
+        --slots <stem,...>      the stems of the slot columns
     -n, --population <n>        default 200
         --elite <fraction>      default 0.1
         --niche <similarity>    default 0.7
@@ -643,7 +682,7 @@ autofit fit <table.csv> -o <column>... [options]
         --checkpoint <file>     write the population every 10 rounds and at the end
         --resume <file>         start from a checkpoint
         --top <n>               print the best n models, default 1
-autofit eval <model.txt> <table.csv> [-o <column>...]
+autofit eval <model.txt> <table.csv> [-o <column>...] [--slots <stem,...>]
 autofit completions <shell>
 ```
 
@@ -660,7 +699,8 @@ autofit completions <shell>
 - A checkpoint has the options that affect the search as `# key = value`
   comment lines, the round number, then each member in the model text
   format. `--resume` runs the members through `finish` again. The file is
-  written to a temporary file and renamed.
+  written to a temporary file and renamed. A checkpoint does not have the
+  stems, so `--resume` needs the same `--slots`.
 - Errors print the `source()` chain to stderr and give a failure exit code.
 
 ## 9. Tests and tools
@@ -717,83 +757,19 @@ autofit completions <shell>
   trunk expressions, `Ratio`, `Pieces`, `Dependence` or `Linearize`.
 - After the cancellation step and the subsample, the largest costs are the
   fit and the exact arithmetic of the simplification.
-
-### Proposed: a sum over slots (not implemented)
-
-This is a proposal for review. No code implements it.
-
-**The problem.** The force on an atom is close to a sum of one
-contribution for each neighbour: `sum over n of g(el_n, r_n) * u_n`. A
-table has one group of columns for each neighbour (`el1, r1, ux1`,
-`el2, r2, ux2`, ...). The search does not know that the groups have the
-same meaning, so it must find `g` again for each group. On ethanol
-(`EXPERIMENTS.md`, "Molecular forces") the models need 150 to 250 nodes
-and a relative penalty of 0.02 or less, and the default penalty gives a
-constant.
-
-**The table.** The caller names the stems of the slot columns, for
-example `--slots el,r,ux,uy,uz`. A stem `r` with the columns `r1` to `r5`
-gives 5 slots. Each stem must have a column for each slot, so a converter
-writes the constant columns too (`ux1 = 1`). A column that is not a slot
-column is a column of the row, as it is now.
-
-**The model.** A model gets a second kind of shared line, a slot sum:
-
-```
-s0 = el[H: 310, C: 420, O: 450] * (r - 1.1) * ux
-f1 = s0 + 12
-```
-
-The expression of `s0` uses the stems as variables. The value of `s0`
-for a row is the sum of the expression over the slots of the row. An
-output uses `s0` as it uses a trunk expression `t0`. The names `s` plus
-digits become reserved names, as `t` plus digits are.
-
-**Evaluation.** A slot table has one row for each row and slot of the
-table (`rows * slots` rows), with the stems as columns. `Evaluation`
-builds it one time. The values of a slot sum are the values of its
-expression on the slot table, added for each row of the table. minicas
-does not change: the slot expression is a `Node`, and the outputs see
-`s0` as an extra column of the batch, as they see `t0`.
-
-**The fit.** The joint fit already applies the chain rule through the
-`t{i}` variables. For a slot sum, the derivative of an output with
-respect to a constant of `s0` is the derivative with respect to `s0`
-times the sum over the slots of the derivative of the slot expression.
-One constant in the slot expression is one parameter, so the slots
-cannot get different constants.
-
-**The search.**
-
-- The strategies that use the data (the shapes, the hinges, the
-  products) work on a column of targets. For a slot sum that enters an
-  output as `a * s0 + b`, the target of the slot expression is not known
-  for each slot, only for the sum. The first version uses random edits,
-  crossover and the joint fit inside a slot sum, and the data strategies
-  only on the outputs.
-- A new strategy adds a slot sum: it fits `sum over n of c[el_n] * p(r_n)
-  * w_n` to the residuals of an output by linear least squares, for each
-  slot stem `w` and for `p` in a small list (`1`, `r`, `1 / r`). The
-  result is linear in the coefficients, so the fit is exact and cheap.
-- The node count of a slot sum counts its expression one time.
-
-**Steps.**
-
-1. Slot sums as above, with a fixed number of slots.
-2. A slot expression that several slot sums share (`g0`), so that `f1`,
-   `f2` and `f3` use one `g` with `ux`, `uy` and `uz`.
-3. A weight column for each slot (0 or 1), for tables where the number
-   of neighbours changes from row to row (liquids, different molecules).
-4. A sum over pairs of slots, for the terms that depend on the angle
-   between two neighbours.
-
-**Open questions.**
-
-- The syntax of the stems in the model text. `r` can also be the name of
-  a column of the row. A prefix or a check in the table can prevent this.
-- The identity and the similarity of two candidates use the outputs with
-  the trunk inlined. A slot sum cannot be inlined as one minicas
-  expression unless it is expanded into one copy for each slot.
-- The measure of success. A test must show that the default penalty
-  gives a model on the ethanol table, and that the model has fewer nodes
-  for the same loss on the test frames.
+- Slot sums (sections 4 and 6), the next steps:
+  - One expression that several slot sums share, so that `f1`, `f2` and
+    `f3` use one function of the element and the distance with `ux`, `uy`
+    and `uz`. A trunk expression cannot use another trunk expression now.
+  - A weight column for each slot (0 or 1), for a table where the number
+    of neighbours changes from row to row.
+  - A sum over pairs of slots, for the terms that depend on the angle
+    between two neighbours.
+  - The strategies that change a site do not apply to a slot sum. A target
+    for each slot (the value of the slot plus an equal part of the
+    difference of the row) would let them work on the slot batch. The
+    strategies that use `Evaluation::orders` need the rows of the table
+    and must be checked first.
+  - The identity inlines a slot sum into the outputs, as it inlines each
+    trunk expression. The key and the signature do not show that the part
+    is a sum over the slots.

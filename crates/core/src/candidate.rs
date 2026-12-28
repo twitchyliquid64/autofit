@@ -68,8 +68,8 @@ impl Model {
 
     /// Returns an error if an expression of the model uses a variable that
     /// is not an input of the table, or uses an input with the wrong type.
-    /// A trunk expression can use the inputs. An output can use the inputs
-    /// and the trunk expressions.
+    /// A trunk expression can use the inputs and the stems of the table.
+    /// An output can use the inputs and the trunk expressions.
     ///
     /// # Errors
     ///
@@ -79,27 +79,50 @@ impl Model {
         self.trunk
             .iter()
             .enumerate()
-            .map(|(i, node)| (trunk_name(i), node, 0))
+            .map(|(i, node)| (trunk_name(i), node, Scope::Trunk))
             .chain(
                 self.outputs
                     .iter()
-                    .map(|(name, node)| (name.clone(), node, self.trunk.len())),
+                    .map(|(name, node)| (name.clone(), node, Scope::Output(self.trunk.len()))),
             )
-            .try_for_each(|(name, node, trunk_count)| {
-                check_expression(&name, node, table, trunk_count)
-            })
+            .try_for_each(|(name, node, scope)| check_expression(&name, node, table, scope))
     }
 }
 
+/// The variables that an expression of a model can use, with the input
+/// columns of the table.
+#[derive(Debug, Clone, Copy)]
+enum Scope {
+    /// A trunk expression can use the stems of the table.
+    Trunk,
+    /// An output can use the trunk expressions with an index below the
+    /// count.
+    Output(usize),
+}
+
 /// Returns an error if the expression uses a variable that is not a real
-/// input, a trunk expression with an index below `trunk_count`, or a
-/// category input as the selector of an embedding over its categories.
+/// input or a real variable of the scope, or an embedding whose selector
+/// is not a category input or a category stem with the same categories.
 fn check_expression(
     expression: &str,
     node: &Node,
     table: &Table,
-    trunk_count: usize,
+    scope: Scope,
 ) -> Result<(), ModelError> {
+    let trunk_count = match scope {
+        Scope::Trunk => 0,
+        Scope::Output(count) => count,
+    };
+    // The values of a stem: `Some(None)` for a real stem and
+    // `Some(Some(ty))` for a category stem.
+    let stem = |name: &str| match scope {
+        Scope::Trunk => table
+            .stems()
+            .iter()
+            .find(|stem| stem.name() == name)
+            .map(|stem| stem.ty()),
+        Scope::Output(_) => None,
+    };
     let unknown = |variable: &str| ModelError::UnknownVariable {
         expression: expression.to_string(),
         variable: variable.to_string(),
@@ -112,22 +135,26 @@ fn check_expression(
         if let Some(var) = n.as_var() {
             let name = var.ident();
             let is_trunk = (0..trunk_count).any(|i| trunk_name(i) == name);
-            match table.input(name).map(|input| input.values()) {
+            match (table.input(name).map(|input| input.values()), stem(name)) {
                 _ if is_trunk => Ok(()),
-                Some(Values::Real(_)) => Ok(()),
-                Some(Values::Category { .. }) => Err(wrong_type(name)),
-                None => Err(unknown(name)),
+                (Some(Values::Real(_)), _) | (None, Some(None)) => Ok(()),
+                (Some(Values::Category { .. }), _) | (None, Some(Some(_))) => Err(wrong_type(name)),
+                (None, None) => Err(unknown(name)),
             }
         } else if let Some(embed) = n.as_embed() {
             let name = embed.selector().ident();
-            match table.input(name).map(|input| input.values()) {
-                Some(Values::Category { ty, .. }) if ty == embed.ty() => Ok(()),
-                Some(Values::Category { .. }) => Err(ModelError::WrongVariants {
+            let ty = match (table.input(name).map(|input| input.values()), stem(name)) {
+                (Some(Values::Category { ty, .. }), _) | (None, Some(Some(ty))) => ty,
+                (Some(Values::Real(_)), _) | (None, Some(None)) => return Err(wrong_type(name)),
+                (None, None) => return Err(unknown(name)),
+            };
+            if ty == embed.ty() {
+                Ok(())
+            } else {
+                Err(ModelError::WrongVariants {
                     expression: expression.to_string(),
                     variable: name.to_string(),
-                }),
-                Some(Values::Real(_)) => Err(wrong_type(name)),
-                None => Err(unknown(name)),
+                })
             }
         } else {
             Ok(())

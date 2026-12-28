@@ -18,7 +18,8 @@ use crate::error::CliError;
 #[derive(Args)]
 #[command(group(ArgGroup::new("limit").required(true).multiple(true).args(["rounds", "time", "target_loss"])))]
 pub struct FitArgs {
-    /// The table file (CSV with a header row)
+    /// The table file (CSV with a header row). A column name is letters
+    /// followed by optional digits
     table: PathBuf,
     /// An output column (repeat for several)
     #[arg(short, long = "output", value_name = "COLUMN", required = true)]
@@ -26,6 +27,11 @@ pub struct FitArgs {
     /// A column to leave out (repeat for several)
     #[arg(long, value_name = "COLUMN")]
     ignore: Vec<String>,
+    /// The stems of the slot columns, separated by commas. For the stem
+    /// `r`, the columns `r1`, `r2`, ... are the slots of a row. A trunk
+    /// expression that uses `r` is the sum of its values over the slots
+    #[arg(long, value_name = "STEMS", value_delimiter = ',')]
+    slots: Vec<String>,
     /// The number of members of the population
     #[arg(short = 'n', long, default_value_t = 200)]
     population: usize,
@@ -265,6 +271,7 @@ pub fn run(args: FitArgs) -> Result<(), CliError> {
     let options = CsvOptions {
         outputs: args.outputs.clone(),
         ignore: args.ignore.clone(),
+        slots: args.slots.clone(),
         ..CsvOptions::default()
     };
     let table_error = |source| CliError::Table {

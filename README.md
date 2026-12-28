@@ -25,9 +25,62 @@ autofit fit data.csv -o y1 -o y2 --resume run.txt --rounds 200
 autofit eval model.txt data.csv
 ```
 
+### The table
+
 The table is CSV with a header row. A column where every cell is a number
 is a real input. Any other input column is a category column, and the
 model can use it in an embedding such as `colour[Red: 1, Green: 2x]`.
+
+- A column name is letters followed by optional digits, such as `x` or
+  `speed2`. The names `t0`, `t1`, ... are reserved for the trunk
+  expressions of a model.
+- `-o` names an output column. An output column must be real.
+- `--ignore` leaves a column out.
+- A cell must not be empty, and a number must be finite.
+
+### Slots
+
+Some tables describe a set of similar things in each row, such as the
+neighbours of an atom. Each thing has the same columns, with a number at
+the end of the name:
+
+```csv
+el0,el1,r1,ux1,el2,r2,ux2,el3,r3,ux3,f
+C,H,1.09,1.00,H,1.09,-0.25,O,1.41,-0.39,22.3
+```
+
+Here `el`, `r` and `ux` are *stems*, and each row has 3 *slots*. Name the
+stems with `--slots`:
+
+```sh
+autofit fit atoms.csv -o f --slots el,r,ux --time 5m
+autofit eval model.txt atoms.csv --slots el,r,ux
+```
+
+A trunk expression of the model can then use a stem as a variable. Such a
+trunk expression is a *slot sum*: its value for a row is the sum of its
+values for each slot of the row.
+
+```
+t0 = el[H: 310, C: 420, O: 450] * (r - 1.1) * ux
+f = t0 + 12
+```
+
+For the row above, `t0` is `310 * (1.09 - 1.1) * 1.00 + 310 * (1.09 - 1.1)
+* -0.25 + 450 * (1.41 - 1.1) * -0.39`. One small expression thus applies to
+every slot, and the search does not have to find it again for each slot.
+
+- The slot columns of the stem `r` are `r1`, `r2`, ... up to the first
+  number with no column. Every stem must have the same number of slots.
+- The columns of one stem are all real or all category columns. A
+  category stem has each category of its columns.
+- A stem must be letters only, and it must not be the name of a column.
+- The slot columns stay normal input columns, so an output can still use
+  `r1`. Only a trunk expression can use a stem.
+- A slot sum can also use the columns that are not slot columns, such as
+  `el0`.
+- Give the same `--slots` to `autofit eval` and to a search that continues
+  from a checkpoint.
 
 The loss of an output is the mean squared error divided by the variance of
 the output, so a model that always gives the mean has a loss of 1. The
@@ -39,7 +92,8 @@ model adapts to the noise in the data. The same
 
 A model file has one line `name = expression` for each output. Lines
 `t0 = ...`, `t1 = ...` before the outputs are trunk expressions that the
-outputs share.
+outputs share. With `--slots`, a trunk expression that uses a stem is a
+slot sum.
 
 ## How it works
 

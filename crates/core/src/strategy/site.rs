@@ -5,12 +5,13 @@ use std::borrow::Cow;
 
 use minicas::core::ast::{Node, NodeId};
 use minicas::stats::{Batch, ExprStats, Loss, Program};
-use rand::RngExt;
+use rand::seq::IndexedRandom;
 
 use super::Offspring;
 use crate::candidate::{Candidate, Scored, trunk_name};
 use crate::evaluate::{Evaluation, values};
 use crate::rng::SearchRng;
+use crate::table::Table;
 
 /// The damping of the targets of a trunk expression, as a fraction of the
 /// mean curvature of the loss.
@@ -26,23 +27,30 @@ pub(super) enum Site {
 }
 
 impl Site {
-    /// Returns a random site. Each output and each trunk expression has the
-    /// same probability.
-    pub(super) fn choose(candidate: &Candidate, rng: &mut SearchRng) -> Self {
-        let outputs = candidate.outputs().len();
-        let index = rng.random_range(0..outputs + candidate.trunk().len());
-        if index < outputs {
-            Self::Output(index)
-        } else {
-            Self::Trunk(index - outputs)
-        }
+    /// Returns a random site of the candidate for the table. Each site of
+    /// [`Site::all`] has the same probability.
+    pub(super) fn choose(candidate: &Candidate, table: &Table, rng: &mut SearchRng) -> Self {
+        let sites: Vec<Self> = Self::all(candidate, table).collect();
+        *sites
+            .choose(rng)
+            .expect("a candidate has at least one output")
     }
 
-    /// Returns each output, then each trunk expression.
-    pub(super) fn all(candidate: &Candidate) -> impl Iterator<Item = Self> + use<> {
-        (0..candidate.outputs().len())
-            .map(Self::Output)
-            .chain((0..candidate.trunk().len()).map(Self::Trunk))
+    /// Returns each output, then each trunk expression that is not a slot
+    /// sum. The batch of a slot sum has one sample for each slot and no
+    /// targets, so the strategies that change a site do not apply to it.
+    pub(super) fn all<'a>(
+        candidate: &'a Candidate,
+        table: &'a Table,
+    ) -> impl Iterator<Item = Self> + use<'a> {
+        (0..candidate.outputs().len()).map(Self::Output).chain(
+            candidate
+                .trunk()
+                .iter()
+                .enumerate()
+                .filter(|(_, node)| !table.uses_stem(node))
+                .map(|(index, _)| Self::Trunk(index)),
+        )
     }
 
     /// Returns the expression at the site.

@@ -25,6 +25,7 @@ mod shape;
 mod shapes;
 mod similar;
 mod site;
+mod slots;
 mod snap;
 mod split;
 mod thresholds;
@@ -104,11 +105,15 @@ pub enum StrategyKind {
     /// power of it in an output. A point is a group of columns such as
     /// `x1`, `y1` and `z1`.
     Geometry,
+    /// Add a slot sum to an output: a trunk expression over the stems of
+    /// the table, added over the slots of each row. The strategy applies
+    /// only to a table with slots.
+    Slots,
 }
 
 impl StrategyKind {
     /// Every kind, in a fixed order.
-    pub const ALL: [StrategyKind; 19] = [
+    pub const ALL: [StrategyKind; 20] = [
         Self::Fit,
         Self::Thresholds,
         Self::Prune,
@@ -128,6 +133,7 @@ impl StrategyKind {
         Self::Share,
         Self::Reuse,
         Self::Geometry,
+        Self::Slots,
     ];
 
     /// Returns the name of the kind, as the command line writes it.
@@ -152,6 +158,7 @@ impl StrategyKind {
             Self::Share => "share",
             Self::Reuse => "reuse",
             Self::Geometry => "geometry",
+            Self::Slots => "slots",
         }
     }
 
@@ -177,6 +184,8 @@ impl StrategyKind {
             Self::Reuse => 0.5,
             // The strategy applies only to a table with points.
             Self::Geometry => 0.5,
+            // The strategy applies only to a table with slots.
+            Self::Slots => 1.0,
             // With a larger weight, approximations with two pieces can fill
             // the population.
             Self::Pieces => 0.2,
@@ -480,9 +489,10 @@ impl Offspring {
 
 /// Returns the new candidates of the strategy for the member, or none if
 /// the strategy does not apply to the member. `Mutation` and
-/// `Crossover` change a random output. `Hoist`, `Share`, `Reuse` and
-/// `Geometry` change the trunk. Each other strategy
-/// changes a random output or trunk expression.
+/// `Crossover` change a random output. `Mutation` can also change a slot
+/// sum. `Hoist`, `Share`, `Reuse`, `Geometry` and `Slots` change the
+/// trunk. Each other strategy changes a random output or a trunk
+/// expression that is not a slot sum.
 ///
 /// A strategy returns `None` if it does not apply. A strategy that makes one
 /// candidate returns the candidate, and the candidate gets the usual fit.
@@ -494,7 +504,7 @@ pub(crate) fn propose(
 ) -> Vec<Offspring> {
     let candidate = member.candidate();
     let output = |rng: &mut SearchRng| rng.random_range(0..candidate.outputs().len());
-    let site = |rng: &mut SearchRng| Site::choose(candidate, rng);
+    let site = |rng: &mut SearchRng| Site::choose(candidate, ctx.evaluation.table(), rng);
     let one = |changed: Candidate| vec![Offspring::normal(changed)];
     let proposed = match kind {
         StrategyKind::Fit => fit::propose(candidate, site(rng), rng),
@@ -516,6 +526,7 @@ pub(crate) fn propose(
         StrategyKind::Share => similar::share(candidate, ctx, rng).map(one),
         StrategyKind::Reuse => reuse::propose(member, ctx, rng).map(one),
         StrategyKind::Geometry => geometry::propose(member, ctx, rng),
+        StrategyKind::Slots => slots::propose(member, output(rng), ctx, rng).map(one),
     };
     proposed.unwrap_or_default()
 }

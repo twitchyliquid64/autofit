@@ -106,6 +106,41 @@ pub(crate) fn all_values(node: &Node, batch: &Batch) -> Option<Vec<f64>> {
     values(node, batch).into_iter().collect()
 }
 
+/// Returns the batch for a trunk expression of the table and the number of
+/// samples of the batch for each row. `inputs` is the batch of the inputs
+/// and `slot_inputs` is the batch of the slots, if the table has slots.
+fn trunk_batch<'a>(
+    node: &Node,
+    table: &Table,
+    inputs: &'a Batch,
+    slot_inputs: Option<&'a Batch>,
+) -> (&'a Batch, usize) {
+    match (slot_inputs, table.slot_count()) {
+        (Some(batch), Some(slots)) if table.uses_stem(node) => (batch, slots),
+        _ => (inputs, 1),
+    }
+}
+
+/// Returns the value of a trunk expression for each row of the table, or
+/// `None` for a row where the expression has no real value. See
+/// [`trunk_batch`] for the batches.
+fn trunk_values(
+    node: &Node,
+    table: &Table,
+    inputs: &Batch,
+    slot_inputs: Option<&Batch>,
+) -> Vec<Option<f64>> {
+    let (batch, slots) = trunk_batch(node, table, inputs, slot_inputs);
+    let samples = values(node, batch);
+    if slots == 1 {
+        return samples;
+    }
+    samples
+        .chunks(slots)
+        .map(|row| row.iter().copied().sum::<Option<f64>>())
+        .collect()
+}
+
 /// The data that the evaluation of every candidate uses: the table, a
 /// batch of the inputs, and one batch for each output. A search builds it
 /// one time and all threads read it.
@@ -113,6 +148,8 @@ pub(crate) fn all_values(node: &Node, batch: &Batch) -> Option<Vec<f64>> {
 pub struct Evaluation {
     table: Table,
     inputs: Batch,
+    /// The batch of the slots of the table. See [`Table::slot_batch`].
+    slot_inputs: Option<Batch>,
     batches: Vec<Batch>,
     /// The batches of a subsample of the rows. See
     /// [`Evaluation::sample_batches`].
@@ -205,6 +242,7 @@ impl Evaluation {
             orders,
             table: table.clone(),
             inputs: batch(None),
+            slot_inputs: table.slot_batch(),
             batches: (0..table.outputs().len()).map(|i| batch(Some(i))).collect(),
             sample_batches: (0..table.outputs().len())
                 .map(|i| {
@@ -260,6 +298,22 @@ impl Evaluation {
         &self.variances
     }
 
+    /// Returns the batch for a trunk expression and the number of samples
+    /// of the batch for each row of the table. A slot sum uses the batch
+    /// of the slots. Each other trunk expression uses the batch of the
+    /// inputs, with one sample for each row.
+    pub(crate) fn trunk_batch(&self, node: &Node) -> (&Batch, usize) {
+        trunk_batch(node, &self.table, &self.inputs, self.slot_inputs.as_ref())
+    }
+
+    /// Returns the value of a trunk expression for each row, or `None` for
+    /// a row where the expression has no real value. The value of a slot
+    /// sum is the sum of the values of the expression for each slot of the
+    /// row.
+    pub(crate) fn trunk_values(&self, node: &Node) -> Vec<Option<f64>> {
+        trunk_values(node, &self.table, &self.inputs, self.slot_inputs.as_ref())
+    }
+
     /// Returns the value of each trunk expression for each row, as the
     /// extra columns of a batch.
     ///
@@ -272,7 +326,7 @@ impl Evaluation {
             .iter()
             .enumerate()
             .map(|(i, node)| {
-                values(node, &self.inputs)
+                self.trunk_values(node)
                     .into_iter()
                     .enumerate()
                     .map(|(row, value)| {
@@ -417,10 +471,11 @@ pub fn predict(model: &Model, table: &Table) -> Result<Vec<Prediction>, ModelErr
     let inputs = table
         .batch_for(None, &[])
         .expect("the table checked its columns");
+    let slot_inputs = table.slot_batch();
     let trunk: Vec<Vec<Option<f64>>> = model
         .trunk()
         .iter()
-        .map(|node| values(node, &inputs))
+        .map(|node| trunk_values(node, table, &inputs, slot_inputs.as_ref()))
         .collect();
     // A row with no trunk value gets the value 0 in the batch, and no
     // output value.
@@ -619,6 +674,35 @@ mod tests {
         let model: Model = "t0 = 1 / x\ny = t0 + 1".parse().unwrap();
         let predictions = predict(&model, &table).unwrap();
         assert_eq!(predictions[0].values, vec![None, Some(1.5)]);
+    }
+
+    #[test]
+    fn slot_sum_is_the_sum_over_the_slots() {
+        let table = crate::table::slot_table(30);
+        let text = "t0 = el[B: 3, A: 2] * (r - 1) * u\ny = t0 + x / 2";
+        let candidate = Candidate::parse(text, &table).unwrap();
+        let loss = Evaluation::new(&table).loss(&candidate).unwrap().total();
+        assert!(loss < 1e-20, "the loss is {loss}");
+        let predictions = predict(&text.parse().unwrap(), &table).unwrap();
+        assert!(predictions[0].loss.unwrap() < 1e-20);
+    }
+
+    #[test]
+    fn slot_sum_with_the_categories_in_a_different_order() {
+        let table = crate::table::slot_table(30);
+        let model: Model = "t0 = el[A: 2, B: 3] * (r - 1) * u\ny = t0 + x / 2"
+            .parse()
+            .unwrap();
+        assert!(predict(&model, &table).unwrap()[0].loss.unwrap() < 1e-20);
+    }
+
+    #[test]
+    fn output_cannot_use_a_stem() {
+        let table = crate::table::slot_table(30);
+        assert!(matches!(
+            Candidate::parse("y = r + x", &table),
+            Err(ModelError::UnknownVariable { variable, .. }) if variable == "r"
+        ));
     }
 
     #[test]

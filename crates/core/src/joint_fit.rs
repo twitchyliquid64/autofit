@@ -8,7 +8,7 @@
 //! to minimise the loss of the candidate.
 
 use minicas::core::ast::{Node, NodeId};
-use minicas::stats::{Block, BlockEvaluator, Pass, Program, fittable_constants};
+use minicas::stats::{Batch, Block, BlockEvaluator, Pass, Program, fittable_constants};
 
 use crate::candidate::{Candidate, trunk_name};
 use crate::evaluate::Evaluation;
@@ -45,12 +45,17 @@ struct Part {
     /// The position of the first parameter of this part in the parameter
     /// vector.
     offset: usize,
+    /// The number of samples of the batch of the part for each row of the
+    /// table. It is the number of slots for a slot sum, and 1 for each
+    /// other expression.
+    samples_per_row: usize,
 }
 
 impl Part {
     /// Returns the part of the expression. Its parameters start at
-    /// `offset`.
-    fn new(node: &Node, offset: usize) -> Self {
+    /// `offset`. The batch of the part has `samples_per_row` samples for
+    /// each row of the table.
+    fn new(node: &Node, offset: usize, samples_per_row: usize) -> Self {
         let program = Program::new(node);
         let constants: Vec<f64> = program
             .constants(node)
@@ -68,6 +73,7 @@ impl Part {
             fittable,
             parameter_of,
             offset,
+            samples_per_row,
         }
     }
 
@@ -80,6 +86,22 @@ impl Part {
             .zip(&parameters[self.offset..])
             .for_each(|(position, value)| constants[*position] = *value);
         constants
+    }
+
+    /// Returns the value of the part for each of the `rows` rows of the
+    /// table from the values of the samples of its batch: the sum of the
+    /// samples of each row. Returns `None` if a sample is missing.
+    fn row_values(&self, samples: Vec<f64>, rows: usize) -> Option<Vec<f64>> {
+        (samples.len() == rows * self.samples_per_row).then(|| {
+            if self.samples_per_row == 1 {
+                samples
+            } else {
+                samples
+                    .chunks(self.samples_per_row)
+                    .map(|row| row.iter().sum())
+                    .collect()
+            }
+        })
     }
 
     /// Returns the parameters of this part at their current values.
@@ -145,6 +167,9 @@ pub(crate) struct FitLimits {
 struct Problem<'a> {
     evaluation: &'a Evaluation,
     trunk: Vec<Part>,
+    /// The batch of each trunk expression. See
+    /// [`Evaluation::trunk_batch`].
+    trunk_batches: Vec<&'a Batch>,
     outputs: Vec<Part>,
     /// For each output and each trunk expression, the identifiers of the
     /// variable nodes of the output that use that trunk expression.
@@ -160,7 +185,8 @@ impl<'a> Problem<'a> {
                 .trunk()
                 .iter()
                 .fold((Vec::new(), 0), |(mut parts, offset), node| {
-                    let part = Part::new(node, offset);
+                    let (_, samples_per_row) = evaluation.trunk_batch(node);
+                    let part = Part::new(node, offset, samples_per_row);
                     let next = offset + part.fittable.len();
                     parts.push(part);
                     (parts, next)
@@ -170,7 +196,7 @@ impl<'a> Problem<'a> {
                 .outputs()
                 .iter()
                 .fold((Vec::new(), offset), |(mut parts, offset), node| {
-                    let part = Part::new(node, offset);
+                    let part = Part::new(node, offset, 1);
                     let next = offset + part.fittable.len();
                     parts.push(part);
                     (parts, next)
@@ -187,6 +213,11 @@ impl<'a> Problem<'a> {
             .collect();
         Self {
             evaluation,
+            trunk_batches: candidate
+                .trunk()
+                .iter()
+                .map(|node| evaluation.trunk_batch(node).0)
+                .collect(),
             trunk,
             outputs,
             uses,
@@ -216,9 +247,10 @@ impl<'a> Problem<'a> {
             trunk: self
                 .trunk
                 .iter()
-                .map(|part| {
+                .zip(&self.trunk_batches)
+                .map(|(part, batch)| {
                     part.program
-                        .block_evaluator(self.evaluation.inputs())
+                        .block_evaluator(batch)
                         .with_derivatives_for(part.fittable.iter().copied())
                 })
                 .collect(),
@@ -284,19 +316,21 @@ impl<'a> Problem<'a> {
             .zip(&mut evaluators.trunk)
             .map(|(part, evaluator)| {
                 let width = part.fittable.len();
-                let mut values = Vec::with_capacity(rows);
+                let mut samples = Vec::with_capacity(rows * part.samples_per_row);
                 let mut derivatives = vec![0.0; rows * width];
                 evaluator
                     .run(&part.constants_with(parameters), Pass::Backward, |block| {
-                        (0..block.len()).for_each(|row| {
-                            let start = (block.first_sample() + row) * width;
-                            let out = &mut derivatives[start..start + width];
-                            add_derivatives(part, block, row, &mut buffer, out);
+                        (0..block.len()).for_each(|sample| {
+                            // The derivative of a slot sum is the sum of
+                            // the derivatives of the samples of the row.
+                            let row = (block.first_sample() + sample) / part.samples_per_row;
+                            let out = &mut derivatives[row * width..(row + 1) * width];
+                            add_derivatives(part, block, sample, &mut buffer, out);
                         });
-                        values.extend((0..block.len()).map_while(|row| block.root(row)));
+                        samples.extend((0..block.len()).map_while(|sample| block.root(sample)));
                     })
                     .expect("the part has a value for each constant");
-                (values.len() == rows).then_some((values, derivatives))
+                Some((part.row_values(samples, rows)?, derivatives))
             })
             .collect::<Option<Vec<_>>>()?;
         let mut result = Linearisation {
@@ -365,13 +399,13 @@ impl<'a> Problem<'a> {
             .iter()
             .zip(&mut evaluators.trunk)
             .map(|(part, evaluator)| {
-                let mut values = Vec::with_capacity(rows);
+                let mut samples = Vec::with_capacity(rows * part.samples_per_row);
                 evaluator
                     .run(&part.constants_with(parameters), Pass::Forward, |block| {
-                        values.extend((0..block.len()).map_while(|row| block.root(row)));
+                        samples.extend((0..block.len()).map_while(|sample| block.root(sample)));
                     })
                     .expect("the part has a value for each constant");
-                (values.len() == rows).then_some(values)
+                part.row_values(samples, rows)
             })
             .collect::<Option<Vec<_>>>()?;
         let loss = self
@@ -536,6 +570,25 @@ mod tests {
                 .linearise(&mut evaluators, &parameters)
                 .map(|l| l.loss)
         );
+    }
+
+    #[test]
+    fn recovers_the_constants_of_a_slot_sum() {
+        let table = crate::table::slot_table(60);
+        let evaluation = Evaluation::new(&table);
+        let start = Candidate::parse(
+            "t0 = el[B: 1, A: 3/2] * (r - 1/2) * u\ny = t0 + x / 4",
+            &table,
+        )
+        .unwrap()
+        .try_map(|node| {
+            let mut node = node.clone();
+            minicas::core::ast::fold(&mut node).ok().map(|()| node)
+        })
+        .unwrap();
+        let fitted = joint_fit(&start, &evaluation, STRICT).unwrap();
+        let loss = evaluation.loss(&fitted).unwrap().total();
+        assert!(loss < 1e-12, "{fitted} has the loss {loss}");
     }
 
     #[test]

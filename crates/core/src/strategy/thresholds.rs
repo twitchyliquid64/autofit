@@ -40,7 +40,7 @@ pub(super) fn tune(
 /// Returns the candidate with the best threshold proposal of each
 /// expression applied, or `None` if no expression changes.
 pub(crate) fn tune_all(candidate: &Candidate, evaluation: &Evaluation) -> Option<Candidate> {
-    Site::all(candidate).fold(None, |tuned, site| {
+    Site::all(candidate, evaluation.table()).fold(None, |tuned, site| {
         tune(tuned.as_ref().unwrap_or(candidate), site, evaluation).or(tuned)
     })
 }

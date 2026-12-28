@@ -50,6 +50,52 @@ impl Variables {
 }
 
 impl Variables {
+    /// Returns the variables that a slot sum of the table can use: the
+    /// stems, and the input columns that are not slot columns. Returns
+    /// `None` if the table has no slots.
+    ///
+    /// A slot sum can also use a slot column, but the value of a slot
+    /// column is the same for each slot of a row, so a random expression
+    /// does not use it.
+    pub(crate) fn of_slots(table: &Table) -> Option<Self> {
+        table.slot_count()?;
+        let is_slot_column =
+            |index: usize| table.stems().iter().any(|s| s.columns().contains(&index));
+        let row_inputs = || {
+            table
+                .inputs()
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| !is_slot_column(*index))
+                .map(|(_, input)| input)
+        };
+        Some(Self {
+            reals: row_inputs()
+                .filter(|input| matches!(input.values(), Values::Real(_)))
+                .map(|input| input.name().to_string())
+                .chain(
+                    table
+                        .stems()
+                        .iter()
+                        .filter(|stem| stem.ty().is_none())
+                        .map(|stem| stem.name().to_string()),
+                )
+                .collect(),
+            categories: row_inputs()
+                .filter_map(|input| match input.values() {
+                    Values::Category { ty, .. } => Some((input.name().to_string(), ty.clone())),
+                    Values::Real(_) => None,
+                })
+                .chain(
+                    table.stems().iter().filter_map(|stem| {
+                        stem.ty().map(|ty| (stem.name().to_string(), ty.clone()))
+                    }),
+                )
+                .collect(),
+            points: Vec::new(),
+        })
+    }
+
     /// Returns the number of nodes of a sum with one term for each
     /// variable and an offset. The term of a real variable is `c * x`. The
     /// term of a category variable is an embedding of constants.

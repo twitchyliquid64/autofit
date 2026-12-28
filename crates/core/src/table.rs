@@ -110,11 +110,58 @@ impl Output {
 /// value is finite, and that the column names are valid, unique and not
 /// reserved. A table can have no output columns. A search needs at least
 /// one output column, but the evaluation of a model does not.
+///
+/// A table can have slots. See [`Table::with_slots`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct Table {
     inputs: Vec<Input>,
     outputs: Vec<Output>,
     rows: usize,
+    /// The stems of the slot columns. All stems have the same number of
+    /// slots. The list is empty if the table has no slots.
+    stems: Vec<Stem>,
+}
+
+/// A group of input columns with the same meaning for each slot of a row,
+/// such as the distance to each neighbour of an atom. The columns have the
+/// name of the stem followed by the number of the slot, from 1.
+///
+/// A trunk expression can use the name of the stem as a variable. The
+/// expression is then a slot sum: its value for a row is the sum of the
+/// values of the expression for each slot of the row.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stem {
+    name: String,
+    /// The index of the input column of each slot.
+    columns: Vec<usize>,
+    /// The enumeration type of a category stem: each category of each
+    /// column of the stem. `None` for a real stem.
+    ty: Option<EnumTy>,
+}
+
+impl Stem {
+    /// Returns the name of the stem.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Returns the index of the input column of each slot.
+    pub(crate) fn columns(&self) -> &[usize] {
+        &self.columns
+    }
+
+    /// Returns the enumeration type of a category stem, or `None` for a
+    /// real stem.
+    pub fn ty(&self) -> Option<&EnumTy> {
+        self.ty.as_ref()
+    }
+}
+
+/// Returns each element `count` times, in order.
+fn repeat_each<T: Clone>(values: &[T], count: usize) -> impl Iterator<Item = T> + '_ {
+    values
+        .iter()
+        .flat_map(move |value| std::iter::repeat_n(value.clone(), count))
 }
 
 /// Returns true if the name is letters followed by optional digits, and
@@ -220,7 +267,197 @@ impl Table {
             inputs,
             outputs,
             rows,
+            stems: Vec::new(),
         })
+    }
+
+    /// Returns the table with the slot columns of the stems. For the stem
+    /// `r`, the slot columns are the input columns `r1`, `r2` and so on,
+    /// up to the first number with no column.
+    ///
+    /// The slot columns stay input columns of the table. An empty list of
+    /// stems gives a table with no slots.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TableError::InvalidName`] if a stem is not letters only,
+    /// [`TableError::ReservedName`] if a stem is the name of a trunk
+    /// expression, [`TableError::DuplicateName`] if a stem occurs two
+    /// times or is the name of a column, [`TableError::NoSlotColumn`] if
+    /// the table has no column for slot 1 of a stem,
+    /// [`TableError::SlotCountMismatch`] if two stems have different
+    /// numbers of slots, and [`TableError::SlotTypeMismatch`] if the
+    /// columns of a stem are not all real or all category columns.
+    pub fn with_slots<S: AsRef<str>>(self, stems: &[S]) -> Result<Self, TableError> {
+        let stems = stems
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let name = name.as_ref();
+                if !name.chars().all(|c| c.is_ascii_alphabetic()) {
+                    return Err(TableError::InvalidName(name.to_string()));
+                }
+                check_name(name)?;
+                let is_column = self
+                    .inputs
+                    .iter()
+                    .map(|input| input.name.as_str())
+                    .chain(self.outputs.iter().map(|output| output.name.as_str()))
+                    .any(|column| column == name);
+                if is_column || stems[..i].iter().any(|earlier| earlier.as_ref() == name) {
+                    return Err(TableError::DuplicateName(name.to_string()));
+                }
+                self.stem(name)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        if let Some((first, other)) = stems.first().and_then(|first| {
+            stems
+                .iter()
+                .find(|stem| stem.columns.len() != first.columns.len())
+                .map(|other| (first, other))
+        }) {
+            return Err(TableError::SlotCountMismatch {
+                stem: other.name.clone(),
+                expected: first.columns.len(),
+                found: other.columns.len(),
+            });
+        }
+        Ok(Self { stems, ..self })
+    }
+
+    /// Returns the stem with the name and the slot columns of the table.
+    fn stem(&self, name: &str) -> Result<Stem, TableError> {
+        let columns: Vec<usize> = (1..)
+            .map_while(|slot| {
+                let column = format!("{name}{slot}");
+                self.inputs.iter().position(|input| input.name == column)
+            })
+            .collect();
+        if columns.is_empty() {
+            return Err(TableError::NoSlotColumn(name.to_string()));
+        }
+        let types: Vec<&EnumTy> = columns
+            .iter()
+            .filter_map(|column| match &self.inputs[*column].values {
+                Values::Category { ty, .. } => Some(ty),
+                Values::Real(_) => None,
+            })
+            .collect();
+        let ty = if types.is_empty() {
+            None
+        } else if types.len() == columns.len() {
+            // Each category of each column, in the order of the first
+            // column that has it.
+            let names =
+                types
+                    .iter()
+                    .flat_map(|ty| ty.names())
+                    .fold(Vec::new(), |mut names, name| {
+                        if !names.contains(&name) {
+                            names.push(name);
+                        }
+                        names
+                    });
+            Some(EnumTy::new(names).expect("the names are valid, distinct and not empty"))
+        } else {
+            return Err(TableError::SlotTypeMismatch(name.to_string()));
+        };
+        Ok(Stem {
+            name: name.to_string(),
+            columns,
+            ty,
+        })
+    }
+
+    /// Returns the stems of the slot columns. The list is empty if the
+    /// table has no slots.
+    pub fn stems(&self) -> &[Stem] {
+        &self.stems
+    }
+
+    /// Returns true if the expression uses a stem as a variable or as the
+    /// selector of an embedding. A trunk expression that uses a stem is a
+    /// slot sum.
+    pub fn uses_stem(&self, node: &Node) -> bool {
+        !self.stems.is_empty()
+            && node.iter().any(|n| {
+                let name = n
+                    .as_var()
+                    .map(|var| var.ident())
+                    .or_else(|| n.as_embed().map(|embed| embed.selector().ident()));
+                name.is_some_and(|name| self.stems.iter().any(|stem| stem.name == name))
+            })
+    }
+
+    /// Returns the number of slots of each row, or `None` if the table
+    /// has no slots.
+    pub fn slot_count(&self) -> Option<usize> {
+        self.stems.first().map(|stem| stem.columns.len())
+    }
+
+    /// Returns a batch with one sample for each slot of each row, or
+    /// `None` if the table has no slots. The samples of a row are
+    /// adjacent, in the order of the slots. The batch has a column for
+    /// each stem, with the value of the slot, and a column for each input
+    /// column, with the value of the row.
+    pub(crate) fn slot_batch(&self) -> Option<Batch> {
+        let slots = self.slot_count()?;
+        let real = |index: usize| match &self.inputs[index].values {
+            Values::Real(values) => values.as_slice(),
+            Values::Category { .. } => unreachable!("a real stem has real columns"),
+        };
+        let reals = self
+            .inputs
+            .iter()
+            .filter_map(|input| match &input.values {
+                Values::Real(values) => {
+                    Some((input.name.clone(), repeat_each(values, slots).collect()))
+                }
+                Values::Category { .. } => None,
+            })
+            .chain(
+                self.stems
+                    .iter()
+                    .filter(|stem| stem.ty.is_none())
+                    .map(|stem| {
+                        let values: Vec<f64> = (0..self.rows)
+                            .flat_map(|row| {
+                                stem.columns.iter().map(move |column| real(*column)[row])
+                            })
+                            .collect();
+                        (stem.name.clone(), values)
+                    }),
+            );
+        let batch = Batch::new(reals).expect("the columns are finite and have distinct names");
+        let batch = self
+            .inputs
+            .iter()
+            .fold(batch, |batch, input| match &input.values {
+                Values::Real(_) => batch,
+                Values::Category { ty, variants } => batch
+                    .with_categories(input.name.clone(), ty.clone(), repeat_each(variants, slots))
+                    .expect("the column has a variant for each row and a distinct name"),
+            });
+        Some(self.stems.iter().fold(batch, |batch, stem| {
+            let Some(ty) = &stem.ty else {
+                return batch;
+            };
+            let variants: Vec<Variant> = (0..self.rows)
+                .flat_map(|row| {
+                    stem.columns
+                        .iter()
+                        .map(move |column| match &self.inputs[*column].values {
+                            Values::Category { variants, .. } => ty
+                                .variant(variants[row].name())
+                                .expect("the type of the stem has each category of its columns"),
+                            Values::Real(_) => unreachable!("a category stem has category columns"),
+                        })
+                })
+                .collect();
+            batch
+                .with_categories(stem.name.clone(), ty.clone(), variants)
+                .expect("the stem has a variant for each sample and a distinct name")
+        }))
     }
 
     /// Returns the table with each category column in the type that
@@ -229,7 +466,8 @@ impl Table {
     /// order of the variants.
     ///
     /// A column keeps its type if `ty_of` gives no type, or if the type
-    /// does not have each category of the column.
+    /// does not have each category of the column. The same rules apply to
+    /// the type of a category stem.
     pub(crate) fn with_category_types<'a>(
         &self,
         ty_of: impl Fn(&str) -> Option<&'a EnumTy>,
@@ -258,10 +496,24 @@ impl Table {
                     .unwrap_or_else(|| input.clone())
             })
             .collect();
+        let stems = self
+            .stems
+            .iter()
+            .map(|stem| {
+                let ty = stem.ty.as_ref().map(|own| {
+                    ty_of(&stem.name)
+                        .filter(|ty| own.names().all(|name| ty.variant(name).is_some()))
+                        .unwrap_or(own)
+                        .clone()
+                });
+                Stem { ty, ..stem.clone() }
+            })
+            .collect();
         Self {
             inputs,
             outputs: self.outputs.clone(),
             rows: self.rows,
+            stems,
         }
     }
 
@@ -313,6 +565,7 @@ impl Table {
                 })
                 .collect(),
             rows: rows.len(),
+            stems: self.stems.clone(),
         }
     }
 
@@ -408,9 +661,90 @@ impl Table {
     }
 }
 
+/// Returns a table with 3 slots for tests. The stems are `el` (the
+/// categories `A` and `B`), `r` and `u`. The table also has the real input
+/// `x` and the output `y = 0.5 * x + sum over the slots of a * (r - 1) *
+/// u`, where `a` is 2 for `A` and 3 for `B`.
+#[cfg(test)]
+pub(crate) fn slot_table(rows: usize) -> Table {
+    use crate::csv::{CsvOptions, read_csv};
+
+    // A value between 0 and 1 that changes with each index.
+    let value = |i: usize| (i * 37 % 101) as f64 / 101.0;
+    let lines: Vec<String> = (0..rows)
+        .map(|row| {
+            let x = value(row + 500);
+            let slots: Vec<(&str, f64, f64)> = (0..3)
+                .map(|slot| {
+                    let i = 3 * row + slot;
+                    let el = if (i * 7 + row) % 3 == 0 { "B" } else { "A" };
+                    (el, 0.5 + 2.0 * value(i), 2.0 * value(i + 50) - 1.0)
+                })
+                .collect();
+            let y: f64 = 0.5 * x
+                + slots
+                    .iter()
+                    .map(|(el, r, u)| if *el == "A" { 2.0 } else { 3.0 } * (r - 1.0) * u)
+                    .sum::<f64>();
+            let cells: Vec<String> = slots
+                .iter()
+                .map(|(el, r, u)| format!("{el},{r},{u}"))
+                .collect();
+            format!("{},{x},{y}", cells.join(","))
+        })
+        .collect();
+    let text = format!("el1,r1,u1,el2,r2,u2,el3,r3,u3,x,y\n{}", lines.join("\n"));
+    let options = CsvOptions {
+        outputs: vec!["y".to_string()],
+        slots: vec!["el".to_string(), "r".to_string(), "u".to_string()],
+        ..CsvOptions::default()
+    };
+    read_csv(text.as_bytes(), &options).unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slot_batch_has_one_sample_for_each_slot_of_each_row() {
+        let table = slot_table(4);
+        assert_eq!(table.slot_count(), Some(3));
+        assert_eq!(table.slot_batch().unwrap().sample_count(), 12);
+    }
+
+    #[test]
+    fn stem_errors() {
+        let table = || {
+            Table::new(
+                vec![
+                    real("a1", &[1.0]),
+                    real("a2", &[1.0]),
+                    real("b1", &[1.0]),
+                    real("c", &[1.0]),
+                ],
+                Vec::new(),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            table().with_slots(&["z"]),
+            Err(TableError::NoSlotColumn("z".to_string()))
+        );
+        assert_eq!(
+            table().with_slots(&["c"]),
+            Err(TableError::DuplicateName("c".to_string()))
+        );
+        assert_eq!(
+            table().with_slots(&["a", "b"]),
+            Err(TableError::SlotCountMismatch {
+                stem: "b".to_string(),
+                expected: 2,
+                found: 1
+            })
+        );
+        assert_eq!(table().with_slots(&["a"]).unwrap().slot_count(), Some(2));
+    }
 
     fn real(name: &str, values: &[f64]) -> Input {
         Input::new(name, Values::Real(values.to_vec()))
