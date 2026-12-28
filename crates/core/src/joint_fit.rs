@@ -447,7 +447,6 @@ impl<'a> Problem<'a> {
             } else {
                 Vec::new()
             };
-            let mut gradient = vec![0.0; width];
             evaluator
                 .run(&part.constants_with(parameters), pass, |block| {
                     if backward {
@@ -465,8 +464,16 @@ impl<'a> Problem<'a> {
                         for sample in 0..block.len() {
                             let position = block.first_sample() + sample;
                             let row = position / per_row;
-                            gradient.fill(0.0);
-                            add_derivatives(part, block, sample, &mut buffer, &mut gradient[own..]);
+                            let of_row = &mut row_derivatives[row * width..(row + 1) * width];
+                            // The derivatives of a sample go to the list of
+                            // the samples if a later expression uses them,
+                            // and directly to the sum of the row if not.
+                            let out = if self.used_by_trunk[i] {
+                                &mut sample_derivatives[position * width..(position + 1) * width]
+                            } else {
+                                &mut *of_row
+                            };
+                            add_derivatives(part, block, sample, &mut buffer, &mut out[own..]);
                             self.trunk_uses[i]
                                 .iter()
                                 .zip(&uses)
@@ -489,20 +496,21 @@ impl<'a> Problem<'a> {
                                                 [row * used_width..(row + 1) * used_width]
                                         }
                                     };
-                                    gradient[used_range.start - range.start..]
+                                    out[used_range.start - range.start..]
                                         .iter_mut()
                                         .zip(derivatives)
                                         .for_each(|(g, d)| *g += through * d);
                                 });
                             // The derivative of a slot sum is the sum of
                             // the derivatives of the samples of the row.
-                            row_derivatives[row * width..(row + 1) * width]
-                                .iter_mut()
-                                .zip(&gradient)
-                                .for_each(|(sum, g)| *sum += g);
                             if self.used_by_trunk[i] {
-                                sample_derivatives[position * width..(position + 1) * width]
-                                    .copy_from_slice(&gradient);
+                                row_derivatives[row * width..(row + 1) * width]
+                                    .iter_mut()
+                                    .zip(
+                                        &sample_derivatives
+                                            [position * width..(position + 1) * width],
+                                    )
+                                    .for_each(|(sum, g)| *sum += g);
                             }
                         }
                     }

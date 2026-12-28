@@ -1188,6 +1188,20 @@ loss is the loss on the test frames, so 1 is the loss of the mean.
     35 rounds against 34 with `SharedSlots`, 66 and 52 against 66 and 51
     without. The copy of a batch is thus not the cause of the slow
     rounds.
+  - A profile of a run with `SharedSlots` after 90 s: the joint fit has
+    most of the time. `Problem::trunk_states` is first (about a third of
+    the time of the threads that work), then the evaluation of a block,
+    `Problem::linearise` and the derivatives of a block. The loop of
+    `trunk_states` filled a buffer for each sample and then copied it.
+    With the derivatives written directly to their place, the runs have
+    36 rounds against 35, so that copy was not the cause. The models with
+    `SharedSlots` have 9 and 3 trunk expressions of the slot level, and
+    the models without it have 1 and 4. Each one is evaluated and
+    differentiated for 45 000 samples in each step of the fit, against
+    9000 rows for an output. The number of rounds in a fixed time thus
+    decreases with the number of slot expressions in the population.
+    Seed 1 gives a different model after the change of the order of the
+    additions (test loss 0.49 against 0.59, score 1.58 against 1.59).
 - **The problem suite after the slot changes.** Every problem, 8 seeds, 60
   rounds. No problem has slots. The commit before the shared expression,
   the commit with the slot sites, and the same code with minicas 0.12

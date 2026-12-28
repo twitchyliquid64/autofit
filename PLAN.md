@@ -809,9 +809,11 @@ autofit completions <shell>
   fit and the exact arithmetic of the simplification.
 - Slot sums (sections 4 and 6), the next steps:
   - A round is about two times slower with shared expressions on the
-    table of molecular forces. The copy of a batch is not the cause
+    table of molecular forces. The joint fit has most of the time
     (`EXPERIMENTS.md`). Each trunk expression of the slot level has one
-    sample for each slot. The cost of each step is not measured.
+    sample for each slot, and the models with shared expressions have
+    more of them. Not tested: a fit on a subsample of the rows, and a
+    penalty for each trunk expression of the slot level.
   - `Hoist` and `Share` do not move a common factor of two slot sums into
     one shared expression.
   - The target of a slot has the whole error of the row. A target that
