@@ -717,3 +717,83 @@ autofit completions <shell>
   trunk expressions, `Ratio`, `Pieces`, `Dependence` or `Linearize`.
 - After the cancellation step and the subsample, the largest costs are the
   fit and the exact arithmetic of the simplification.
+
+### Proposed: a sum over slots (not implemented)
+
+This is a proposal for review. No code implements it.
+
+**The problem.** The force on an atom is close to a sum of one
+contribution for each neighbour: `sum over n of g(el_n, r_n) * u_n`. A
+table has one group of columns for each neighbour (`el1, r1, ux1`,
+`el2, r2, ux2`, ...). The search does not know that the groups have the
+same meaning, so it must find `g` again for each group. On ethanol
+(`EXPERIMENTS.md`, "Molecular forces") the models need 150 to 250 nodes
+and a relative penalty of 0.02 or less, and the default penalty gives a
+constant.
+
+**The table.** The caller names the stems of the slot columns, for
+example `--slots el,r,ux,uy,uz`. A stem `r` with the columns `r1` to `r5`
+gives 5 slots. Each stem must have a column for each slot, so a converter
+writes the constant columns too (`ux1 = 1`). A column that is not a slot
+column is a column of the row, as it is now.
+
+**The model.** A model gets a second kind of shared line, a slot sum:
+
+```
+s0 = el[H: 310, C: 420, O: 450] * (r - 1.1) * ux
+f1 = s0 + 12
+```
+
+The expression of `s0` uses the stems as variables. The value of `s0`
+for a row is the sum of the expression over the slots of the row. An
+output uses `s0` as it uses a trunk expression `t0`. The names `s` plus
+digits become reserved names, as `t` plus digits are.
+
+**Evaluation.** A slot table has one row for each row and slot of the
+table (`rows * slots` rows), with the stems as columns. `Evaluation`
+builds it one time. The values of a slot sum are the values of its
+expression on the slot table, added for each row of the table. minicas
+does not change: the slot expression is a `Node`, and the outputs see
+`s0` as an extra column of the batch, as they see `t0`.
+
+**The fit.** The joint fit already applies the chain rule through the
+`t{i}` variables. For a slot sum, the derivative of an output with
+respect to a constant of `s0` is the derivative with respect to `s0`
+times the sum over the slots of the derivative of the slot expression.
+One constant in the slot expression is one parameter, so the slots
+cannot get different constants.
+
+**The search.**
+
+- The strategies that use the data (the shapes, the hinges, the
+  products) work on a column of targets. For a slot sum that enters an
+  output as `a * s0 + b`, the target of the slot expression is not known
+  for each slot, only for the sum. The first version uses random edits,
+  crossover and the joint fit inside a slot sum, and the data strategies
+  only on the outputs.
+- A new strategy adds a slot sum: it fits `sum over n of c[el_n] * p(r_n)
+  * w_n` to the residuals of an output by linear least squares, for each
+  slot stem `w` and for `p` in a small list (`1`, `r`, `1 / r`). The
+  result is linear in the coefficients, so the fit is exact and cheap.
+- The node count of a slot sum counts its expression one time.
+
+**Steps.**
+
+1. Slot sums as above, with a fixed number of slots.
+2. A slot expression that several slot sums share (`g0`), so that `f1`,
+   `f2` and `f3` use one `g` with `ux`, `uy` and `uz`.
+3. A weight column for each slot (0 or 1), for tables where the number
+   of neighbours changes from row to row (liquids, different molecules).
+4. A sum over pairs of slots, for the terms that depend on the angle
+   between two neighbours.
+
+**Open questions.**
+
+- The syntax of the stems in the model text. `r` can also be the name of
+  a column of the row. A prefix or a check in the table can prevent this.
+- The identity and the similarity of two candidates use the outputs with
+  the trunk inlined. A slot sum cannot be inlined as one minicas
+  expression unless it is expanded into one copy for each slot.
+- The measure of success. A test must show that the default penalty
+  gives a model on the ethanol table, and that the model has fewer nodes
+  for the same loss on the test frames.

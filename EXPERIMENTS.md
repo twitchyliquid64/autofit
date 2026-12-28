@@ -1057,6 +1057,53 @@ new result here, with the problems, the seeds, the rounds and the numbers.
   144, `polynomial_of_degree_7` 113 and 118 of 144. The differences are
   noise. The CPU time of the first run is the same (1360 s and 1359 s).
 
+## Molecular forces
+
+The data is ethanol from the sGDML CCSD(T) set (9 atoms, 1000 frames for
+the search and 1000 other frames for the test, forces in kcal/mol/Å). The
+files are in `data/`, which git ignores. `scripts/md_pairs.py` and
+`scripts/md_local.py` write the tables. Each result is one seed. The test
+loss is the loss on the test frames, so 1 is the loss of the mean.
+
+- **The force along the direction to a second atom** (`md_pairs.py`). One
+  row for each ordered pair of atoms. The inputs are the two elements,
+  the distance, and the element and two distances for each of `k` extra
+  atoms. A linear model for one pair of atoms explains 50% to 97% of the
+  variance from the distance for a bonded pair, and 0% to 30% for a pair
+  with no bond. With 3 extra atoms it explains 85% to 97% and 45% to 97%.
+  - One pair (C0 to C1), 3 extra atoms, 1000 rows, 120 s: holdout loss
+    0.072 with 17 nodes. The 16 bonded pairs, 2400 rows, 120 s: 0.095
+    with 44 nodes.
+  - All 72 pairs, 7200 rows, 240 s, default penalty: a constant, for 3, 5
+    and 7 extra atoms and for each order of the extra atoms.
+  - All pairs, `--relative-complexity 0.02`, 240 s: test loss 0.63 (3
+    extra atoms) and 0.53 (5) with the extra atoms in the order of the
+    distance in the frame, 0.57 and 0.62 in the order of the mean
+    distance. A random order gives a constant.
+  - All pairs, `--relative-complexity 0.001`, 960 s: 0.26 (3 extra atoms,
+    173 nodes) and 0.24 (5, 244 nodes). With 0.0001 and 5 extra atoms the
+    loss is 0.19 on the rows of the search and 0.44 on the test frames.
+  - A column with the cosine of the angle at the first atom did not help:
+    0.71 and 0.51 against 0.63 and 0.53.
+- **The force in a local frame of the atom** (`md_local.py`). One row for
+  each atom, 9000 rows. The axes come from the two nearest neighbours.
+  The outputs are the three components of the force. The inputs are the
+  element of the atom and, for each of `k` neighbours, the element, the
+  distance and the unit vector in the axes.
+  - Default penalty, 240 s: a constant for 3 and 5 neighbours.
+  - `--relative-complexity 0.02`, 5 neighbours, 240 s: test losses 0.24,
+    0.38 and 0.29 with 57 nodes. The first output is `a / r1 + b`.
+  - The same run for 960 s more: 0.087, 0.135 and 0.124 with 156 nodes.
+    The error of a force component is 8.8 kcal/mol/Å (root mean square),
+    and the standard deviation of a component is 27.4. The loss on the
+    rows of the search did not decrease in the last 20 rounds.
+  - For each element of the atom, the test losses are 0.02, 0.13 and 0.23
+    for H, 0.23, 0.17 and 0.07 for C, and 0.18, 0.12 and 0.77 for O.
+- The local frame is the better table. The default penalty does not
+  start on either table, because no small expression decreases the loss
+  by 10%. The models repeat one structure for each neighbour. `PLAN.md`
+  has a proposal for a sum over slots.
+
 ## Did not help
 
 - **A trace of the jobs.** For each job of one run of all problems (8
