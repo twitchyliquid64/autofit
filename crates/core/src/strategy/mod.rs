@@ -417,7 +417,7 @@ impl Default for StrategyOptions {
             proposals_per_strategy: 3,
             max_nodes: None,
             node_growth: NodeGrowth::default(),
-            max_trunk: 4,
+            max_trunk: 16,
             simplify_probability: 0.35,
             focus: SiteFocus::default(),
         }

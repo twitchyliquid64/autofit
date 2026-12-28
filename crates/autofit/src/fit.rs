@@ -50,7 +50,7 @@ pub struct FitArgs {
     #[arg(long)]
     max_nodes: Option<usize>,
     /// The largest number of trunk expressions that the outputs share
-    #[arg(long, default_value_t = 4)]
+    #[arg(long, default_value_t = 16)]
     max_trunk: usize,
     /// The weight of a strategy, for example `fit=2` (repeat for several)
     #[arg(long = "weight", value_name = "KIND=WEIGHT", value_parser = parse_weight)]

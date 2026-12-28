@@ -1624,6 +1624,41 @@ fn hidden_trunks() -> Vec<Problem> {
             },
         )
         .outputs(&["y1", "y2"]),
+        // The best model has 5 trunk expressions, and 2 outputs use each
+        // of them. A model with no trunk can have the same loss and more
+        // nodes, so the gap of the score shows how many parts the search
+        // shares.
+        Problem::new(
+            "ten_outputs_with_five_shared_parts",
+            &NESTED[..4],
+            "t0 = a / (1 + b)\nt1 = root(b + c, 2)\nt2 = d / (a + c)\nt3 = root(a * d, 2)\n\
+             t4 = b / (1 + c * d)\ny1 = t0 * c\ny2 = t0 + d\ny3 = t1 * a\ny4 = t1 + d\n\
+             y5 = t2 * b\ny6 = t2 + a\ny7 = t3 * c\ny8 = t3 + b\ny9 = t4 * a\ny10 = t4 + c",
+            |v| {
+                let (a, b, c, d) = (v[0], v[1], v[2], v[3]);
+                let t = [
+                    a / (1.0 + b),
+                    (b + c).sqrt(),
+                    d / (a + c),
+                    (a * d).sqrt(),
+                    b / (1.0 + c * d),
+                ];
+                vec![
+                    t[0] * c,
+                    t[0] + d,
+                    t[1] * a,
+                    t[1] + d,
+                    t[2] * b,
+                    t[2] + a,
+                    t[3] * c,
+                    t[3] + b,
+                    t[4] * a,
+                    t[4] + c,
+                ]
+            },
+        )
+        .outputs(&["y1", "y2", "y3", "y4", "y5", "y6", "y7", "y8", "y9", "y10"])
+        .rows(200),
     ]
 }
 

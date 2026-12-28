@@ -12,7 +12,8 @@
 //! `focus=curvature:P` selects how an edit chooses its subexpression
 //! (`SiteFocus`), `complexity=P` sets the penalty of the objective for
 //! each node, `relative=P` sets the penalty for each node as a part of the
-//! loss, `rows=N` gives each problem a table of `N` rows, and
+//! loss, `max-trunk=N` sets the largest number of trunk expressions,
+//! `rows=N` gives each problem a table of `N` rows, and
 //! `first-seed=N` makes the seeds `N` to `N + SEEDS - 1`
 //! instead of 1 to `SEEDS`. `models=failed` also prints the loss and the
 //! best model of each run that does not recover. The seeds run at the same
@@ -118,6 +119,7 @@ fn apply(mut settings: Settings, setting: &str) -> Result<Settings, String> {
         }
         "models" if value == "failed" => settings.failed_models = true,
         "models" => return Err(invalid(&"use failed")),
+        "max-trunk" => settings.strategy.max_trunk = value.parse().map_err(|e| invalid(&e))?,
         "simplify" => {
             settings.strategy.simplify_probability = value.parse().map_err(|e| invalid(&e))?;
         }

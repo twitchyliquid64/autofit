@@ -208,6 +208,33 @@ new result here, with the problems, the seeds, the rounds and the numbers.
   decreases the members that have that number, but the test is too small
   to show an effect on the recovery. No problem needs more than 2 trunk
   expressions, so the problems cannot measure a larger limit.
+- **A limit of 16 for the trunk, and a problem with 5 shared parts.**
+  `ten_outputs_with_five_shared_parts` has 5 trunk expressions, and 2
+  outputs use each of them. The search finds each output in the first
+  round, so `recovery_report` stops before the outputs share a part. A
+  temporary example ran 8 seeds with no stop at the target and compared
+  the score of the best model with the score of the true model. The
+  runs with a limit of 4 and of 16 are the same for about 20 rounds.
+
+  | Rounds | Limit | Trunk expressions of the best model | Largest trunk in the population | Median gap of the score |
+  |---|---|---|---|---|
+  | 40 | 4 | 3, 4, 1, 3, 2, 2, 2, 3 | 4 in each run | 0.00027 |
+  | 40 | 16 | 3, 4, 1, 3, 2, 2, 2, 3 | 4 to 6 | 0.00027 |
+  | 80 | 4 | 4 in 7 runs, 3 in 1 | 4 in each run | 0.00021 |
+  | 80 | 16 | 4, 5, 4, 4, 4, 4, 5, 4 | 5 to 7 | 0.00021 |
+  | 160 | 4 | 4 in each run | 4 in each run | 0.00021 |
+  | 160 | 16 | 5, 5, 4, 4, 6, 4, 6, 6 | 5 to 9 | 0.00015 |
+
+  With a limit of 4, the best model of each run is at the limit after
+  160 rounds and its score does not improve after round 80. With a limit
+  of 16, 5 of 8 runs have 5 or 6 trunk expressions and the gap continues
+  to decrease. No run got the score of the true model, and a best model
+  with 6 trunk expressions has one that is not necessary. The time for
+  each run did not change (466 s and 450 s for 160 rounds). The default
+  of `max_trunk` is 16. The 7 problems of the previous test are the same
+  with a limit of 4 and of 12, so they do not change. 160 rounds of this
+  problem took 9 minutes for the two limits, so the usual test of it is
+  40 rounds.
 
 ### Selection and weights
 

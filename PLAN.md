@@ -439,7 +439,9 @@ proposes only the first 3 expressions.
    the cancellation step with the probability 0.1. Discard the candidate on
    an error. Remove the unused trunk expressions and renumber the trunk.
 2. Discard the candidate if an expression has more than the node limit, or
-   the trunk has more than `max_trunk` (4) expressions.
+   the trunk has more than `max_trunk` (16) expressions. The limit only
+   bounds the cost of the joint fit. The penalty for each node, and not
+   the limit, keeps the trunk small.
 3. Fit the constants. Without a trunk: `fit_constants` for each output,
    Levenberg-Marquardt, 50 iterations (200 for `Fit`), log-scale
    parameters from `log_space_candidates`. With a trunk: the joint fit
@@ -548,7 +550,7 @@ autofit fit <table.csv> -o <column>... [options]
         --relative-complexity <per-node>
                                 default 0.1, a part of the loss
         --max-nodes <n>         default 60, or more for a wide table
-        --max-trunk <n>         default 4
+        --max-trunk <n>         default 16
         --weight <kind>=<w>     the weight of a strategy (repeat)
         --seed <n>              default 0
     -j, --threads <n>           default: all cores
