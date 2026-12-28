@@ -516,7 +516,7 @@ pub(crate) fn propose(
     let site = |rng: &mut SearchRng| Site::choose(candidate, ctx.evaluation.table(), rng);
     let one = |changed: Candidate| vec![Offspring::normal(changed)];
     let proposed = match kind {
-        StrategyKind::Fit => fit::propose(candidate, site(rng), rng),
+        StrategyKind::Fit => fit::propose(candidate, site(rng), ctx.evaluation, rng),
         StrategyKind::Thresholds => thresholds::tune(candidate, site(rng), ctx.evaluation).map(one),
         StrategyKind::Prune => prune::propose(member, site(rng), ctx).map(one),
         StrategyKind::Redundancy => redundancy::propose(candidate, site(rng), ctx, rng).map(one),
@@ -660,6 +660,7 @@ mod tests {
                     evaluation: &evaluation,
                     objective: &objective,
                     strategy: &options,
+                    polish_sample: 0,
                 };
                 finish(&o.candidate, &finish_options, &mut events)
             })

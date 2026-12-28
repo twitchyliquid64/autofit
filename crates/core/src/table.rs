@@ -565,6 +565,20 @@ impl Table {
         self.select(&rows)
     }
 
+    /// Returns `count` tables with `rows` rows each. The rows of each table
+    /// are at equal distances in this table, and no two of the tables have
+    /// a row in common. This table has at least `count * rows` rows.
+    pub(crate) fn disjoint_subsamples(&self, rows: usize, count: usize) -> Vec<Self> {
+        (0..count)
+            .map(|phase| {
+                let picked: Vec<usize> = (0..rows)
+                    .map(|i| (i * count + phase) * self.rows / (rows * count))
+                    .collect();
+                self.select(&picked)
+            })
+            .collect()
+    }
+
     /// Returns the table with the rows at the indices, in that order.
     fn select(&self, rows: &[usize]) -> Self {
         Self {

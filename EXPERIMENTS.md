@@ -1202,6 +1202,43 @@ loss is the loss on the test frames, so 1 is the loss of the mean.
     decreases with the number of slot expressions in the population.
     Seed 1 gives a different model after the change of the order of the
     additions (test loss 0.49 against 0.59, score 1.58 against 1.59).
+- **The fit of a large table on a subsample.** The table of molecular
+  forces has 9000 rows and 45 000 samples of the slots. The last stage of
+  the fit used all rows. Same table and settings as above, seeds 0 and 1,
+  two runs at the same time. `off` and `on` are the weights 0 and 1 of
+  `SharedSlots`. The test loss is the sum for the three outputs, and the
+  loss is that of the rows of the search.
+
+  | Last stage of the fit | Shared | Rounds | Test loss | Loss | Score | Nodes |
+  |---|---|---|---|---|---|---|
+  | All rows | off | 66, 52 | 0.54, 0.41 | 0.49, 0.36 | 1.77, 1.85 | 121, 184 |
+  | One subsample | off | 89, 100 | 0.50, 0.56 | 0.47, 0.53 | 1.67, 1.74 | 115, 102 |
+  | One subsample, `Fit` on all rows with 0.25 | off | 86, 61 | 0.47, 0.53 | 0.42, 0.47 | 1.74, 1.75 | 144, 123 |
+  | A random subsample of 5, `Fit` as above | off | 99, 67 | 0.40, 0.66 | 0.37, 0.59 | 1.58, 1.84 | 149, 98 |
+  | All rows | on | 36, 36 | 0.41, 0.49 | 0.34, 0.45 | 1.31, 1.58 | 137, 117 |
+  | One subsample | on | 49, 47 | 0.61, 0.39 | 0.31, 0.32 | 1.77, 1.68 | 221, 198 |
+  | One subsample, `Fit` on all rows with 0.25 | on | 33, 58 | 0.36, 2.93 | 0.31, 0.43 | 1.60, 1.59 | 192, 125 |
+  | A random subsample of 5, `Fit` as above | on | 44, 49 | 0.43, 0.54 | 0.37, 0.45 | 1.29, 1.74 | 118, 136 |
+
+  - A subsample has 8192 samples (1638 rows). With one subsample, each
+    fit uses the same rows, and the longer fit of `Fit` runs to its
+    strict limit on them. With 5 subsamples that have no row in common,
+    each new candidate draws one, and the longer fit on a subsample has
+    the usual limits.
+  - The rounds increase by a quarter to a half in most runs. The number
+    of rounds changes much between two seeds.
+  - The test loss and the score show no clear difference between the
+    four versions. The range between two seeds (0.1 to 0.25) is larger
+    than a difference between two versions. Two seeds and 240 s cannot
+    decide.
+  - The test loss of 2.93 has one cause: one row of 9000 has 85% of the
+    squared error of `f2`. The row is an H atom with `r1 = 0.90`, shorter
+    than the bonds of the rows of the search, and the model gives -3073
+    for a force of -38. This is an error of the model outside its range,
+    not an effect of the subsample.
+  - Result: the last version stays. It costs less for each round, and no
+    measurement shows a loss. The gain is not proved. A test with more
+    seeds and a longer time is necessary to rank the versions.
 - **The problem suite after the slot changes.** Every problem, 8 seeds, 60
   rounds. No problem has slots. The commit before the shared expression,
   the commit with the slot sites, and the same code with minicas 0.12
@@ -1209,6 +1246,8 @@ loss is the loss on the test frames, so 1 is the loss of the mean.
   seeds, the same rounds, the same loss and the same gap for each
   problem. The sum of the times is 725 s with minicas 0.11 and 691 s
   with minicas 0.12, on a machine with other work.
+  The code with the subsamples for a large table gives the same report
+  again: no table of the suite is large.
 
 ## Did not help
 

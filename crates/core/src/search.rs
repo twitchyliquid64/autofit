@@ -328,6 +328,7 @@ impl Search {
             evaluation: &self.evaluation,
             objective: self.objective.as_ref(),
             strategy: &self.options.strategy,
+            polish_sample: 0,
         };
         finish(candidate, &options, events)
             .map_or(Inserted::Rejected, |scored| self.population.insert(scored))
@@ -588,6 +589,12 @@ fn run_job(member: &Scored, ctx: &Context<'_>, rng: &mut SearchRng) -> Job {
                 evaluation: ctx.evaluation,
                 objective: ctx.objective,
                 strategy: ctx.options,
+                // A table that is not large gets no random number here,
+                // so its search has the same random numbers as before.
+                polish_sample: match ctx.evaluation.polish_sample_count() {
+                    0 => 0,
+                    count => rng.random_range(0..count),
+                },
             };
             finish(&o.candidate, &options, &mut events)
         })

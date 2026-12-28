@@ -307,6 +307,10 @@ pub struct Evaluation {
     /// the fit, or `None` if the table has few rows. See
     /// [`Evaluation::fit_sample`].
     fit_sample: Option<Box<Evaluation>>,
+    /// The evaluations of subsamples of the rows for the last stage of
+    /// the fit. Empty if the table is not large. See
+    /// [`Evaluation::polish_sample`].
+    polish_samples: Vec<Evaluation>,
     variances: Vec<f64>,
     /// See [`Evaluation::orders`].
     orders: Vec<Vec<usize>>,
@@ -332,6 +336,18 @@ const MIN_FIT_SAMPLE_TABLE_ROWS: usize = 1000;
 /// The fit uses the subsample only if the table has at least this factor
 /// times the rows of the subsample.
 const MIN_FIT_SAMPLE_REDUCTION: usize = 4;
+
+/// The number of samples of the subsample for the last stage of the fit of
+/// a large table. A sample is a row, or a slot of a row for a table with
+/// slots.
+const POLISH_SAMPLES: usize = 8192;
+
+/// The last stage of the fit uses the subsample only if the table has at
+/// least this factor times [`POLISH_SAMPLES`] samples.
+const MIN_POLISH_REDUCTION: usize = 4;
+
+/// The largest number of subsamples for the last stage of the fit.
+const MAX_POLISH_SUBSAMPLES: usize = 8;
 
 /// Returns the number of rows of the subsample for the fit of the table:
 /// [`FIT_SAMPLE_ROWS_PER_WIDTH`] times the width of the table, and at least
@@ -359,8 +375,21 @@ impl Evaluation {
         let fit_sample = (table.rows() >= MIN_FIT_SAMPLE_TABLE_ROWS
             && table.rows() >= MIN_FIT_SAMPLE_REDUCTION * sample_rows)
             .then(|| Box::new(Self::without_fit_sample(&table.subsample(sample_rows))));
+        let slots = table.slot_count().unwrap_or(1);
+        let polish_samples = if table.rows() * slots >= MIN_POLISH_REDUCTION * POLISH_SAMPLES {
+            let rows = (POLISH_SAMPLES / slots).max(sample_rows);
+            let count = (table.rows() / rows).clamp(1, MAX_POLISH_SUBSAMPLES);
+            table
+                .disjoint_subsamples(rows, count)
+                .iter()
+                .map(Self::without_fit_sample)
+                .collect()
+        } else {
+            Vec::new()
+        };
         Self {
             fit_sample,
+            polish_samples,
             ..Self::without_fit_sample(table)
         }
     }
@@ -401,6 +430,7 @@ impl Evaluation {
                 })
                 .collect(),
             fit_sample: None,
+            polish_samples: Vec::new(),
             variances: (0..table.outputs().len())
                 .map(|i| table.output_variance(i))
                 .collect(),
@@ -433,6 +463,31 @@ impl Evaluation {
     /// iteration on fewer rows costs less, and then fits on all rows.
     pub(crate) fn fit_sample(&self) -> Option<&Evaluation> {
         self.fit_sample.as_deref()
+    }
+
+    /// Returns the number of subsamples for the last stage of the fit: 0
+    /// if the table has fewer than 32 768 samples. A sample is a row, or a
+    /// slot of a row for a table with slots.
+    ///
+    /// Each subsample has 8192 samples, at equal distances in the table,
+    /// and no two subsamples have a row in common. The last stage of the
+    /// fit of the constants uses one subsample in place of all rows,
+    /// because an iteration on all rows of a large table costs too much.
+    /// Each fit uses a different subsample (see
+    /// [`Evaluation::polish_sample`]). A new candidate starts from the
+    /// constants of its parent, so the constants of the population get a
+    /// few iterations on each subsample, as in a gradient descent with
+    /// batches. The loss of a candidate always uses all rows.
+    pub(crate) fn polish_sample_count(&self) -> usize {
+        self.polish_samples.len()
+    }
+
+    /// Returns the subsample at `index` for the last stage of the fit, or
+    /// `None` if the table is not large. An index above the number of
+    /// subsamples starts again at the first one.
+    pub(crate) fn polish_sample(&self, index: usize) -> Option<&Evaluation> {
+        self.polish_samples
+            .get(index % self.polish_samples.len().max(1))
     }
 
     /// Returns the rows in the order of the values of each real input
@@ -893,6 +948,26 @@ mod tests {
             Candidate::parse("t0 = t1 * u\nt1 = r\ny = t0", &table),
             Err(ModelError::UnknownVariable { variable, .. }) if variable == "t1"
         ));
+    }
+
+    #[test]
+    fn a_large_table_has_disjoint_subsamples_for_the_last_stage_of_the_fit() {
+        // 12 000 rows with 3 slots are 36 000 samples. A subsample has
+        // 8192 samples, 2730 rows.
+        let large = Evaluation::new(&crate::table::slot_table(12_000));
+        assert_eq!(large.polish_sample_count(), 4);
+        let x = |index: usize| -> Vec<u64> {
+            let sample = large.polish_sample(index).unwrap();
+            let column = sample.inputs().column("x").unwrap();
+            column.iter().map(|value| value.to_bits()).collect()
+        };
+        assert_eq!(x(0).len(), 2730);
+        assert_ne!(x(0), x(1));
+        assert_eq!(x(0), x(4));
+        // A table that is not large has no subsample.
+        let small = Evaluation::new(&crate::table::slot_table(300));
+        assert_eq!(small.polish_sample_count(), 0);
+        assert!(small.polish_sample(0).is_none());
     }
 
     #[test]

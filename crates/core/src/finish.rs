@@ -29,8 +29,14 @@ pub enum FitEffort {
     Normal,
     /// A longer fit: at most 200 iterations, until the loss is almost
     /// constant. The `Fit` strategy uses it when the
-    /// usual fit did not converge.
+    /// usual fit did not converge. For a large table, it is the usual
+    /// fit on one subsample of the rows, because an
+    /// exact fit of a subsample is not an exact fit of the table.
     Long,
+    /// The longer fit on all rows, also for a large table. The `Fit`
+    /// strategy uses it for a part of its uses on a large table, so that
+    /// some constants of the population are exact for all rows.
+    LongAllRows,
 }
 
 impl FitEffort {
@@ -46,7 +52,7 @@ impl FitEffort {
                 iterations: 50,
                 tolerance: 1e-4,
             },
-            Self::Long => FitLimits {
+            Self::Long | Self::LongAllRows => FitLimits {
                 iterations: 200,
                 tolerance: 1e-12,
             },
@@ -67,6 +73,9 @@ pub(crate) struct FinishOptions<'a> {
     pub(crate) objective: &'a dyn Objective,
     /// The options of the strategies, for the limits of the size.
     pub(crate) strategy: &'a StrategyOptions,
+    /// The index of the subsample for the last stage of the fit of a large
+    /// table. See [`Evaluation::polish_sample`].
+    pub(crate) polish_sample: usize,
 }
 
 /// Whether a step of the post-processing simplifies the expressions.
@@ -405,14 +414,22 @@ pub(crate) fn drop_unused_trunk(candidate: &Candidate) -> Candidate {
 /// candidate is not valid. A normal fit of a table with 1000 rows or more
 /// has two stages: a fit on the subsample of
 /// [`Evaluation::fit_sample`], then at most [`POLISH_ITERATIONS`]
-/// iterations on all rows.
+/// iterations on all rows. For a large table, the stage on all rows uses
+/// the subsample of [`Evaluation::polish_sample`], except for
+/// [`FitEffort::LongAllRows`].
 fn fit(
     candidate: &Candidate,
     effort: FitEffort,
     evaluation: &Evaluation,
+    polish_sample: usize,
     events: &mut Events,
 ) -> Option<Candidate> {
     let limits = effort.limits();
+    // The stage on all rows uses a subsample of a large table. If the
+    // candidate has no value for a row of that subsample, the stage has
+    // no result and the caller keeps the constants of the candidate.
+    let subsample = evaluation.polish_sample(polish_sample);
+    let all = subsample.unwrap_or(evaluation);
     match (effort, evaluation.fit_sample()) {
         (FitEffort::Normal, Some(sample)) => {
             // The first stage fits on the subsample. If the candidate has
@@ -424,9 +441,15 @@ fn fit(
                 iterations: POLISH_ITERATIONS,
                 ..limits
             };
-            fit_rows(&rough, polish, evaluation, events)
+            fit_rows(&rough, polish, all, events)
         }
-        _ => fit_rows(candidate, limits, evaluation, events),
+        (FitEffort::LongAllRows, _) => fit_rows(candidate, limits, evaluation, events),
+        // An exact fit of a subsample is not an exact fit of the table, so
+        // the longer fit of a large table has the usual limits.
+        (FitEffort::Long, _) if subsample.is_some() => {
+            fit_rows(candidate, FitEffort::Normal.limits(), all, events)
+        }
+        (FitEffort::Normal | FitEffort::Long, _) => fit_rows(candidate, limits, all, events),
     }
 }
 
@@ -472,6 +495,7 @@ fn tune(
     fitted: Candidate,
     effort: FitEffort,
     evaluation: &Evaluation,
+    polish_sample: usize,
     events: &mut Events,
 ) -> Candidate {
     let total = |candidate: &Candidate| {
@@ -480,7 +504,7 @@ fn tune(
             .map_or(f64::INFINITY, |loss| loss.total())
     };
     tune_all(&fitted, evaluation)
-        .and_then(|tuned| fit(&tuned, effort, evaluation, events))
+        .and_then(|tuned| fit(&tuned, effort, evaluation, polish_sample, events))
         .filter(|tuned| total(tuned) < total(&fitted))
         .unwrap_or(fitted)
 }
@@ -513,6 +537,7 @@ pub(crate) fn finish(
         simplifications,
         evaluation,
         strategy,
+        polish_sample,
         ..
     } = *options;
     let start = Instant::now();
@@ -536,14 +561,14 @@ pub(crate) fn finish(
         return None;
     }
     let start = Instant::now();
-    let fitted = fit(&prepared, effort, evaluation, events);
+    let fitted = fit(&prepared, effort, evaluation, polish_sample, events);
     events.times.fit += start.elapsed();
     let Some(fitted) = fitted else {
         events.invalid += 1;
         return None;
     };
     let start = Instant::now();
-    let fitted = tune(fitted, effort, evaluation, events);
+    let fitted = tune(fitted, effort, evaluation, polish_sample, events);
     events.times.tune += start.elapsed();
     let start = Instant::now();
     let scored = evaluate(&fitted, options, events);
@@ -704,6 +729,7 @@ mod tests {
             evaluation: &Evaluation::new(table),
             objective: &NodeCountPenalty::default(),
             strategy: &StrategyOptions::default(),
+            polish_sample: 0,
         };
         finish(candidate, &options, events)
     }

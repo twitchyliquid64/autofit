@@ -606,6 +606,20 @@ proposes only the first 3 expressions.
    for each real input and each variant, at least 64, and at most a
    quarter of the table), then at most 10 iterations on all rows. If the
    fit returns an error, keep the unfitted expression.
+
+   A large table has at least 32 768 samples. A sample is a row, or a
+   slot of a row for a table with slots. For a large table, the stage on
+   all rows uses a subsample of 8192 samples in place of all rows.
+   `Evaluation` has at most 8 such subsamples, at equal distances and
+   with no row in common, and the search draws one for each new
+   candidate. A new candidate starts from the constants of its parent,
+   so the constants of the population get a few iterations on each
+   subsample, as in a gradient descent with batches. An exact fit of one
+   subsample is not useful, so the longer fit of `Fit` has the usual
+   limits on a subsample. With the probability 0.25, `Fit` runs the
+   longer fit on all rows (`FitEffort::LongAllRows`). The loss of a
+   candidate always uses all rows. A table that is not large gets no
+   random number for these choices.
 4. Tune the thresholds of the comparisons, fit again, and keep the result
    if the loss is lower.
 5. Simplify again with the probability `simplify_probability`, with exact
@@ -812,8 +826,12 @@ autofit completions <shell>
     table of molecular forces. The joint fit has most of the time
     (`EXPERIMENTS.md`). Each trunk expression of the slot level has one
     sample for each slot, and the models with shared expressions have
-    more of them. Not tested: a fit on a subsample of the rows, and a
-    penalty for each trunk expression of the slot level.
+    more of them. The fit of a large table on a subsample (section 6)
+    gives more rounds. Not tested: a penalty for each trunk expression of
+    the slot level.
+  - A model for the table of molecular forces can have a very large error
+    for a few rows that are outside the range of the rows of the search
+    (`EXPERIMENTS.md`). The search has no check for this.
   - `Hoist` and `Share` do not move a common factor of two slot sums into
     one shared expression.
   - The target of a slot has the whole error of the row. A target that
