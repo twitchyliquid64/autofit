@@ -8,11 +8,15 @@ use minicas::stats::{Batch, BatchTrace, Pass, Program};
 
 use crate::candidate::{Candidate, Model, trunk_name};
 use crate::error::ModelError;
-use crate::table::{Table, Values};
+use crate::table::{Table, Values, is_trunk_name};
 
 /// The reason that a candidate is not valid for a table.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum Invalid {
+    /// A trunk expression uses a trunk expression that it cannot use: a
+    /// later one, or any one if the expression is not of the slot level.
+    #[error("a trunk expression uses a trunk expression that it cannot use")]
+    TrunkUse,
     /// A trunk expression has no real value for a row.
     #[error("the trunk expression `t{trunk}` has no real value for row {row}")]
     TrunkNoValue {
@@ -106,39 +110,158 @@ pub(crate) fn all_values(node: &Node, batch: &Batch) -> Option<Vec<f64>> {
     values(node, batch).into_iter().collect()
 }
 
-/// Returns the batch for a trunk expression of the table and the number of
-/// samples of the batch for each row. `inputs` is the batch of the inputs
-/// and `slot_inputs` is the batch of the slots, if the table has slots.
-fn trunk_batch<'a>(
-    node: &Node,
-    table: &Table,
-    inputs: &'a Batch,
-    slot_inputs: Option<&'a Batch>,
-) -> (&'a Batch, usize) {
-    match (slot_inputs, table.slot_count()) {
-        (Some(batch), Some(slots)) if table.uses_stem(node) => (batch, slots),
-        _ => (inputs, 1),
+/// The level of a trunk expression of a table with slots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Level {
+    /// The expression has one value for each row.
+    Row,
+    /// The expression has one value for each slot of each row. An output
+    /// uses the sum of the values of the slots of the row. A later trunk
+    /// expression of this level uses the value of the slot.
+    Slot,
+}
+
+/// Returns the indices of the trunk expressions that the expression uses.
+pub(crate) fn trunk_uses(node: &Node) -> impl Iterator<Item = usize> + '_ {
+    node.variables()
+        .filter(|var| is_trunk_name(var.ident()))
+        .filter_map(|var| var.ident()[1..].parse().ok())
+}
+
+/// Returns the level of each trunk expression for the table, or `None` if
+/// the trunk is not valid.
+///
+/// A trunk expression is of the slot level if it uses a stem of the table,
+/// or an earlier trunk expression of the slot level. A trunk expression of
+/// the slot level can use each earlier trunk expression. A trunk
+/// expression of the row level cannot use a trunk expression.
+pub(crate) fn trunk_levels(trunk: &[Node], table: &Table) -> Option<Vec<Level>> {
+    trunk.iter().enumerate().try_fold(
+        Vec::with_capacity(trunk.len()),
+        |mut levels: Vec<Level>, (index, node)| {
+            let mut uses = trunk_uses(node).peekable();
+            let has_uses = uses.peek().is_some();
+            // A use of a later trunk expression is not valid.
+            let slot_use = uses.try_fold(false, |found, used| {
+                (used < index).then(|| found || levels[used] == Level::Slot)
+            })?;
+            let level = if slot_use || table.uses_stem(node) {
+                Level::Slot
+            } else if has_uses {
+                return None;
+            } else {
+                Level::Row
+            };
+            levels.push(level);
+            Some(levels)
+        },
+    )
+}
+
+/// The values of the trunk expressions of a candidate over a table.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct TrunkValues {
+    /// The level of each trunk expression.
+    pub(crate) levels: Vec<Level>,
+    /// The value of each trunk expression for each sample of its batch:
+    /// for each row, or for each slot of each row. `None` for a sample
+    /// where the expression has no finite value, or where a trunk
+    /// expression that it uses has none.
+    pub(crate) samples: Vec<Vec<Option<f64>>>,
+    /// The number of slots of the table, or 1 if the table has no slots.
+    slots: usize,
+}
+
+impl TrunkValues {
+    /// Returns the value of the trunk expression at `index` for each row,
+    /// or `None` for a row with no value. The value of a row of an
+    /// expression of the slot level is the sum of the values of its slots.
+    pub(crate) fn rows(&self, index: usize) -> Vec<Option<f64>> {
+        match self.levels[index] {
+            Level::Row => self.samples[index].clone(),
+            Level::Slot => self.samples[index]
+                .chunks(self.slots)
+                .map(|row| row.iter().copied().sum::<Option<f64>>())
+                .collect(),
+        }
     }
 }
 
-/// Returns the value of a trunk expression for each row of the table, or
-/// `None` for a row where the expression has no real value. See
-/// [`trunk_batch`] for the batches.
+/// Returns the extra columns of the slot batch for a trunk expression of
+/// the slot level that uses earlier trunk expressions: the value of each
+/// used trunk expression for each sample. A value of the row level is the
+/// same for each slot of the row. A missing value is 0 in the column.
+fn used_columns(node: &Node, values: &TrunkValues) -> Vec<(String, Vec<f64>)> {
+    let mut used: Vec<usize> = trunk_uses(node).collect();
+    used.sort_unstable();
+    used.dedup();
+    used.into_iter()
+        .map(|index| {
+            let present = |value: &Option<f64>| value.unwrap_or(0.0);
+            let column: Vec<f64> = match values.levels[index] {
+                Level::Slot => values.samples[index].iter().map(present).collect(),
+                Level::Row => values.samples[index]
+                    .iter()
+                    .flat_map(|value| std::iter::repeat_n(present(value), values.slots))
+                    .collect(),
+            };
+            (trunk_name(index), column)
+        })
+        .collect()
+}
+
+/// Returns the values of the trunk expressions over the table, or `None`
+/// if the trunk is not valid (see [`trunk_levels`]). `inputs` is the batch
+/// of the inputs and `slot_inputs` is the batch of the slots, if the table
+/// has slots.
 fn trunk_values(
-    node: &Node,
+    trunk: &[Node],
     table: &Table,
     inputs: &Batch,
     slot_inputs: Option<&Batch>,
-) -> Vec<Option<f64>> {
-    let (batch, slots) = trunk_batch(node, table, inputs, slot_inputs);
-    let samples = values(node, batch);
-    if slots == 1 {
-        return samples;
-    }
-    samples
-        .chunks(slots)
-        .map(|row| row.iter().copied().sum::<Option<f64>>())
-        .collect()
+) -> Option<TrunkValues> {
+    let levels = trunk_levels(trunk, table)?;
+    let slots = table.slot_count().unwrap_or(1);
+    let start = TrunkValues {
+        levels: Vec::with_capacity(trunk.len()),
+        samples: Vec::with_capacity(trunk.len()),
+        slots,
+    };
+    Some(
+        trunk
+            .iter()
+            .zip(levels)
+            .fold(start, |mut done, (node, level)| {
+                let finite = |value: Option<f64>| value.filter(|v| v.is_finite());
+                let samples: Vec<Option<f64>> = match level {
+                    Level::Row => values(node, inputs).into_iter().map(finite).collect(),
+                    Level::Slot => {
+                        let extra = used_columns(node, &done);
+                        let own = (!extra.is_empty())
+                            .then(|| table.slot_batch_with(&extra))
+                            .flatten();
+                        let batch = own
+                            .as_ref()
+                            .or(slot_inputs)
+                            .expect("a table with a stem has a slot batch");
+                        let present = |sample: usize| {
+                            trunk_uses(node).all(|used| match done.levels[used] {
+                                Level::Slot => done.samples[used][sample].is_some(),
+                                Level::Row => done.samples[used][sample / slots].is_some(),
+                            })
+                        };
+                        values(node, batch)
+                            .into_iter()
+                            .enumerate()
+                            .map(|(sample, value)| finite(value).filter(|_| present(sample)))
+                            .collect()
+                    }
+                };
+                done.levels.push(level);
+                done.samples.push(samples);
+                done
+            }),
+    )
 }
 
 /// The data that the evaluation of every candidate uses: the table, a
@@ -298,20 +421,16 @@ impl Evaluation {
         &self.variances
     }
 
-    /// Returns the batch for a trunk expression and the number of samples
-    /// of the batch for each row of the table. A slot sum uses the batch
-    /// of the slots. Each other trunk expression uses the batch of the
-    /// inputs, with one sample for each row.
-    pub(crate) fn trunk_batch(&self, node: &Node) -> (&Batch, usize) {
-        trunk_batch(node, &self.table, &self.inputs, self.slot_inputs.as_ref())
+    /// Returns the batch of the slots of the table, or `None` if the table
+    /// has no slots. See [`Table::slot_batch`].
+    pub(crate) fn slot_inputs(&self) -> Option<&Batch> {
+        self.slot_inputs.as_ref()
     }
 
-    /// Returns the value of a trunk expression for each row, or `None` for
-    /// a row where the expression has no real value. The value of a slot
-    /// sum is the sum of the values of the expression for each slot of the
-    /// row.
-    pub(crate) fn trunk_values(&self, node: &Node) -> Vec<Option<f64>> {
-        trunk_values(node, &self.table, &self.inputs, self.slot_inputs.as_ref())
+    /// Returns the values of the trunk expressions, or `None` if the trunk
+    /// is not valid (see [`trunk_levels`]).
+    pub(crate) fn trunk_values(&self, trunk: &[Node]) -> Option<TrunkValues> {
+        trunk_values(trunk, &self.table, &self.inputs, self.slot_inputs.as_ref())
     }
 
     /// Returns the value of each trunk expression for each row, as the
@@ -319,23 +438,22 @@ impl Evaluation {
     ///
     /// # Errors
     ///
-    /// Returns [`Invalid::TrunkNoValue`] if a trunk expression has no real
-    /// value for a row.
-    fn trunk_columns(&self, trunk: &[Node]) -> Result<Vec<(String, Vec<f64>)>, Invalid> {
-        trunk
-            .iter()
-            .enumerate()
-            .map(|(i, node)| {
-                self.trunk_values(node)
+    /// Returns [`Invalid::TrunkUse`] if the trunk is not valid, and
+    /// [`Invalid::TrunkNoValue`] if a trunk expression has no real value
+    /// for a row.
+    pub(crate) fn trunk_columns(&self, trunk: &[Node]) -> Result<Vec<(String, Vec<f64>)>, Invalid> {
+        let values = self.trunk_values(trunk).ok_or(Invalid::TrunkUse)?;
+        (0..trunk.len())
+            .map(|i| {
+                values
+                    .rows(i)
                     .into_iter()
                     .enumerate()
                     .map(|(row, value)| {
-                        value
-                            .filter(|v| v.is_finite())
-                            .ok_or(Invalid::TrunkNoValue {
-                                trunk: i,
-                                row: row + 1,
-                            })
+                        value.ok_or(Invalid::TrunkNoValue {
+                            trunk: i,
+                            row: row + 1,
+                        })
                     })
                     .collect::<Result<Vec<_>, _>>()
                     .map(|column| (trunk_name(i), column))
@@ -350,8 +468,9 @@ impl Evaluation {
     ///
     /// # Errors
     ///
-    /// Returns [`Invalid::TrunkNoValue`] if a trunk expression has no real
-    /// value for a row.
+    /// Returns [`Invalid::TrunkUse`] if the trunk is not valid, and
+    /// [`Invalid::TrunkNoValue`] if a trunk expression has no real value
+    /// for a row.
     pub fn batches(&self, candidate: &Candidate) -> Result<Cow<'_, [Batch]>, Invalid> {
         if candidate.trunk().is_empty() {
             return Ok(Cow::Borrowed(&self.batches));
@@ -472,10 +591,10 @@ pub fn predict(model: &Model, table: &Table) -> Result<Vec<Prediction>, ModelErr
         .batch_for(None, &[])
         .expect("the table checked its columns");
     let slot_inputs = table.slot_batch();
-    let trunk: Vec<Vec<Option<f64>>> = model
-        .trunk()
-        .iter()
-        .map(|node| trunk_values(node, table, &inputs, slot_inputs.as_ref()))
+    let trunk_values = trunk_values(model.trunk(), table, &inputs, slot_inputs.as_ref())
+        .expect("the check of the variables accepts only a valid trunk");
+    let trunk: Vec<Vec<Option<f64>>> = (0..model.trunk().len())
+        .map(|i| trunk_values.rows(i))
         .collect();
     // A row with no trunk value gets the value 0 in the batch, and no
     // output value.
@@ -694,6 +813,51 @@ mod tests {
             .parse()
             .unwrap();
         assert!(predict(&model, &table).unwrap()[0].loss.unwrap() < 1e-20);
+    }
+
+    #[test]
+    fn slot_sum_can_use_an_earlier_trunk_expression() {
+        // `t0` has a value for each slot. `t1` uses that value, and the
+        // output uses the sum of `t1` over the slots.
+        let table = crate::table::slot_table(30);
+        let text = "t0 = el[B: 3, A: 2] * (r - 1)\nt1 = t0 * u\ny = t1 + x / 2";
+        let candidate = Candidate::parse(text, &table).unwrap();
+        let loss = Evaluation::new(&table).loss(&candidate).unwrap().total();
+        assert!(loss < 1e-20, "the loss is {loss}");
+        assert!(
+            predict(&text.parse().unwrap(), &table).unwrap()[0]
+                .loss
+                .unwrap()
+                < 1e-20
+        );
+    }
+
+    #[test]
+    fn slot_sum_can_use_a_trunk_expression_of_the_row_level() {
+        // `t0` has one value for each row: 2 times the sum over the 3
+        // slots of `x * u`.
+        let table = crate::table::slot_table(30);
+        let evaluation = Evaluation::new(&table);
+        let direct = Candidate::parse("t0 = 2 * x * u\ny = t0", &table).unwrap();
+        let through = Candidate::parse("t0 = 2 * x\nt1 = t0 * u\ny = t1", &table).unwrap();
+        assert_eq!(
+            evaluation.evaluate(&direct).unwrap().residuals,
+            evaluation.evaluate(&through).unwrap().residuals
+        );
+    }
+
+    #[test]
+    fn trunk_expression_of_the_row_level_cannot_use_the_trunk() {
+        let table = crate::table::slot_table(30);
+        assert!(Candidate::parse("t0 = r * u\nt1 = t0 * x\ny = t1", &table).is_ok());
+        assert!(matches!(
+            Candidate::parse("t0 = x\nt1 = t0 * x\ny = t1", &table),
+            Err(ModelError::UnknownVariable { variable, .. }) if variable == "t0"
+        ));
+        assert!(matches!(
+            Candidate::parse("t0 = t1 * u\nt1 = r\ny = t0", &table),
+            Err(ModelError::UnknownVariable { variable, .. }) if variable == "t1"
+        ));
     }
 
     #[test]

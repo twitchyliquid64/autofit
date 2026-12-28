@@ -14,7 +14,7 @@ use minicas::stats::{
 use rand::RngExt;
 
 use crate::candidate::{Candidate, Scored, trunk_name};
-use crate::evaluate::Evaluation;
+use crate::evaluate::{Evaluation, trunk_uses};
 use crate::expr::{constant, node_count, substitute, uses_variable};
 use crate::joint_fit::{FitLimits, JointFitError, joint_fit};
 use crate::objective::Objective;
@@ -344,19 +344,33 @@ fn fit_output(
 }
 
 /// Returns the candidate with the trunk expressions that no output uses
-/// removed. The other trunk expressions get new numbers in their order,
-/// and the outputs use the new names.
+/// removed. An output uses a trunk expression directly, or through a
+/// trunk expression that it uses. The other trunk expressions get new
+/// numbers in their order, and the outputs and the trunk expressions use
+/// the new names.
 pub(crate) fn drop_unused_trunk(candidate: &Candidate) -> Candidate {
     let names: Vec<String> = (0..candidate.trunk().len()).map(trunk_name).collect();
-    let used: Vec<bool> = names
-        .iter()
-        .map(|name| {
-            candidate
-                .outputs()
-                .iter()
-                .any(|output| uses_variable(output, name))
-        })
-        .collect();
+    // A trunk expression uses only earlier ones, so one pass from the last
+    // to the first finds each used expression.
+    let used: Vec<bool> = (0..names.len()).rev().fold(
+        names
+            .iter()
+            .map(|name| {
+                candidate
+                    .outputs()
+                    .iter()
+                    .any(|output| uses_variable(output, name))
+            })
+            .collect(),
+        |mut used: Vec<bool>, index| {
+            if used[index] {
+                trunk_uses(&candidate.trunk()[index])
+                    .filter(|earlier| *earlier < index)
+                    .for_each(|earlier| used[earlier] = true);
+            }
+            used
+        },
+    );
     if used.iter().all(|u| *u) {
         return candidate.clone();
     }
@@ -370,23 +384,20 @@ pub(crate) fn drop_unused_trunk(candidate: &Candidate) -> Candidate {
             }))
         })
         .collect();
+    let rename = |node: &Node| {
+        substitute(node, |name| {
+            let index = names.iter().position(|old| old == name)?;
+            renamed[index].as_deref().map(Node::var)
+        })
+    };
     let trunk = candidate
         .trunk()
         .iter()
         .zip(&used)
         .filter(|(_, used)| **used)
-        .map(|(node, _)| node.clone())
+        .map(|(node, _)| rename(node))
         .collect();
-    let outputs = candidate
-        .outputs()
-        .iter()
-        .map(|output| {
-            substitute(output, |name| {
-                let index = names.iter().position(|old| old == name)?;
-                renamed[index].as_deref().map(Node::var)
-            })
-        })
-        .collect();
+    let outputs = candidate.outputs().iter().map(rename).collect();
     candidate.with_parts(trunk, outputs)
 }
 
@@ -825,5 +836,16 @@ mod tests {
             ..events
         };
         assert_eq!(counts, Events::default());
+    }
+
+    #[test]
+    fn keeps_a_trunk_expression_that_a_used_trunk_expression_uses() {
+        let table = crate::table::slot_table(20);
+        let candidate =
+            Candidate::parse("t0 = x\nt1 = r\nt2 = u\nt3 = t1 * u\ny = t3 + x", &table).unwrap();
+        assert_eq!(
+            drop_unused_trunk(&candidate).to_string(),
+            "t0 = r\nt1 = t0 * u\ny = t1 + x\n"
+        );
     }
 }

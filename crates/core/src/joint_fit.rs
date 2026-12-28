@@ -8,10 +8,10 @@
 //! to minimise the loss of the candidate.
 
 use minicas::core::ast::{Node, NodeId};
-use minicas::stats::{Batch, Block, BlockEvaluator, Pass, Program, fittable_constants};
+use minicas::stats::{Block, BlockEvaluator, Pass, Program, fittable_constants};
 
 use crate::candidate::{Candidate, trunk_name};
-use crate::evaluate::Evaluation;
+use crate::evaluate::{Evaluation, Level, trunk_levels};
 use crate::linalg::solve_cholesky;
 
 /// The damping at the start of the fit.
@@ -25,7 +25,8 @@ pub(crate) enum JointFitError {
     /// No expression of the candidate has a constant to fit.
     #[error("the candidate has no constant to fit")]
     NoParameters,
-    /// The candidate has no real value for a row with its first constants.
+    /// The candidate has no real value for a row with its first constants,
+    /// or its trunk is not valid.
     #[error("the candidate has no real value for a row")]
     NoValue,
 }
@@ -88,22 +89,6 @@ impl Part {
         constants
     }
 
-    /// Returns the value of the part for each of the `rows` rows of the
-    /// table from the values of the samples of its batch: the sum of the
-    /// samples of each row. Returns `None` if a sample is missing.
-    fn row_values(&self, samples: Vec<f64>, rows: usize) -> Option<Vec<f64>> {
-        (samples.len() == rows * self.samples_per_row).then(|| {
-            if self.samples_per_row == 1 {
-                samples
-            } else {
-                samples
-                    .chunks(self.samples_per_row)
-                    .map(|row| row.iter().sum())
-                    .collect()
-            }
-        })
-    }
-
     /// Returns the parameters of this part at their current values.
     fn parameters(&self) -> impl Iterator<Item = f64> + '_ {
         self.fittable
@@ -134,6 +119,8 @@ fn add_derivatives(
 /// The evaluators of the expressions of a [`Problem`]. They keep their
 /// buffers for the whole fit.
 struct Evaluators<'p> {
+    /// The batch of the evaluator of a trunk expression has one column for
+    /// each trunk expression that the expression uses.
     trunk: Vec<BlockEvaluator<'p, f64>>,
     /// The batch of each evaluator has the targets of the output, and one
     /// column for each trunk expression.
@@ -163,13 +150,48 @@ pub(crate) struct FitLimits {
     pub(crate) tolerance: f64,
 }
 
+/// The uses of one earlier trunk expression in a trunk expression.
+struct TrunkUse {
+    /// The index of the used trunk expression.
+    index: usize,
+    /// The identifiers of the variable nodes that use it.
+    ids: Vec<NodeId>,
+}
+
+/// The values of one trunk expression at one parameter vector.
+struct TrunkState {
+    /// The value for each sample of the batch of the expression.
+    samples: Vec<f64>,
+    /// The value for each row of the table: the sum of the samples of the
+    /// row.
+    rows: Vec<f64>,
+    /// The derivatives of the value of each row with respect to the
+    /// parameters in the range of the expression, row by row. Empty after
+    /// a forward pass.
+    row_derivatives: Vec<f64>,
+    /// The derivatives of the value of each sample, sample by sample.
+    /// Empty if no later trunk expression uses the value of the sample.
+    sample_derivatives: Vec<f64>,
+}
+
 /// The data of the fit that does not change between iterations.
 struct Problem<'a> {
     evaluation: &'a Evaluation,
     trunk: Vec<Part>,
-    /// The batch of each trunk expression. See
-    /// [`Evaluation::trunk_batch`].
-    trunk_batches: Vec<&'a Batch>,
+    /// The level of each trunk expression.
+    levels: Vec<Level>,
+    /// For each trunk expression, the earlier trunk expressions that it
+    /// uses.
+    trunk_uses: Vec<Vec<TrunkUse>>,
+    /// For each trunk expression, the range of the parameters that change
+    /// its value: its own parameters and the parameters of each trunk
+    /// expression that it uses, directly or through other expressions.
+    /// The trunk expressions are in order in the parameter vector, so the
+    /// range starts at the first parameter of the first such expression.
+    ranges: Vec<std::ops::Range<usize>>,
+    /// True for a trunk expression of the slot level that a later trunk
+    /// expression uses.
+    used_by_trunk: Vec<bool>,
     outputs: Vec<Part>,
     /// For each output and each trunk expression, the identifiers of the
     /// variable nodes of the output that use that trunk expression.
@@ -178,19 +200,24 @@ struct Problem<'a> {
 }
 
 impl<'a> Problem<'a> {
-    /// Returns the problem of the candidate.
-    fn new(candidate: &Candidate, evaluation: &'a Evaluation) -> Self {
-        let (trunk, offset) =
-            candidate
-                .trunk()
-                .iter()
-                .fold((Vec::new(), 0), |(mut parts, offset), node| {
-                    let (_, samples_per_row) = evaluation.trunk_batch(node);
-                    let part = Part::new(node, offset, samples_per_row);
-                    let next = offset + part.fittable.len();
-                    parts.push(part);
-                    (parts, next)
-                });
+    /// Returns the problem of the candidate, or `None` if the trunk of the
+    /// candidate is not valid.
+    fn new(candidate: &Candidate, evaluation: &'a Evaluation) -> Option<Self> {
+        let levels = trunk_levels(candidate.trunk(), evaluation.table())?;
+        let slots = evaluation.table().slot_count().unwrap_or(1);
+        let (trunk, offset) = candidate.trunk().iter().zip(&levels).fold(
+            (Vec::new(), 0),
+            |(mut parts, offset), (node, level)| {
+                let samples_per_row = match level {
+                    Level::Row => 1,
+                    Level::Slot => slots,
+                };
+                let part = Part::new(node, offset, samples_per_row);
+                let next = offset + part.fittable.len();
+                parts.push(part);
+                (parts, next)
+            },
+        );
         let (outputs, count) =
             candidate
                 .outputs()
@@ -211,18 +238,51 @@ impl<'a> Problem<'a> {
                     .collect()
             })
             .collect();
-        Self {
+        let trunk_uses: Vec<Vec<TrunkUse>> = trunk
+            .iter()
+            .enumerate()
+            .map(|(i, part)| {
+                names[..i]
+                    .iter()
+                    .enumerate()
+                    .map(|(index, name)| TrunkUse {
+                        index,
+                        ids: part.program.variable_ids(name).collect(),
+                    })
+                    .filter(|used| !used.ids.is_empty())
+                    .collect()
+            })
+            .collect();
+        let ranges = trunk.iter().zip(&trunk_uses).fold(
+            Vec::with_capacity(trunk.len()),
+            |mut ranges: Vec<std::ops::Range<usize>>, (part, used)| {
+                let start = used
+                    .iter()
+                    .map(|u| ranges[u.index].start)
+                    .fold(part.offset, usize::min);
+                ranges.push(start..part.offset + part.fittable.len());
+                ranges
+            },
+        );
+        let used_by_trunk = (0..trunk.len())
+            .map(|i| {
+                levels[i] == Level::Slot
+                    && trunk_uses
+                        .iter()
+                        .any(|used| used.iter().any(|u| u.index == i))
+            })
+            .collect();
+        Some(Self {
             evaluation,
-            trunk_batches: candidate
-                .trunk()
-                .iter()
-                .map(|node| evaluation.trunk_batch(node).0)
-                .collect(),
             trunk,
+            levels,
+            trunk_uses,
+            ranges,
+            used_by_trunk,
             outputs,
             uses,
             count,
-        }
+        })
     }
 
     /// Returns the parameter vector at the current constants.
@@ -234,10 +294,16 @@ impl<'a> Problem<'a> {
             .collect()
     }
 
+    /// Returns the number of slots of each row, or 1 if the table has no
+    /// slots.
+    fn slots(&self) -> usize {
+        self.evaluation.table().slot_count().unwrap_or(1)
+    }
+
     /// Returns the evaluators of the expressions. The column of each trunk
-    /// expression is 0 until [`Problem::set_trunk`] sets it. The backward
-    /// pass of each evaluator calculates the derivatives of the fittable
-    /// constants only.
+    /// expression is 0 until [`Problem::set_trunk`] or
+    /// [`Problem::set_used`] sets it. The backward pass of each evaluator
+    /// calculates the derivatives of the fittable constants only.
     fn evaluators(&self) -> Evaluators<'_> {
         let rows = self.evaluation.inputs().sample_count();
         let columns: Vec<(String, Vec<f64>)> = (0..self.trunk.len())
@@ -247,11 +313,39 @@ impl<'a> Problem<'a> {
             trunk: self
                 .trunk
                 .iter()
-                .zip(&self.trunk_batches)
-                .map(|(part, batch)| {
-                    part.program
-                        .block_evaluator(batch)
-                        .with_derivatives_for(part.fittable.iter().copied())
+                .zip(&self.levels)
+                .zip(&self.trunk_uses)
+                .map(|((part, level), used)| {
+                    let derivatives = part.fittable.iter().copied();
+                    match (level, used.is_empty()) {
+                        (Level::Row, _) => part
+                            .program
+                            .block_evaluator(self.evaluation.inputs())
+                            .with_derivatives_for(derivatives),
+                        (Level::Slot, true) => part
+                            .program
+                            .block_evaluator(
+                                self.evaluation
+                                    .slot_inputs()
+                                    .expect("a table with a stem has a slot batch"),
+                            )
+                            .with_derivatives_for(derivatives),
+                        (Level::Slot, false) => {
+                            let extra: Vec<(String, Vec<f64>)> = used
+                                .iter()
+                                .map(|u| (trunk_name(u.index), vec![0.0; rows * self.slots()]))
+                                .collect();
+                            let batch = self
+                                .evaluation
+                                .table()
+                                .slot_batch_with(&extra)
+                                .expect("a table with a stem has a slot batch");
+                            let ids: Vec<NodeId> =
+                                used.iter().flat_map(|u| u.ids.iter().copied()).collect();
+                            BlockEvaluator::with_sensitivities(&part.program, &batch, &ids)
+                                .with_derivatives_for(derivatives)
+                        }
+                    }
                 })
                 .collect(),
             outputs: self
@@ -291,11 +385,145 @@ impl<'a> Problem<'a> {
             });
     }
 
+    /// Sets the column of each trunk expression that the trunk expression
+    /// `i` uses in the evaluator of `i`. The value of an expression of the
+    /// row level is the same for each slot of the row.
+    fn set_used(&self, i: usize, evaluator: &mut BlockEvaluator<'_, f64>, done: &[TrunkState]) {
+        let slots = self.slots();
+        self.trunk_uses[i].iter().for_each(|used| {
+            let state = &done[used.index];
+            let repeated: Vec<f64>;
+            let values: &[f64] = match self.levels[used.index] {
+                Level::Slot => &state.samples,
+                Level::Row => {
+                    repeated = state
+                        .rows
+                        .iter()
+                        .flat_map(|value| std::iter::repeat_n(*value, slots))
+                        .collect();
+                    &repeated
+                }
+            };
+            evaluator
+                .set_column(&trunk_name(used.index), values)
+                .expect("the expression uses the trunk expression and the batch has its column");
+        });
+    }
+
     /// Returns the factor of the squared residuals of the output `k` in the
     /// loss.
     fn scale(&self, k: usize) -> f64 {
         let rows = self.evaluation.inputs().sample_count();
         1.0 / (rows as f64 * self.evaluation.variances()[k])
+    }
+
+    /// Returns the values of each trunk expression at the parameters, with
+    /// the derivatives if `pass` is the backward pass. Returns `None` if a
+    /// trunk expression has no real value for a sample.
+    fn trunk_states(
+        &self,
+        evaluators: &mut [BlockEvaluator<'_, f64>],
+        parameters: &[f64],
+        pass: Pass,
+    ) -> Option<Vec<TrunkState>> {
+        let rows = self.evaluation.inputs().sample_count();
+        let backward = matches!(pass, Pass::Backward);
+        let mut buffer = Vec::new();
+        let mut done: Vec<TrunkState> = Vec::with_capacity(self.trunk.len());
+        for (i, (part, evaluator)) in self.trunk.iter().zip(evaluators).enumerate() {
+            self.set_used(i, evaluator, &done);
+            let range = self.ranges[i].clone();
+            let width = if backward { range.len() } else { 0 };
+            let own = part.offset - range.start;
+            let per_row = part.samples_per_row;
+            let mut samples = Vec::with_capacity(rows * per_row);
+            let mut row_derivatives = vec![0.0; rows * width];
+            let mut sample_derivatives = if self.used_by_trunk[i] {
+                vec![0.0; rows * per_row * width]
+            } else {
+                Vec::new()
+            };
+            let mut gradient = vec![0.0; width];
+            evaluator
+                .run(&part.constants_with(parameters), pass, |block| {
+                    if backward {
+                        // The derivatives with respect to each use of each
+                        // earlier trunk expression.
+                        let uses: Vec<Vec<&[f64]>> = self.trunk_uses[i]
+                            .iter()
+                            .map(|used| {
+                                used.ids
+                                    .iter()
+                                    .filter_map(|id| block.sensitivities(*id))
+                                    .collect()
+                            })
+                            .collect();
+                        for sample in 0..block.len() {
+                            let position = block.first_sample() + sample;
+                            let row = position / per_row;
+                            gradient.fill(0.0);
+                            add_derivatives(part, block, sample, &mut buffer, &mut gradient[own..]);
+                            self.trunk_uses[i]
+                                .iter()
+                                .zip(&uses)
+                                .for_each(|(used, columns)| {
+                                    let through: f64 =
+                                        columns.iter().map(|column| column[sample]).sum();
+                                    let state = &done[used.index];
+                                    let used_range = &self.ranges[used.index];
+                                    let used_width = used_range.len();
+                                    // The derivatives of the used value for
+                                    // this sample. A value of the row level
+                                    // has the derivatives of its row.
+                                    let derivatives = match self.levels[used.index] {
+                                        Level::Slot => {
+                                            &state.sample_derivatives
+                                                [position * used_width..(position + 1) * used_width]
+                                        }
+                                        Level::Row => {
+                                            &state.row_derivatives
+                                                [row * used_width..(row + 1) * used_width]
+                                        }
+                                    };
+                                    gradient[used_range.start - range.start..]
+                                        .iter_mut()
+                                        .zip(derivatives)
+                                        .for_each(|(g, d)| *g += through * d);
+                                });
+                            // The derivative of a slot sum is the sum of
+                            // the derivatives of the samples of the row.
+                            row_derivatives[row * width..(row + 1) * width]
+                                .iter_mut()
+                                .zip(&gradient)
+                                .for_each(|(sum, g)| *sum += g);
+                            if self.used_by_trunk[i] {
+                                sample_derivatives[position * width..(position + 1) * width]
+                                    .copy_from_slice(&gradient);
+                            }
+                        }
+                    }
+                    samples.extend((0..block.len()).map_while(|sample| block.root(sample)));
+                })
+                .expect("the part has a value for each constant");
+            if samples.len() != rows * per_row {
+                return None;
+            }
+            let row_values = if per_row == 1 {
+                samples.clone()
+            } else {
+                samples
+                    .chunks(per_row)
+                    .map(|row| row.iter().sum())
+                    .collect()
+            };
+            done.push(TrunkState {
+                samples,
+                rows: row_values,
+                row_derivatives,
+                sample_derivatives,
+            });
+        }
+        Some(done)
     }
 
     /// Returns the loss and the normal equations at the parameters, or
@@ -305,34 +533,8 @@ impl<'a> Problem<'a> {
         evaluators: &mut Evaluators<'_>,
         parameters: &[f64],
     ) -> Option<Linearisation> {
-        let rows = self.evaluation.inputs().sample_count();
         let mut buffer = Vec::new();
-        // The value of each trunk expression for each row, and its
-        // derivatives with respect to the parameters of the trunk
-        // expression, row by row.
-        let trunk: Vec<(Vec<f64>, Vec<f64>)> = self
-            .trunk
-            .iter()
-            .zip(&mut evaluators.trunk)
-            .map(|(part, evaluator)| {
-                let width = part.fittable.len();
-                let mut samples = Vec::with_capacity(rows * part.samples_per_row);
-                let mut derivatives = vec![0.0; rows * width];
-                evaluator
-                    .run(&part.constants_with(parameters), Pass::Backward, |block| {
-                        (0..block.len()).for_each(|sample| {
-                            // The derivative of a slot sum is the sum of
-                            // the derivatives of the samples of the row.
-                            let row = (block.first_sample() + sample) / part.samples_per_row;
-                            let out = &mut derivatives[row * width..(row + 1) * width];
-                            add_derivatives(part, block, sample, &mut buffer, out);
-                        });
-                        samples.extend((0..block.len()).map_while(|sample| block.root(sample)));
-                    })
-                    .expect("the part has a value for each constant");
-                Some((part.row_values(samples, rows)?, derivatives))
-            })
-            .collect::<Option<Vec<_>>>()?;
+        let trunk = self.trunk_states(&mut evaluators.trunk, parameters, Pass::Backward)?;
         let mut result = Linearisation {
             loss: 0.0,
             jtj: vec![vec![0.0; self.count]; self.count],
@@ -340,7 +542,7 @@ impl<'a> Problem<'a> {
         };
         let mut gradient = vec![0.0; self.count];
         for (k, (part, evaluator)) in self.outputs.iter().zip(&mut evaluators.outputs).enumerate() {
-            self.set_trunk(k, evaluator, trunk.iter().map(|(values, _)| &values[..]));
+            self.set_trunk(k, evaluator, trunk.iter().map(|state| &state.rows[..]));
             let scale = self.scale(k);
             let own = part.offset..part.offset + part.fittable.len();
             evaluator
@@ -361,14 +563,17 @@ impl<'a> Problem<'a> {
                         let residual = block.residual(row).unwrap_or(f64::NAN);
                         gradient.fill(0.0);
                         add_derivatives(part, block, row, &mut buffer, &mut gradient[own.clone()]);
-                        uses.iter().zip(&self.trunk).zip(&trunk).for_each(
-                            |((columns, trunk_part), (_, derivatives))| {
+                        uses.iter().zip(&self.ranges).zip(&trunk).for_each(
+                            |((columns, range), state)| {
+                                if columns.is_empty() {
+                                    return;
+                                }
                                 let through: f64 = columns.iter().map(|column| column[row]).sum();
-                                let width = trunk_part.fittable.len();
+                                let width = range.len();
                                 let start = (block.first_sample() + row) * width;
-                                gradient[trunk_part.offset..]
+                                gradient[range.clone()]
                                     .iter_mut()
-                                    .zip(&derivatives[start..start + width])
+                                    .zip(&state.row_derivatives[start..start + width])
                                     .for_each(|(g, d)| *g += through * d);
                             },
                         );
@@ -393,28 +598,14 @@ impl<'a> Problem<'a> {
     /// no real value for a row. It is the same value as the loss of
     /// [`Problem::linearise`], without the cost of the derivatives.
     fn loss(&self, evaluators: &mut Evaluators<'_>, parameters: &[f64]) -> Option<f64> {
-        let rows = self.evaluation.inputs().sample_count();
-        let trunk: Vec<Vec<f64>> = self
-            .trunk
-            .iter()
-            .zip(&mut evaluators.trunk)
-            .map(|(part, evaluator)| {
-                let mut samples = Vec::with_capacity(rows * part.samples_per_row);
-                evaluator
-                    .run(&part.constants_with(parameters), Pass::Forward, |block| {
-                        samples.extend((0..block.len()).map_while(|sample| block.root(sample)));
-                    })
-                    .expect("the part has a value for each constant");
-                part.row_values(samples, rows)
-            })
-            .collect::<Option<Vec<_>>>()?;
+        let trunk = self.trunk_states(&mut evaluators.trunk, parameters, Pass::Forward)?;
         let loss = self
             .outputs
             .iter()
             .zip(&mut evaluators.outputs)
             .enumerate()
             .fold(0.0, |mut loss, (k, (part, evaluator))| {
-                self.set_trunk(k, evaluator, trunk.iter().map(Vec::as_slice));
+                self.set_trunk(k, evaluator, trunk.iter().map(|state| &state.rows[..]));
                 let scale = self.scale(k);
                 evaluator
                     .run(&part.constants_with(parameters), Pass::Forward, |block| {
@@ -499,7 +690,7 @@ pub(crate) fn joint_fit(
     evaluation: &Evaluation,
     limits: FitLimits,
 ) -> Result<Candidate, JointFitError> {
-    let problem = Problem::new(candidate, evaluation);
+    let problem = Problem::new(candidate, evaluation).ok_or(JointFitError::NoValue)?;
     if problem.count == 0 {
         return Err(JointFitError::NoParameters);
     }
@@ -550,6 +741,7 @@ mod tests {
         tolerance: 1e-12,
     };
     use crate::csv::{CsvOptions, read_csv};
+    use crate::evaluate::Invalid;
 
     #[test]
     fn the_two_calculations_of_the_loss_agree() {
@@ -561,7 +753,7 @@ mod tests {
         let evaluation = Evaluation::new(&table);
         let candidate =
             Candidate::parse("t0 = 2x - 3/7\na = t0 * t0\nb = t0 / 3 + x", &table).unwrap();
-        let problem = Problem::new(&candidate, &evaluation);
+        let problem = Problem::new(&candidate, &evaluation).unwrap();
         let mut evaluators = problem.evaluators();
         let parameters = problem.parameters();
         assert_eq!(
@@ -589,6 +781,49 @@ mod tests {
         let fitted = joint_fit(&start, &evaluation, STRICT).unwrap();
         let loss = evaluation.loss(&fitted).unwrap().total();
         assert!(loss < 1e-12, "{fitted} has the loss {loss}");
+    }
+
+    #[test]
+    fn recovers_the_constants_of_an_expression_that_a_slot_sum_uses() {
+        let table = crate::table::slot_table(60);
+        let evaluation = Evaluation::new(&table);
+        let start = Candidate::parse(
+            "t0 = el[B: 1, A: 3/2] * (r - 1/2)\nt1 = 3/4 * t0 * u\ny = t1 + x / 4",
+            &table,
+        )
+        .unwrap()
+        .try_map(|node| {
+            let mut node = node.clone();
+            minicas::core::ast::fold(&mut node).ok().map(|()| node)
+        })
+        .unwrap();
+        let problem = Problem::new(&start, &evaluation).unwrap();
+        let mut evaluators = problem.evaluators();
+        let parameters = problem.parameters();
+        assert_eq!(
+            problem.loss(&mut evaluators, &parameters),
+            problem
+                .linearise(&mut evaluators, &parameters)
+                .map(|l| l.loss)
+        );
+        let fitted = joint_fit(&start, &evaluation, STRICT).unwrap();
+        let loss = evaluation.loss(&fitted).unwrap().total();
+        assert!(loss < 1e-12, "{fitted} has the loss {loss}");
+    }
+
+    #[test]
+    fn a_trunk_that_is_not_valid_is_an_error() {
+        let table = crate::table::slot_table(20);
+        let evaluation = Evaluation::new(&table);
+        let valid = Candidate::parse("t0 = r\nt1 = t0 * u\ny = t1 + x / 4", &table).unwrap();
+        // `t1` is now of the row level, and it uses `t0`.
+        let changed = valid.with_trunk(0, "x".parse().unwrap());
+        let changed = changed.with_trunk(1, "t0 * 2".parse().unwrap());
+        assert_eq!(
+            joint_fit(&changed, &evaluation, STRICT),
+            Err(JointFitError::NoValue)
+        );
+        assert_eq!(evaluation.loss(&changed), Err(Invalid::TrunkUse));
     }
 
     #[test]

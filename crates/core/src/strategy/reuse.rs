@@ -84,7 +84,8 @@ pub(super) fn propose(
     let rows: Vec<usize> = sampled_rows(inputs.sample_count()).collect();
     let shared_values = ctx
         .evaluation
-        .trunk_values(&trunk[shared])
+        .trunk_values(&trunk)?
+        .rows(shared)
         .into_iter()
         .collect::<Option<Vec<f64>>>()?;
     // A batch of the inputs and the shared values gives the values of a

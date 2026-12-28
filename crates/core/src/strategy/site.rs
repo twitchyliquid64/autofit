@@ -9,7 +9,7 @@ use rand::seq::IndexedRandom;
 
 use super::Offspring;
 use crate::candidate::{Candidate, Scored, trunk_name};
-use crate::evaluate::{Evaluation, values};
+use crate::evaluate::{Evaluation, Level, trunk_levels, values};
 use crate::rng::SearchRng;
 use crate::table::Table;
 
@@ -36,19 +36,18 @@ impl Site {
             .expect("a candidate has at least one output")
     }
 
-    /// Returns each output, then each trunk expression that is not a slot
-    /// sum. The batch of a slot sum has one sample for each slot and no
-    /// targets, so the strategies that change a site do not apply to it.
-    pub(super) fn all<'a>(
-        candidate: &'a Candidate,
-        table: &'a Table,
-    ) -> impl Iterator<Item = Self> + use<'a> {
+    /// Returns each output, then each trunk expression of the row level.
+    /// The batch of an expression of the slot level has one sample for
+    /// each slot and no targets, so the strategies that change a site do
+    /// not apply to it. A candidate with a trunk that is not valid has
+    /// only its outputs.
+    pub(super) fn all(candidate: &Candidate, table: &Table) -> impl Iterator<Item = Self> + use<> {
+        let levels = trunk_levels(candidate.trunk(), table).unwrap_or_default();
         (0..candidate.outputs().len()).map(Self::Output).chain(
-            candidate
-                .trunk()
-                .iter()
+            levels
+                .into_iter()
                 .enumerate()
-                .filter(|(_, node)| !table.uses_stem(node))
+                .filter(|(_, level)| *level == Level::Row)
                 .map(|(index, _)| Self::Trunk(index)),
         )
     }

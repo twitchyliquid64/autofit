@@ -70,6 +70,23 @@ For the row above, `t0` is `310 * (1.09 - 1.1) * 1.00 + 310 * (1.09 - 1.1)
 * -0.25 + 450 * (1.41 - 1.1) * -0.39`. One small expression thus applies to
 every slot, and the search does not have to find it again for each slot.
 
+A trunk expression that uses a stem can also use the trunk expressions
+before it. There, the name of an earlier slot sum means its value for the
+slot, not the sum. Several outputs can thus share one function of a slot:
+
+```
+t0 = el[H: 310, C: 420, O: 450] * (r - 1.1)
+t1 = t0 * ux
+t2 = t0 * uy
+fx = t1 + 12
+fy = t2 - 3
+```
+
+`t1` is the sum over the slots of `t0 * ux` and `t2` is the sum of `t0 *
+uy`. An output that uses `t0` gets the sum of `t0` over the slots. The
+strategy that proposes such a shared expression is off by default. Turn
+it on with `--weight shared-slots=1`.
+
 - The slot columns of the stem `r` are `r1`, `r2`, ... up to the first
   number with no column. Every stem must have the same number of slots.
 - The columns of one stem are all real or all category columns. A
@@ -81,6 +98,8 @@ every slot, and the search does not have to find it again for each slot.
   `r1`. Only a trunk expression can use a stem.
 - A slot sum can also use the columns that are not slot columns, such as
   `el0`.
+- A trunk expression that uses no stem and no slot sum cannot use a trunk
+  expression.
 - Give the same `--slots` to `autofit eval` and to a search that continues
   from a checkpoint.
 
@@ -95,7 +114,7 @@ model adapts to the noise in the data. The same
 A model file has one line `name = expression` for each output. Lines
 `t0 = ...`, `t1 = ...` before the outputs are trunk expressions that the
 outputs share. With `--slots`, a trunk expression that uses a stem is a
-slot sum.
+slot sum, and it can use the trunk expressions before it.
 
 ## How it works
 

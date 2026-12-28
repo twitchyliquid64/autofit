@@ -109,11 +109,16 @@ pub enum StrategyKind {
     /// the table, added over the slots of each row. The strategy applies
     /// only to a table with slots.
     Slots,
+    /// Add one trunk expression of the slot level, and the sum of it over
+    /// the slots, with a stem as a factor, to two or more outputs. The
+    /// strategy applies only to a table with slots and two or more
+    /// outputs.
+    SharedSlots,
 }
 
 impl StrategyKind {
     /// Every kind, in a fixed order.
-    pub const ALL: [StrategyKind; 20] = [
+    pub const ALL: [StrategyKind; 21] = [
         Self::Fit,
         Self::Thresholds,
         Self::Prune,
@@ -134,6 +139,7 @@ impl StrategyKind {
         Self::Reuse,
         Self::Geometry,
         Self::Slots,
+        Self::SharedSlots,
     ];
 
     /// Returns the name of the kind, as the command line writes it.
@@ -159,6 +165,7 @@ impl StrategyKind {
             Self::Reuse => "reuse",
             Self::Geometry => "geometry",
             Self::Slots => "slots",
+            Self::SharedSlots => "shared-slots",
         }
     }
 
@@ -186,6 +193,9 @@ impl StrategyKind {
             Self::Geometry => 0.5,
             // The strategy applies only to a table with slots.
             Self::Slots => 1.0,
+            // The strategy did not decrease the test loss on the table of
+            // molecular forces (`EXPERIMENTS.md`), so it is off.
+            Self::SharedSlots => 0.0,
             // With a larger weight, approximations with two pieces can fill
             // the population.
             Self::Pieces => 0.2,
@@ -527,6 +537,7 @@ pub(crate) fn propose(
         StrategyKind::Reuse => reuse::propose(member, ctx, rng).map(one),
         StrategyKind::Geometry => geometry::propose(member, ctx, rng),
         StrategyKind::Slots => slots::propose(member, output(rng), ctx, rng).map(one),
+        StrategyKind::SharedSlots => slots::propose_shared(member, ctx, rng).map(one),
     };
     proposed.unwrap_or_default()
 }

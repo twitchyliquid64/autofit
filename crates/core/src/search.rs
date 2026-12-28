@@ -286,6 +286,7 @@ impl Search {
             // weight of 0, a search on a table with no slots draws the
             // same strategies as it did before the strategy existed.
             options.strategy.weights.set(StrategyKind::Slots, 0.0);
+            options.strategy.weights.set(StrategyKind::SharedSlots, 0.0);
         }
         if !options.strategy.weights.is_valid() {
             return Err(SearchError::InvalidWeights);
@@ -690,6 +691,33 @@ mod tests {
         // y = 0.5 * x + the sum over 3 slots of a[el] * (r - 1) * u.
         let table = crate::table::slot_table(120);
         let mut search = search(&table, 40);
+        (0..30).for_each(|_| {
+            search.round();
+        });
+        assert!(
+            search.best().loss().total() < 1e-6,
+            "best: {} with loss {}",
+            search.best().candidate(),
+            search.best().loss().total()
+        );
+    }
+
+    #[test]
+    fn finds_a_slot_expression_that_two_outputs_share() {
+        // fa is the sum of g * ux and fb is the sum of g * uy, with
+        // g = a[el] * (r - 1).
+        let table = crate::table::shared_slot_table(120);
+        let mut options = SearchOptions {
+            population: PopulationOptions {
+                capacity: 40,
+                ..PopulationOptions::default()
+            },
+            seed: 1,
+            ..SearchOptions::default()
+        };
+        options.strategy.weights.set(StrategyKind::SharedSlots, 1.0);
+        let mut search =
+            Search::new(&table, Box::new(NodeCountPenalty::default()), options).unwrap();
         (0..30).for_each(|_| {
             search.round();
         });

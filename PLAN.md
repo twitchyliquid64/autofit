@@ -126,7 +126,7 @@ crates/core/src/
     waves.rs      a polynomial plus sines of a column, a shape
     remainders.rs a polynomial plus terms of a remainder, a shape
     crossover.rs trunk.rs similar.rs reuse.rs geometry.rs
-    slots.rs      adds a slot sum to an output
+    slots.rs      adds a slot sum to an output, or a shared slot expression
   benches/round.rs                one round on a 1000-row table
   examples/recovery_report.rs     the recovery rate of each problem
   examples/profile.rs             where a search spends its time
@@ -192,6 +192,29 @@ for a row is the sum of its values for each slot of the row
 (`Evaluation::trunk_values`). It can use the stems and the input columns.
 An output cannot use a stem. The model text has no mark for a slot sum:
 the table decides.
+
+A trunk expression has a level (`trunk_levels`). It is of the slot level
+if it uses a stem, or an earlier trunk expression of the slot level. A
+trunk expression of the slot level can use each earlier trunk expression.
+There, an earlier expression of the slot level means its value for the
+slot, and an earlier expression of the row level has the same value for
+each slot of the row. A trunk expression of the row level cannot use a
+trunk expression. Several outputs can thus share one function of a slot:
+
+```
+t0 = el[H: 310, C: 420, O: 450] * (r - 1.1)
+t1 = t0 * ux
+t2 = t0 * uy
+```
+
+The batch of a trunk expression that uses earlier ones is the slot batch
+with one more column for each of them. A sample with no value in a used
+expression has no value. `Candidate::new` refuses a trunk that is not
+valid. A strategy can still make one from a valid candidate (an edit can
+remove the last stem of an expression that uses the trunk). The
+evaluation then returns `Invalid::TrunkUse` and the candidate is dropped.
+`drop_unused_trunk` keeps a trunk expression that a used trunk expression
+uses.
 
 ```
 t0 = el[H: 310, C: 420, O: 450] * (r - 1.1) * ux
@@ -290,9 +313,9 @@ proportion to the weights, so every minicas function works on a trunk
 expression without change. `finish` calculates the true loss, so a wrong
 target costs time but does not give a wrong score.
 
-A slot sum is not a site (`Site::all`). Its batch has one sample for each
-slot, and the targets are known only for the sum over the slots.
-`Mutation`, `Slots` and the joint fit change a slot sum.
+A trunk expression of the slot level is not a site (`Site::all`). Its
+batch has one sample for each slot, and the targets are known only for
+the sum over the slots. `Mutation`, `Slots`, `SharedSlots` and the joint fit make or change it.
 
 | Kind | Weight | What it does |
 |---|---|---|
@@ -309,7 +332,7 @@ slot, and the targets are known only for the sum over the slots.
 | `Linearize` | 0.3 | Replaces a nonlinear operation with a linear function of an operand, if their squared correlation is at least 0.9. |
 | `Step` | 0.3 | Replaces nested `min` and `max` with a condition, if it explains at least 90% of their variance. |
 | `Snap` | 1 | `snap_constants`. The post-processing fits again, so a snapped constant stays only where the data fits it exactly. |
-| `Mutation` | 4 | One random edit (below) of an output. If the candidate has a slot sum, half of the uses edit a random slot sum. The variables of that edit are the stems and the input columns that are not slot columns. |
+| `Mutation` | 4 | One random edit (below) of an output. If the candidate has a trunk expression of the slot level, half of the uses edit a random one. The variables of that edit are the stems, the input columns that are not slot columns, and the earlier trunk expressions. |
 | `Crossover` | 1 | Replaces a random subtree with a subtree of the same output of another member. |
 | `Hoist` | 0.2 | Moves a subexpression of at least 3 nodes whose structure occurs twice into a new trunk expression. Each occurrence becomes `scale * t + offset`. |
 | `Share` | 0.2 | Replaces output subexpressions whose values have a squared correlation of at least 0.9999 with `scale * t + offset`, for one trunk expression `t`. |
@@ -317,6 +340,7 @@ slot, and the targets are known only for the sum over the slots.
 | `Geometry` | 0.5 | For a table with points (columns such as `x1`, `y1`, `z1`): adds a distance, a norm or a dot product to the trunk, and a power of it to an output. Also a shared power `u = pow(c / t, m)` and `a0 + b * (u^2 + p * u)`, the form of the Lennard-Jones potential. |
 
 | `Slots` | 1 | For a table with slots: adds a slot sum to an output. Fits each shape `c * f(s) * w` to the residuals by linear least squares. `c` is a constant, an embedding over a category stem, or an embedding over a category column of the row and a category stem. `f(s)` is `a`, `a * s`, `a / s`, `a + b * s` or `a + b / s` for a real stem `s`. `w` is 1 or a second real stem. Chooses one shape at random, with the weight `gain / (1 - gain + 0.01)`, where `gain` is the part of the squared residuals that the shape removes. |
+| `SharedSlots` | 0 | Off by default: it did not help on the table of molecular forces (`EXPERIMENTS.md`). For a table with slots and two or more outputs: adds one trunk expression `g = c * f(s)` of the forms of `Slots` and, for two or more of at most 4 random outputs, the sum of `g * w`. For each `g` and each assignment of a `w` or of no sum to each output, one least squares fit on at most 1000 rows gives the coefficients of `g` from the residuals of all the outputs, each divided by the variance of its output. The choice has the weight of `Slots`. |
 
 The weights are in one table, `StrategyKind::default_weight`. A weight of 0
 turns a strategy off, and `--weight kind=w` changes one. A member draws its
@@ -600,6 +624,16 @@ the sum of the values of its samples, and the derivative with respect to
 a constant is the sum of the derivatives of its samples. One constant of
 a slot sum is one parameter, so the slots cannot get different constants.
 
+A constant of a trunk expression changes each later trunk expression that
+uses it. The fit keeps, for each trunk expression, the derivatives of the
+value of each row with respect to its own parameters and the parameters
+of each expression that it uses. An expression of the slot level that a
+later expression uses also keeps the derivatives of each sample. The
+evaluator of the later expression gives the derivative with respect to
+each use (`BlockEvaluator::with_sensitivities`), and the chain rule gives
+the derivatives of the sample. A trunk expression that uses no other has
+only its own parameters, as before.
+
 ## 7. The search (`search.rs`)
 
 ### Initial population
@@ -761,9 +795,12 @@ autofit completions <shell>
 - After the cancellation step and the subsample, the largest costs are the
   fit and the exact arithmetic of the simplification.
 - Slot sums (sections 4 and 6), the next steps:
-  - One expression that several slot sums share, so that `f1`, `f2` and
-    `f3` use one function of the element and the distance with `ux`, `uy`
-    and `uz`. A trunk expression cannot use another trunk expression now.
+  - An expression that several slot sums share. The model, the evaluation
+    and the joint fit have it. `SharedSlots` makes one, but it is off: the
+    search then gets a smaller model with a better score and a worse test
+    loss in the same time. Open: the search stops early with a shared
+    expression, because no site strategy changes it. `Hoist` and `Share`
+    could also move a common factor of two slot sums into one.
   - A weight column for each slot (0 or 1), for a table where the number
     of neighbours changes from row to row.
   - A sum over pairs of slots, for the terms that depend on the angle

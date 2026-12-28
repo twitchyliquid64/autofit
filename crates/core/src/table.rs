@@ -287,6 +287,11 @@ impl Table {
     /// The slot columns stay input columns of the table. An empty list of
     /// stems gives a table with no slots.
     ///
+    /// A trunk expression of a candidate that uses a stem has one value
+    /// for each slot of each row. An output that uses the trunk expression
+    /// gets the sum of the values of the slots of the row. A later trunk
+    /// expression that uses a stem can use the value of the slot.
+    ///
     /// # Errors
     ///
     /// Returns [`TableError::InvalidName`] if a stem is not a valid name,
@@ -413,6 +418,14 @@ impl Table {
     /// each stem, with the value of the slot, and a column for each input
     /// column, with the value of the row.
     pub(crate) fn slot_batch(&self) -> Option<Batch> {
+        self.slot_batch_with(&[])
+    }
+
+    /// Returns the batch of [`Table::slot_batch`] with the `extra` real
+    /// columns, or `None` if the table has no slots. An extra column has
+    /// one finite value for each sample, and a name that no column of the
+    /// batch has.
+    pub(crate) fn slot_batch_with(&self, extra: &[(String, Vec<f64>)]) -> Option<Batch> {
         let slots = self.slot_count()?;
         let real = |index: usize| match &self.inputs[index].values {
             Values::Real(values) => values.as_slice(),
@@ -439,7 +452,8 @@ impl Table {
                             .collect();
                         (stem.name.clone(), values)
                     }),
-            );
+            )
+            .chain(extra.iter().cloned());
         let batch = Batch::new(reals).expect("the columns are finite and have distinct names");
         let batch = self
             .inputs
@@ -712,6 +726,54 @@ pub(crate) fn slot_table(rows: usize) -> Table {
         ..CsvOptions::default()
     };
     read_csv(text.as_bytes(), &options).unwrap()
+}
+
+/// Returns a table with 3 slots and 2 outputs for tests. The stems are
+/// `el` (the categories `A` and `B`), `r`, `ux` and `uy`. The outputs are
+/// `fa`, the sum over the slots of `g * ux`, and `fb`, the sum of `g *
+/// uy`, where `g = a * (r - 1)` and `a` is 2 for `A` and 3 for `B`.
+#[cfg(test)]
+pub(crate) fn shared_slot_table(rows: usize) -> Table {
+    use crate::csv::{CsvOptions, read_csv};
+
+    // A value between 0 and 1 that changes with each index.
+    let value = |i: usize| (i * 37 % 101) as f64 / 101.0;
+    let lines: Vec<String> = (0..rows)
+        .map(|row| {
+            let slots: Vec<(&str, f64, f64, f64)> = (0..3)
+                .map(|slot| {
+                    let i = 3 * row + slot;
+                    let el = if (i * 7 + row) % 3 == 0 { "B" } else { "A" };
+                    let r = 0.5 + 2.0 * value(i);
+                    (
+                        el,
+                        r,
+                        2.0 * value(i + 50) - 1.0,
+                        2.0 * value(2 * i + 7) - 1.0,
+                    )
+                })
+                .collect();
+            let g = |el: &str, r: f64| if el == "A" { 2.0 } else { 3.0 } * (r - 1.0);
+            let fa: f64 = slots.iter().map(|(el, r, ux, _)| g(el, *r) * ux).sum();
+            let fb: f64 = slots.iter().map(|(el, r, _, uy)| g(el, *r) * uy).sum();
+            let cells: Vec<String> = slots
+                .iter()
+                .map(|(el, r, ux, uy)| format!("{el},{r},{ux},{uy}"))
+                .collect();
+            format!("{},{fa},{fb}", cells.join(","))
+        })
+        .collect();
+    let header = "el1,r1,ux1,uy1,el2,r2,ux2,uy2,el3,r3,ux3,uy3,fa,fb";
+    let options = CsvOptions {
+        outputs: vec!["fa".to_string(), "fb".to_string()],
+        slots: ["el", "r", "ux", "uy"].map(String::from).to_vec(),
+        ..CsvOptions::default()
+    };
+    read_csv(
+        format!("{header}\n{}", lines.join("\n")).as_bytes(),
+        &options,
+    )
+    .unwrap()
 }
 
 #[cfg(test)]

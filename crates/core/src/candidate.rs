@@ -9,7 +9,7 @@ use minicas::core::ast::Node;
 
 use crate::analysis::Analysis;
 use crate::error::ModelError;
-use crate::evaluate::{Evaluated, Loss};
+use crate::evaluate::{Evaluated, Level, Loss, trunk_levels};
 use crate::expr::node_count;
 use crate::identity::CandidateSignature;
 use crate::objective::Objective;
@@ -69,7 +69,9 @@ impl Model {
     /// Returns an error if an expression of the model uses a variable that
     /// is not an input of the table, or uses an input with the wrong type.
     /// A trunk expression can use the inputs and the stems of the table.
-    /// An output can use the inputs and the trunk expressions.
+    /// A trunk expression of the slot level can also use the earlier trunk
+    /// expressions. An output can use the inputs and
+    /// the trunk expressions.
     ///
     /// # Errors
     ///
@@ -79,7 +81,14 @@ impl Model {
         self.trunk
             .iter()
             .enumerate()
-            .map(|(i, node)| (trunk_name(i), node, Scope::Trunk))
+            .map(|(i, node)| {
+                // A trunk expression that is not of the slot level, or
+                // that is not valid, can use no trunk expression.
+                let usable = trunk_levels(&self.trunk[..=i], table)
+                    .filter(|levels| levels[i] == Level::Slot)
+                    .map_or(0, |_| i);
+                (trunk_name(i), node, Scope::Trunk(usable))
+            })
             .chain(
                 self.outputs
                     .iter()
@@ -93,8 +102,9 @@ impl Model {
 /// columns of the table.
 #[derive(Debug, Clone, Copy)]
 enum Scope {
-    /// A trunk expression can use the stems of the table.
-    Trunk,
+    /// A trunk expression can use the stems of the table, and the trunk
+    /// expressions with an index below the count.
+    Trunk(usize),
     /// An output can use the trunk expressions with an index below the
     /// count.
     Output(usize),
@@ -110,13 +120,12 @@ fn check_expression(
     scope: Scope,
 ) -> Result<(), ModelError> {
     let trunk_count = match scope {
-        Scope::Trunk => 0,
-        Scope::Output(count) => count,
+        Scope::Trunk(count) | Scope::Output(count) => count,
     };
     // The values of a stem: `Some(None)` for a real stem and
     // `Some(Some(ty))` for a category stem.
     let stem = |name: &str| match scope {
-        Scope::Trunk => table
+        Scope::Trunk(_) => table
             .stems()
             .iter()
             .find(|stem| stem.name() == name)
@@ -261,8 +270,10 @@ impl fmt::Display for Model {
 /// for each output column of a table, in the order of the table.
 ///
 /// The constructor checks the candidate against the table. A trunk
-/// expression uses only input columns. An output uses only input columns
-/// and the names of the trunk expressions.
+/// expression uses only input columns, and the stems of a table with
+/// slots. A trunk expression that uses a stem can also use the earlier
+/// trunk expressions. An output uses only input columns and the names of
+/// the trunk expressions.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Candidate {
     trunk: Vec<Node>,

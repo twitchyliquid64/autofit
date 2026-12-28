@@ -24,13 +24,24 @@ use crate::finish::{shorten_constants, simplify};
 const MAX_SIMPLIFIED_NODES: usize = 100;
 
 /// Returns the expression with each use of a trunk expression replaced by
-/// the expression.
+/// the expression. A trunk expression that uses earlier trunk expressions
+/// has them replaced first.
 pub(crate) fn inline_trunk(node: &Node, trunk: &[Node]) -> Node {
     let names: Vec<String> = (0..trunk.len()).map(trunk_name).collect();
-    substitute(node, |name| {
-        let index = names.iter().position(|used| used == name)?;
-        Some(trunk[index].clone())
-    })
+    let inline = |node: &Node, inlined: &[Node]| {
+        substitute(node, |name| {
+            let index = names.iter().position(|used| used == name)?;
+            inlined.get(index).cloned()
+        })
+    };
+    let inlined = trunk
+        .iter()
+        .fold(Vec::with_capacity(trunk.len()), |mut inlined, node| {
+            let next = inline(node, &inlined);
+            inlined.push(next);
+            inlined
+        });
+    inline(node, &inlined)
 }
 
 /// Returns the outputs of the candidate with each use of a trunk

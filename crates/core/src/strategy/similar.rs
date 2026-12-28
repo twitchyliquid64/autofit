@@ -252,12 +252,10 @@ pub(super) fn share(
         .collect();
     let mut by_size: Vec<&Occurrence<'_>> = found.iter().collect();
     by_size.sort_by_key(|o| std::cmp::Reverse(o.span.len()));
-    let trunk: Vec<(String, Profile)> = candidate
-        .trunk()
-        .iter()
-        .enumerate()
-        .filter_map(|(i, node)| {
-            let column = ctx.evaluation.trunk_values(node);
+    let trunk_values = ctx.evaluation.trunk_values(candidate.trunk())?;
+    let trunk: Vec<(String, Profile)> = (0..candidate.trunk().len())
+        .filter_map(|i| {
+            let column = trunk_values.rows(i);
             let sampled = sampled_rows(column.len())
                 .map(|row| column[row])
                 .collect::<Option<Vec<f64>>>()?;

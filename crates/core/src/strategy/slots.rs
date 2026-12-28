@@ -1,13 +1,25 @@
-//! The `Slots` strategy: adds a slot sum to an output.
+//! The `Slots` strategy adds a slot sum to an output. The `SharedSlots`
+//! strategy adds one expression of the slot level with a slot sum for each
+//! of several outputs.
 //!
 //! A slot sum is a trunk expression that uses the stems of the table. Its
 //! value for a row is the sum of its values for each slot of the row. The
 //! strategy fits slot sums of a few simple forms to the residuals of an
 //! output by linear least squares, and adds one of them to the output.
+//!
+//! The outputs of a table often use one function of a slot with different
+//! factors, as the components of a force use one function of the distance
+//! with the components of a direction. For a table with two or more
+//! outputs, `SharedSlots` fits one shared expression `g` and the sums of
+//! `g * w` for a stem `w` of each output, to the residuals of all the
+//! outputs together.
 
 use minicas::core::EnumTy;
 use minicas::core::ast::{Binary, Embed, Node};
 
+use rand::seq::SliceRandom;
+
+use super::sample::{select, spaced_rows};
 use super::{Context, pick_index};
 use crate::candidate::{Candidate, Scored, trunk_name};
 use crate::expr::constant;
@@ -111,6 +123,7 @@ struct Selector<'a> {
 
 /// The form of a slot sum: `coefficients(selectors) applied to form(of) *
 /// weight`, added over the slots.
+#[derive(Clone)]
 struct Shape<'a> {
     /// The category selectors of the coefficients, outermost first.
     selectors: Vec<&'a Selector<'a>>,
@@ -127,23 +140,23 @@ impl Shape<'_> {
         self.selectors.iter().map(|s| s.ty.len()).product()
     }
 
-    /// Returns the value of each feature for each row. The feature of a
-    /// group of variants and a basis function is the sum over the slots
-    /// with that group of the basis function times the weight. The order
-    /// is each group, and for each group each basis function.
-    fn features(&self, rows: usize, slots: usize) -> Vec<Vec<f64>> {
+    /// Returns the value of each feature for each of the rows. The feature
+    /// of a group of variants and a basis function is the sum over the
+    /// slots with that group of the basis function times the weight. The
+    /// order is each group, and for each group each basis function.
+    fn features(&self, rows: &[usize], slots: usize) -> Vec<Vec<f64>> {
         let basis = self.form.basis();
-        let mut features = vec![vec![0.0; rows]; self.groups() * basis.len()];
+        let mut features = vec![vec![0.0; rows.len()]; self.groups() * basis.len()];
         for slot in 0..slots {
-            for row in 0..rows {
+            for (position, row) in rows.iter().enumerate() {
                 let group = self
                     .selectors
                     .iter()
-                    .fold(0, |group, s| group * s.ty.len() + s.slots[slot][row]);
-                let weight = self.weight.map_or(1.0, |w| w.slots[slot][row]);
-                let of = self.of.map_or(1.0, |s| s.slots[slot][row]);
+                    .fold(0, |group, s| group * s.ty.len() + s.slots[slot][*row]);
+                let weight = self.weight.map_or(1.0, |w| w.slots[slot][*row]);
+                let of = self.of.map_or(1.0, |s| s.slots[slot][*row]);
                 basis.iter().enumerate().for_each(|(b, function)| {
-                    features[group * basis.len() + b][row] += function(of) * weight;
+                    features[group * basis.len() + b][position] += function(of) * weight;
                 });
             }
         }
@@ -186,13 +199,19 @@ fn embedding(selectors: &[&Selector<'_>], entry: &dyn Fn(usize) -> Node) -> Opti
         .map(Node::from)
 }
 
-/// Returns the coefficients of the least squares fit of the features to
-/// the targets, and the part of the squared targets that the fit removes.
-fn fit(features: &[Vec<f64>], targets: &[f64], squares: f64) -> Option<(Vec<f64>, f64)> {
-    let products: Vec<Vec<f64>> = features
+/// Returns the sum of the products of each pair of features: the matrix of
+/// the normal equations of a least squares fit.
+fn products(features: &[Vec<f64>]) -> Vec<Vec<f64>> {
+    features
         .iter()
         .map(|a| features.iter().map(|b| dot(a, b)).collect())
-        .collect();
+        .collect()
+}
+
+/// Returns the solution of the normal equations `products * c =
+/// with_targets`, and the part of `squares` that the fit removes.
+/// `squares` is the sum of the squared targets.
+fn solve(products: &[Vec<f64>], with_targets: &[f64], squares: f64) -> Option<(Vec<f64>, f64)> {
     let largest = products
         .iter()
         .enumerate()
@@ -209,10 +228,16 @@ fn fit(features: &[Vec<f64>], targets: &[f64], squares: f64) -> Option<(Vec<f64>
             row
         })
         .collect();
-    let with_targets: Vec<f64> = features.iter().map(|a| dot(a, targets)).collect();
-    let coefficients = solve_cholesky(&damped, &with_targets)?;
-    let gain = dot(&coefficients, &with_targets) / squares;
+    let coefficients = solve_cholesky(&damped, with_targets)?;
+    let gain = dot(&coefficients, with_targets) / squares;
     (gain.is_finite() && coefficients.iter().all(|c| c.is_finite())).then_some((coefficients, gain))
+}
+
+/// Returns the coefficients of the least squares fit of the features to
+/// the targets, and the part of the squared targets that the fit removes.
+fn fit(features: &[Vec<f64>], targets: &[f64], squares: f64) -> Option<(Vec<f64>, f64)> {
+    let with_targets: Vec<f64> = features.iter().map(|a| dot(a, targets)).collect();
+    solve(&products(features), &with_targets, squares)
 }
 
 /// Returns the real stems of the table.
@@ -278,30 +303,22 @@ fn row_selectors(table: &Table) -> Vec<Selector<'_>> {
         .collect()
 }
 
-/// Returns each shape of slot sum for the selections of selectors and the
-/// real stems: each selection, each weight (no stem or one stem) and each
-/// form of each other stem. A form that divides by a stem needs a stem
-/// with no value near zero.
-fn shapes<'a>(
-    selections: &'a [Vec<&'a Selector<'a>>],
-    reals: &'a [RealStem<'a>],
-) -> Vec<Shape<'a>> {
-    let divisible = |stem: &RealStem<'_>| {
-        stem.slots
-            .iter()
-            .all(|values| values.iter().all(|v| v.abs() > MIN_DIVISOR))
-    };
+/// Returns true if no value of the stem is near zero.
+fn divisible(stem: &RealStem<'_>) -> bool {
+    stem.slots
+        .iter()
+        .all(|values| values.iter().all(|v| v.abs() > MIN_DIVISOR))
+}
+
+/// Returns each shape with no weight for the selections of selectors and
+/// the real stems: each selection and each form of each stem. A form that
+/// divides by a stem needs a stem with no value near zero.
+fn bases<'a>(selections: &'a [Vec<&'a Selector<'a>>], reals: &'a [RealStem<'a>]) -> Vec<Shape<'a>> {
     selections
         .iter()
         .flat_map(|selectors| {
-            std::iter::once(None)
-                .chain(reals.iter().map(Some))
-                .map(move |weight| (selectors, weight))
-        })
-        .flat_map(|(selectors, weight)| {
             let with_stem = reals
                 .iter()
-                .filter(move |of| weight.is_none_or(|w| w.name != of.name))
                 .flat_map(|of| Form::WITH_STEM.map(|form| (form, Some(of))));
             std::iter::once((Form::Constant, None))
                 .chain(with_stem)
@@ -309,16 +326,281 @@ fn shapes<'a>(
                     selectors: selectors.clone(),
                     form,
                     of,
-                    weight,
+                    weight: None,
                 })
         })
+        .filter(|shape| !shape.form.divides() || shape.of.is_some_and(divisible))
+        .collect()
+}
+
+/// Returns the shape with each weight: no stem, and each real stem that is
+/// not the stem of the form.
+fn with_weights<'a>(base: &Shape<'a>, reals: &'a [RealStem<'a>]) -> Vec<Shape<'a>> {
+    std::iter::once(None)
+        .chain(reals.iter().map(Some))
+        .filter(|weight| match (weight, base.of) {
+            (Some(weight), Some(of)) => weight.name != of.name,
+            _ => true,
+        })
+        .map(|weight| Shape {
+            weight,
+            ..base.clone()
+        })
+        .collect()
+}
+
+/// Returns each shape of slot sum for the selections of selectors and the
+/// real stems: each shape of [`bases`] with each weight of
+/// [`with_weights`].
+fn shapes<'a>(
+    selections: &'a [Vec<&'a Selector<'a>>],
+    reals: &'a [RealStem<'a>],
+) -> Vec<Shape<'a>> {
+    bases(selections, reals)
+        .iter()
+        .flat_map(|base| with_weights(base, reals))
         // A constant with no selector and no weight has the same value for
         // each row.
         .filter(|shape| {
             !(shape.form == Form::Constant && shape.weight.is_none() && shape.selectors.is_empty())
         })
-        .filter(|shape| !shape.form.divides() || shape.of.is_some_and(divisible))
         .collect()
+}
+
+/// Returns the selections of selectors for the coefficients of a slot sum:
+/// no selector, each stem selector, and each row selector with each stem
+/// selector.
+fn selections<'a>(
+    stem_selectors: &'a [Selector<'a>],
+    row_selectors: &'a [Selector<'a>],
+) -> Vec<Vec<&'a Selector<'a>>> {
+    std::iter::once(Vec::new())
+        .chain(stem_selectors.iter().map(|s| vec![s]))
+        .chain(
+            row_selectors
+                .iter()
+                .flat_map(|row| stem_selectors.iter().map(move |s| vec![row, s])),
+        )
+        .collect()
+}
+
+/// Returns the weight of a fit for the random choice. A fit that removes
+/// almost all of the residuals has a much larger weight than a fit that
+/// removes half of them.
+fn choice_weight(gain: f64) -> f64 {
+    if gain > MIN_GAIN {
+        gain / (1.0 - gain.min(1.0) + REMAINDER_FLOOR)
+    } else {
+        0.0
+    }
+}
+
+/// The largest number of rows that the fit of a shared expression uses.
+const SHARED_ROWS: usize = 1000;
+
+/// The largest number of outputs that get a slot sum of one shared
+/// expression.
+const SHARED_OUTPUTS: usize = 4;
+
+/// The sums of one shape with no weight, for the fit of a shared
+/// expression.
+struct SharedFit<'a> {
+    /// The shape with each weight.
+    options: Vec<Shape<'a>>,
+    /// The products of the features of each option.
+    products: Vec<Vec<Vec<f64>>>,
+    /// For each output and each option, the products of the features and
+    /// the scaled residuals of the output.
+    with_targets: Vec<Vec<Vec<f64>>>,
+}
+
+impl SharedFit<'_> {
+    /// Returns the number of assignments: each output has no slot sum, or
+    /// the slot sum of one option.
+    fn assignments(&self) -> usize {
+        (self.options.len() + 1).pow(self.with_targets.len() as u32)
+    }
+
+    /// Returns the option of each output for the assignment with the
+    /// number `code`, or `None` for an output with no slot sum.
+    fn assignment(&self, code: usize) -> Vec<Option<usize>> {
+        let radix = self.options.len() + 1;
+        (0..self.with_targets.len())
+            .scan(code, |rest, _| {
+                let digit = *rest % radix;
+                *rest /= radix;
+                Some(digit.checked_sub(1))
+            })
+            .collect()
+    }
+
+    /// Returns the coefficients of the shared expression for the
+    /// assignment, and the part of `squares` that the fit removes. Returns
+    /// `None` if fewer than two outputs have a slot sum. `scales` is the
+    /// factor of the squared residuals of each output in the loss.
+    fn solve(&self, code: usize, scales: &[f64], squares: f64) -> Option<(Vec<f64>, f64)> {
+        let assignment = self.assignment(code);
+        if assignment.iter().flatten().count() < 2 {
+            return None;
+        }
+        let width = self.products[0].len();
+        let used = || {
+            assignment
+                .iter()
+                .zip(scales)
+                .enumerate()
+                .filter_map(|(output, (option, scale))| Some((output, (*option)?, *scale)))
+        };
+        let products = used().fold(
+            vec![vec![0.0; width]; width],
+            |mut sum, (_, option, scale)| {
+                sum.iter_mut()
+                    .zip(&self.products[option])
+                    .for_each(|(row, add)| {
+                        row.iter_mut()
+                            .zip(add)
+                            .for_each(|(cell, value)| *cell += scale * value);
+                    });
+                sum
+            },
+        );
+        let with_targets = used().fold(vec![0.0; width], |mut sum, (output, option, scale)| {
+            sum.iter_mut()
+                .zip(&self.with_targets[output][option])
+                .for_each(|(cell, value)| *cell += scale * value);
+            sum
+        });
+        solve(&products, &with_targets, squares)
+    }
+}
+
+/// The `SharedSlots` strategy. Returns the candidate with a new trunk
+/// expression of the slot level, and the sum of it over the slots, with a
+/// stem as a factor, added to two or more outputs. Returns `None` if the
+/// candidate has fewer than two outputs, the trunk has no room or no fit
+/// decreases the residuals.
+///
+/// For each shape with no weight, and for each assignment of a weight or
+/// of no slot sum to each output, one linear least squares fit gives the
+/// coefficients of the shape from the residuals of all the outputs. The
+/// residuals of an output have the scale of the output in the loss. The
+/// strategy chooses one fit at random with the weight of
+/// [`choice_weight`].
+pub(super) fn propose_shared(
+    member: &Scored,
+    ctx: &Context<'_>,
+    rng: &mut SearchRng,
+) -> Option<Candidate> {
+    let candidate = member.candidate();
+    let table = ctx.evaluation.table();
+    let slots = table.slot_count()?;
+    // The outputs that can get a slot sum.
+    let mut outputs: Vec<usize> = (0..candidate.outputs().len()).collect();
+    outputs.shuffle(rng);
+    outputs.truncate(SHARED_OUTPUTS);
+    outputs.sort_unstable();
+    // The shared expression and one slot sum for each output need room.
+    if candidate.trunk().len() + 1 + outputs.len() > ctx.options.max_trunk {
+        return None;
+    }
+    let rows: Vec<usize> = spaced_rows(table.rows(), SHARED_ROWS).collect();
+    let residuals: Vec<Vec<f64>> = outputs
+        .iter()
+        .map(|output| select(member.analysis.residuals(*output), &rows))
+        .collect();
+    let scales: Vec<f64> = outputs
+        .iter()
+        .map(|output| 1.0 / ctx.evaluation.variances()[*output])
+        .collect();
+    let squares: f64 = residuals
+        .iter()
+        .zip(&scales)
+        .map(|(r, scale)| scale * dot(r, r))
+        .sum();
+    if squares.is_nan() || squares <= 0.0 {
+        return None;
+    }
+    let reals = real_stems(table);
+    let stem_selectors: Vec<Selector<'_>> = table
+        .stems()
+        .iter()
+        .filter_map(|stem| stem_selector(table, stem))
+        .collect();
+    let row_selectors = row_selectors(table);
+    let selections = selections(&stem_selectors, &row_selectors);
+    let fits: Vec<SharedFit<'_>> = bases(&selections, &reals)
+        .iter()
+        .map(|base| {
+            let options = with_weights(base, &reals);
+            let features: Vec<Vec<Vec<f64>>> = options
+                .iter()
+                .map(|option| option.features(&rows, slots))
+                .collect();
+            SharedFit {
+                products: features.iter().map(|f| products(f)).collect(),
+                with_targets: residuals
+                    .iter()
+                    .map(|targets| {
+                        features
+                            .iter()
+                            .map(|f| f.iter().map(|feature| dot(feature, targets)).collect())
+                            .collect()
+                    })
+                    .collect(),
+                options,
+            }
+        })
+        .collect();
+    // Each fit: the position of its shape and the number of its assignment.
+    let choices: Vec<(usize, usize)> = fits
+        .iter()
+        .enumerate()
+        .flat_map(|(position, fit)| (0..fit.assignments()).map(move |code| (position, code)))
+        .collect();
+    let weights: Vec<f64> = choices
+        .iter()
+        .map(|(position, code)| {
+            fits[*position]
+                .solve(*code, &scales, squares)
+                .map_or(0.0, |(_, gain)| choice_weight(gain))
+        })
+        .collect();
+    if !weights.iter().any(|weight| *weight > 0.0) {
+        return None;
+    }
+    let (position, code) = choices[pick_index(rng, &weights)?];
+    let fit = &fits[position];
+    let (coefficients, _) = fit.solve(code, &scales, squares)?;
+    // The shared expression is the shape with no weight, which is the
+    // first option.
+    let shared_index = candidate.trunk().len();
+    let shared = Node::var(trunk_name(shared_index));
+    let mut trunk = candidate.trunk_with(fit.options[0].node(&coefficients)?);
+    let mut changed = candidate.outputs().to_vec();
+    // The trunk expression of the sum for each option that an output uses.
+    let mut sums: Vec<(usize, usize)> = Vec::new();
+    for (output, option) in outputs.iter().zip(fit.assignment(code)) {
+        let Some(option) = option else {
+            continue;
+        };
+        let index = match (
+            fit.options[option].weight,
+            sums.iter().find(|(o, _)| *o == option),
+        ) {
+            // With no weight, the output uses the sum of the shared
+            // expression.
+            (None, _) => shared_index,
+            (Some(_), Some((_, index))) => *index,
+            (Some(weight), None) => {
+                trunk.push(Binary::mul(shared.clone(), Node::var(weight.name)).into());
+                sums.push((option, trunk.len() - 1));
+                trunk.len() - 1
+            }
+        };
+        changed[*output] =
+            Binary::add(changed[*output].clone(), Node::var(trunk_name(index))).into();
+    }
+    Some(candidate.with_parts(trunk, changed))
 }
 
 /// Returns the candidate with a new slot sum added to the output, or
@@ -353,31 +635,16 @@ pub(super) fn propose(
         .filter_map(|stem| stem_selector(table, stem))
         .collect();
     let row_selectors = row_selectors(table);
-    // No selector, each stem selector, and each row selector with each
-    // stem selector.
-    let selections: Vec<Vec<&Selector<'_>>> = std::iter::once(Vec::new())
-        .chain(stem_selectors.iter().map(|s| vec![s]))
-        .chain(
-            row_selectors
-                .iter()
-                .flat_map(|row| stem_selectors.iter().map(move |s| vec![row, s])),
-        )
-        .collect();
+    let selections = selections(&stem_selectors, &row_selectors);
     let shapes = shapes(&selections, &reals);
+    let rows: Vec<usize> = (0..table.rows()).collect();
     let fits: Vec<(Vec<f64>, f64)> = shapes
         .iter()
         .map(|shape| {
-            fit(&shape.features(table.rows(), slots), residuals, squares)
-                .filter(|(_, gain)| *gain > MIN_GAIN)
-                .unwrap_or((Vec::new(), 0.0))
+            fit(&shape.features(&rows, slots), residuals, squares).unwrap_or((Vec::new(), 0.0))
         })
         .collect();
-    // A shape that removes almost all of the residuals has a much larger
-    // weight than a shape that removes half of them.
-    let weights: Vec<f64> = fits
-        .iter()
-        .map(|(_, gain)| gain / (1.0 - gain.min(1.0) + REMAINDER_FLOOR))
-        .collect();
+    let weights: Vec<f64> = fits.iter().map(|(_, gain)| choice_weight(*gain)).collect();
     // With no positive weight, `pick_index` gives each index the same
     // probability. No shape decreases the residuals, so the strategy does
     // not apply.
@@ -402,7 +669,7 @@ mod tests {
     use crate::mutate::Variables;
     use crate::objective::NodeCountPenalty;
     use crate::strategy::StrategyOptions;
-    use crate::table::slot_table;
+    use crate::table::{shared_slot_table, slot_table};
 
     /// Returns the result of the strategy for the candidate of the text,
     /// for each of 20 seeds.
@@ -459,6 +726,53 @@ mod tests {
         // The residuals of this candidate are rounding errors.
         let text = "t0 = el[B: 3, A: 2] * (r - 1) * u\ny = t0 + x / 2";
         assert!(propose_all(&slot_table(80), text).is_empty());
+    }
+
+    #[test]
+    fn adds_a_shared_expression_for_two_outputs() {
+        // fa is the sum of g * ux and fb is the sum of g * uy, with
+        // g = a[el] * (r - 1).
+        let table = shared_slot_table(80);
+        let evaluation = Evaluation::new(&table);
+        let objective = NodeCountPenalty::default();
+        let candidate = Candidate::parse("fa = 1/2\nfb = 1/2", &table).unwrap();
+        let member = Scored::new(
+            candidate.clone(),
+            evaluation.evaluate(&candidate).unwrap(),
+            &objective,
+        );
+        let ctx = Context {
+            evaluation: &evaluation,
+            objective: &objective,
+            population: &[],
+            options: &StrategyOptions::default(),
+            variables: &Variables::of(&table),
+        };
+        let results: Vec<Candidate> = (0..20)
+            .filter_map(|seed| propose_shared(&member, &ctx, &mut SearchRng::seed_from_u64(seed)))
+            .collect();
+        assert!(!results.is_empty());
+        results.iter().for_each(|result| {
+            // The first new trunk expression is the shared expression,
+            // and a later one uses it.
+            let uses_shared = result.trunk()[1..]
+                .iter()
+                .any(|node| crate::evaluate::trunk_uses(node).any(|used| used == 0));
+            let direct = result
+                .outputs()
+                .iter()
+                .any(|node| crate::expr::uses_variable(node, "t0"));
+            assert!(uses_shared || direct, "{result}");
+            assert!(evaluation.loss(result).is_ok(), "{result}");
+        });
+        // The outputs have the mean 1/2 only by the start of the test, so
+        // the best fit leaves the error of the two constants.
+        let best = results
+            .iter()
+            .map(|result| evaluation.loss(result).unwrap().total())
+            .fold(f64::INFINITY, f64::min);
+        let before = evaluation.loss(&candidate).unwrap().total();
+        assert!(best < 0.2 * before, "the best loss is {best} of {before}");
     }
 
     #[test]

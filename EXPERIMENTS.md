@@ -1123,10 +1123,39 @@ loss is the loss on the test frames, so 1 is the loss of the mean.
     neighbours. The loss of a candidate is the sum over the three
     outputs, so a slot sum that removes most of the loss of one output
     removes less than a third of the loss of the candidate, and each
-    node costs 10% of the loss. One expression that the three outputs share (`PLAN.md`,
-    section 10) is the next step.
+    node costs 10% of the loss.
   - 8 neighbours with 0.02: 1.11 (seed 0), worse than 5 neighbours in the
     same time. A round is slower, and the run had 57 rounds against 72.
+- **One expression that several slot sums share** (`SharedSlots`). A
+  trunk expression that uses a stem can use the earlier trunk
+  expressions, so `t0 = g(el0, el, r)`, `t1 = t0 * uy` and `t2 = t0 * uz`
+  give two outputs one function of the element and the distance. The
+  table and the settings are those of the slot sums above. Two runs went
+  at the same time. The value is the sum of the three test losses.
+  - The search before the change, seeds 0 and 1, under the same load: 0.48
+    and 0.61 (136 and 121 nodes, 76 and 49 rounds).
+  - The new search with the weight 0 for `SharedSlots`: 0.52 and 0.66
+    (119 and 112 nodes). The change of the evaluation and of the joint
+    fit has no clear cost.
+  - `SharedSlots` in half of the uses of `Slots` (a weight near 1), seeds
+    0, 1 and 2: 0.74, 0.77 and 0.74 (83, 73 and 81 nodes, 41 to 48
+    rounds).
+  - The weight 0.3: 0.78 and 0.55 (69 and 106 nodes). The model of seed 1
+    has no shared expression.
+  - Each model with a shared expression has the form of a bond, `t0 =
+    a[el0, el] + b[el0, el] / r`, used as `t0 * uy` and `t0 * uz`. The
+    loss decreases faster in the first 20 rounds (0.92 against 1.37 for
+    seed 0). Then it stops near 0.68, and the search before the change
+    continues to 0.41. The score is equal or better (1.71 to 1.85 against
+    1.67 to 2.00), because the model is smaller. The test loss is worse.
+  - The default penalty (0.1) still gives a constant. A shared expression
+    with an embedding over two elements has about 20 nodes, and no such
+    expression removes two thirds of the loss.
+  - Result: no gain in 240 s, so the weight of `SharedSlots` is 0. The
+    model format, the evaluation and the joint fit stay, and
+    `--weight shared-slots=1` turns the strategy on. Not tested: a longer
+    run, and the cause of the early stop (probably that no site strategy
+    changes a shared expression).
 
 ## Did not help
 
