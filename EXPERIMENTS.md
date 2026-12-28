@@ -942,7 +942,8 @@ new result here, with the problems, the seeds, the rounds and the numbers.
   | The same, with a loss of at most 1e-3 and 4 frequencies for each period (was 8) | 176 | 91 | 1702 s |
   | The same, with the orthogonal basis and 128 rows (was 160) | 176 | 88 | 1318 s |
   | In the scan only | 168 | 98 | 957 s |
-  | In the scan and in 25% of the calls of `Shapes` (selected) | 177 | 98 | 1030 s |
+  | In the scan and in 25% of the calls of `Shapes` | 177 | 98 | 1030 s |
+  | In the scan and in 15% of the calls of `Shapes` (selected) | 170 | 98 | 1054 s |
 
   With the shape in each call of `Shapes`, the difficult problems lost
   about 10 recoveries in each of 3 versions. Of 13 failed models of 4 of
@@ -957,7 +958,7 @@ new result here, with the problems, the seeds, the rounds and the numbers.
   basis of the terms at present leaves a regression of at most 12 terms
   for each frequency.
 
-  The selected version, recovered of 16: `sine`, `wave_with_a_phase`,
+  The version with 25%, recovered of 16: `sine`, `wave_with_a_phase`,
   `wave_with_a_short_period`, `wave_on_a_line`, `sum_of_two_waves`,
   `range_of_a_projectile`, `law_of_cosines`,
   `wave_with_an_amplitude_for_each_category` and `rotation_of_a_point`
@@ -965,7 +966,13 @@ new result here, with the problems, the seeds, the rounds and the numbers.
   `wave_with_a_decreasing_amplitude` 8 (10 before the shape: the search
   now approximates this table with two sines).
 
-  All problems, 4 seeds, 40 rounds, seeds from 1 and from 5. The 170
+  With 15%, the 9 problems that recover with each seed do not change.
+  The 3 others decrease: `sine_of_a_ratio` 12, `product_of_two_waves` 8,
+  `wave_with_a_decreasing_amplitude` 6. The difficult problems and the
+  CPU time do not change, and all problems give 629 and 625 of 680 and
+  44 and 39 of 48. The user selected 15%.
+
+  All problems with 25%, 4 seeds, 40 rounds, seeds from 1 and from 5. The 170
   problems that have no sine: 625 and 622 of 680 before, 630 and 627
   after. The 12 periodic problems: 28 and 28 of 48 before, 45 and 44
   after. The CPU time for all problems: about 2300 s before, 1711 s and

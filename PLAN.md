@@ -387,7 +387,7 @@ for it:
   squared error is at most 1e-3 of the variance.
 
 The scan of the initial population fits the shape each time. `Shapes`
-fits it with a probability of 0.25 (`WAVES_PROBABILITY`), because a wave
+fits it with a probability of 0.15 (`WAVES_PROBABILITY`), because a wave
 with a long period approximates a smooth part that has no sine.
 
 ### The values that a part must have (`strategy/shapes.rs`)
@@ -654,9 +654,9 @@ autofit completions <shell>
   and `two_outputs_with_a_shared_ratio` recover with 2 and 3 of 8 seeds.
 - The periodic problems (`periodic()`): 9 of 12 recover with each seed.
   `wave_with_a_decreasing_amplitude` (`cos(2 * x) / (1 + x)`) recovers
-  with 8 of 16 seeds: the shape of the waves has no ratio, and the search
+  with 6 of 16 seeds: the shape of the waves has no ratio, and the search
   approximates the table with two sines. `product_of_two_waves` and
-  `sine_of_a_ratio` recover with 11 and 14 of 16 seeds: the operand of a
+  `sine_of_a_ratio` recover with 8 and 12 of 16 seeds: the operand of a
   wave of the shape is one column, and a multiplier is not a wave.
 - A sine with a long period is in the best model of some problems that
   have no sine. It approximates a smooth part, as a polynomial does.

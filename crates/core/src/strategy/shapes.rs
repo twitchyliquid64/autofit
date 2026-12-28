@@ -69,8 +69,9 @@ const LARGE_NODES: usize = 4;
 /// with a long period approximates a smooth part, and such an expression
 /// takes the place of a better expression of a different shape. With the
 /// probability 1, the search recovered fewer problems that have no sine,
-/// and a round took 36% more time.
-const WAVES_PROBABILITY: f64 = 0.25;
+/// and a round took 36% more time. `EXPERIMENTS.md` has the comparison of
+/// 0.15 and 0.25.
+const WAVES_PROBABILITY: f64 = 0.15;
 
 /// The smallest number of rows that give an expression.
 const MIN_ROWS: usize = 12;
