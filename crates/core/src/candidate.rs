@@ -4,6 +4,7 @@ use std::fmt;
 use std::str::FromStr;
 use std::sync::Arc;
 
+use minicas::core::EnumTy;
 use minicas::core::ast::Node;
 
 use crate::analysis::Analysis;
@@ -51,6 +52,18 @@ impl Model {
     /// Returns the name and the expression of each output.
     pub fn outputs(&self) -> &[(String, Node)] {
         &self.outputs
+    }
+
+    /// Returns the type of the first embedding of the model over the
+    /// column `name`. Returns `None` if the model has no such embedding.
+    pub(crate) fn embedding_ty(&self, name: &str) -> Option<&EnumTy> {
+        self.trunk
+            .iter()
+            .chain(self.outputs.iter().map(|(_, node)| node))
+            .flat_map(|node| node.iter())
+            .filter_map(|n| n.as_embed())
+            .find(|embed| embed.selector().ident() == name)
+            .map(|embed| embed.ty())
     }
 
     /// Returns an error if an expression of the model uses a variable that

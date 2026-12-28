@@ -399,10 +399,20 @@ pub struct Prediction {
 /// If a trunk expression has no real value for a row, no output has a
 /// value for that row.
 ///
+/// The categories of a column can be in a different order in the table and
+/// in the embeddings of the model. The table can also have only some of
+/// the categories of an embedding.
+///
 /// # Errors
 ///
-/// Returns the errors of [`Model::check_variables`].
+/// Returns the errors of [`Model::check_variables`]. A category of the
+/// table that an embedding does not have gives
+/// [`ModelError::WrongVariants`].
 pub fn predict(model: &Model, table: &Table) -> Result<Vec<Prediction>, ModelError> {
+    // The type of a category column has the categories in the order of
+    // their first row, so two tables with the same categories can have
+    // different types. Use the types of the model.
+    let table = &table.with_category_types(|name| model.embedding_ty(name));
     model.check_variables(table)?;
     let inputs = table
         .batch_for(None, &[])
@@ -609,5 +619,31 @@ mod tests {
         let model: Model = "t0 = 1 / x\ny = t0 + 1".parse().unwrap();
         let predictions = predict(&model, &table).unwrap();
         assert_eq!(predictions[0].values, vec![None, Some(1.5)]);
+    }
+
+    #[test]
+    fn prediction_does_not_depend_on_the_order_of_the_categories() {
+        let table = table("x,c\n1,Yes\n1,No\n", &[]);
+        let model: Model = "y = c[No: 1, Yes: 2] * x".parse().unwrap();
+        let predictions = predict(&model, &table).unwrap();
+        assert_eq!(predictions[0].values, vec![Some(2.0), Some(1.0)]);
+    }
+
+    #[test]
+    fn prediction_accepts_a_table_with_some_of_the_categories() {
+        let table = table("x,c\n1,Yes\n3,Yes\n", &[]);
+        let model: Model = "y = c[No: 1, Yes: 2] * x".parse().unwrap();
+        let predictions = predict(&model, &table).unwrap();
+        assert_eq!(predictions[0].values, vec![Some(2.0), Some(6.0)]);
+    }
+
+    #[test]
+    fn prediction_with_a_category_that_the_model_does_not_have_is_an_error() {
+        let table = table("x,c\n1,Yes\n1,Maybe\n", &[]);
+        let model: Model = "y = c[No: 1, Yes: 2] * x".parse().unwrap();
+        assert!(matches!(
+            predict(&model, &table),
+            Err(ModelError::WrongVariants { variable, .. }) if variable == "c"
+        ));
     }
 }

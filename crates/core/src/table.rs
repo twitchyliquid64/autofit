@@ -223,6 +223,48 @@ impl Table {
         })
     }
 
+    /// Returns the table with each category column in the type that
+    /// `ty_of` gives for the name of the column. The categories of the rows
+    /// do not change. Only the type of the column changes, and with it the
+    /// order of the variants.
+    ///
+    /// A column keeps its type if `ty_of` gives no type, or if the type
+    /// does not have each category of the column.
+    pub(crate) fn with_category_types<'a>(
+        &self,
+        ty_of: impl Fn(&str) -> Option<&'a EnumTy>,
+    ) -> Self {
+        let inputs = self
+            .inputs
+            .iter()
+            .map(|input| {
+                let Values::Category { variants, .. } = &input.values else {
+                    return input.clone();
+                };
+                ty_of(&input.name)
+                    .and_then(|ty| {
+                        let variants = variants
+                            .iter()
+                            .map(|variant| ty.variant(variant.name()))
+                            .collect::<Option<Vec<_>>>()?;
+                        Some(Input::new(
+                            input.name.as_str(),
+                            Values::Category {
+                                ty: ty.clone(),
+                                variants,
+                            },
+                        ))
+                    })
+                    .unwrap_or_else(|| input.clone())
+            })
+            .collect();
+        Self {
+            inputs,
+            outputs: self.outputs.clone(),
+            rows: self.rows,
+        }
+    }
+
     /// Returns the number of rows.
     pub fn rows(&self) -> usize {
         self.rows
