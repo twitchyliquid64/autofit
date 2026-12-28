@@ -1070,7 +1070,7 @@ loss is the loss on the test frames, so 1 is the loss of the mean.
   the distance, and the element and two distances for each of `k` extra
   atoms. A linear model for one pair of atoms explains 50% to 97% of the
   variance from the distance for a bonded pair, and 0% to 30% for a pair
-  with no bond. With 3 extra atoms it explains 85% to 97% and 45% to 97%.
+  with no bond. With 3 extra atoms it explains 85% to 97% and 44% to 97% (30 of the 72 pairs measured).
   - One pair (C0 to C1), 3 extra atoms, 1000 rows, 120 s: holdout loss
     0.072 with 17 nodes. The 16 bonded pairs, 2400 rows, 120 s: 0.095
     with 44 nodes.
