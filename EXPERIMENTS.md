@@ -307,6 +307,56 @@ new result here, with the problems, the seeds, the rounds and the numbers.
   rounds there is no clear difference, but the slow growth saves time:
   over 8 problems and 32 seeds, constant 206 of 256 in 4953 s of CPU time,
   `Slowing` from 52 209 in 4393 s, `Slowing` from 40 210 in 4707 s.
+- **More jobs for the elite members.** A round had the same number of
+  jobs, but each elite member (the best 10%) had `N` jobs. A random
+  selection of the other members had the other jobs, with replacement and
+  with the weight `(lowest / score) ^ P`, where `lowest` is the lowest
+  score of these members. The reason was a long run on a large table
+  where the best score did not change for 5 rounds. The nesting ladder
+  and its noisy copies, 16 seeds, 40 rounds: 119 of 144 without, 119 with
+  `N` = 2 and `P` = 1, 122 with 3 and 1, 114 with 3 and 0, 120 with 3 and
+  3, 113 with 5 and 1. All problems, 8 seeds, 40 rounds: 1484 of 1616
+  without, 1464 with 3 and 1, 1460 with 4 and 1, 1459 with 5 and 1, 1477
+  with 3 and 3. The largest losses are on problems that need several
+  steps through members that are not elite: `cosine_of_angle` from 8 of
+  8 to between 3 and 6 in the four versions, `product_of_two_waves` from
+  5 to between 1 and 3, `wave_with_a_decreasing_amplitude` from 4 to
+  between 1 and 3. On the 14 problems that
+  recover with at most 3 of 8 seeds, the median gap of the score did not
+  change, except `nesting_of_depth_5` (0.0017 to 0.0004 with 3 and 3, and
+  0 to 2 of 8 seeds). Not tested: a search that is stagnant for many
+  rounds on a large table. The option stays for that test
+  (`--elite-jobs`, `--elite-pressure`), and it is not the default.
+  - **A large table of molecular forces (a report from the user,
+    2026-12-28).** `--elite-jobs 3` with the default pressure of 3,
+    commit `ad8377f`. 215 000 rows, the outputs `f1`, `f2` and `f3`, 5
+    slot stems, a population of 500, 200 threads, `--relative-complexity
+    0.001`, `--complexity 2e-6`, `--max-nodes 200`, `--max-trunk 9`,
+    `--holdout 0.2`, seeds 1 to 3, 20 rounds. The test loss is the
+    weighted loss on a different table of 337 000 rows, as a sum over the
+    outputs.
+
+    | Seed | Score at round 20, without and with | Rounds of 20 with no better score | Test loss with, 20 rounds | Test loss without, 30 rounds |
+    |---|---|---|---|---|
+    | 1 | 1.617, 1.681 | 6, 2 | 1.40 | 1.08 |
+    | 2 | 1.749, 1.281 | 5, 3 | 1.11 | 1.25 |
+    | 3 | 1.839, 1.710 | 7, 1 | 1.41 | 1.60 |
+
+    The rounds with no better score went from 18 to 6 of 60. Seeds 2 and
+    3 with the option have a lower test loss after 20 rounds than without
+    it after 30 rounds. The holdout loss is within 1.5% of the training
+    loss for each seed. The time of a round did not change clearly. The
+    run of seed 1 with the option stopped making progress after round 10
+    and continued from the checkpoint of round 10, so its row is not a
+    clean comparison. The cause was a deadlock in `Analysis::stats`. The
+    statistics of a member with a trunk were calculated inside
+    `OnceLock::get_or_init`, and for a large table that calculation waits
+    for the thread pool. A thread that waits there can start a second job
+    for the same elite member, and that job then waits for the same cell.
+    The calculation is now outside the cell. One job for each member
+    cannot have this deadlock. The effect is opposite to
+    the effect on the test problems, which do not have a long search on
+    a large table.
 
 ### Speed
 
@@ -1689,53 +1739,3 @@ loss is the loss on the test frames, so 1 is the loss of the mean.
   to 31 and `soft_pair_potential` from 10 to 4. The time did not change.
   Only the rule for a factor stays (`ConstantRole`), because `PLAN.md`
   states it: 120 of 224 with seeds from 1.
-- **More jobs for the elite members.** A round had the same number of
-  jobs, but each elite member (the best 10%) had `N` jobs. A random
-  selection of the other members had the other jobs, with replacement and
-  with the weight `(lowest / score) ^ P`, where `lowest` is the lowest
-  score of these members. The reason was a long run on a large table
-  where the best score did not change for 5 rounds. The nesting ladder
-  and its noisy copies, 16 seeds, 40 rounds: 119 of 144 without, 119 with
-  `N` = 2 and `P` = 1, 122 with 3 and 1, 114 with 3 and 0, 120 with 3 and
-  3, 113 with 5 and 1. All problems, 8 seeds, 40 rounds: 1484 of 1616
-  without, 1464 with 3 and 1, 1460 with 4 and 1, 1459 with 5 and 1, 1477
-  with 3 and 3. The largest losses are on problems that need several
-  steps through members that are not elite: `cosine_of_angle` from 8 of
-  8 to between 3 and 6 in the four versions, `product_of_two_waves` from
-  5 to between 1 and 3, `wave_with_a_decreasing_amplitude` from 4 to
-  between 1 and 3. On the 14 problems that
-  recover with at most 3 of 8 seeds, the median gap of the score did not
-  change, except `nesting_of_depth_5` (0.0017 to 0.0004 with 3 and 3, and
-  0 to 2 of 8 seeds). Not tested: a search that is stagnant for many
-  rounds on a large table. The option stays for that test
-  (`--elite-jobs`, `--elite-pressure`), and it is not the default.
-  - **A large table of molecular forces (a report from the user,
-    2026-12-28).** `--elite-jobs 3` with the default pressure of 3,
-    commit `ad8377f`. 215 000 rows, the outputs `f1`, `f2` and `f3`, 5
-    slot stems, a population of 500, 200 threads, `--relative-complexity
-    0.001`, `--complexity 2e-6`, `--max-nodes 200`, `--max-trunk 9`,
-    `--holdout 0.2`, seeds 1 to 3, 20 rounds. The test loss is the
-    weighted loss on a different table of 337 000 rows, as a sum over the
-    outputs.
-
-    | Seed | Score at round 20, without and with | Rounds of 20 with no better score | Test loss with, 20 rounds | Test loss without, 30 rounds |
-    |---|---|---|---|---|
-    | 1 | 1.617, 1.681 | 6, 2 | 1.40 | 1.08 |
-    | 2 | 1.749, 1.281 | 5, 3 | 1.11 | 1.25 |
-    | 3 | 1.839, 1.710 | 7, 1 | 1.41 | 1.60 |
-
-    The rounds with no better score went from 18 to 6 of 60. Seeds 2 and
-    3 with the option have a lower test loss after 20 rounds than without
-    it after 30 rounds. The holdout loss is within 1.5% of the training
-    loss for each seed. The time of a round did not change clearly. The
-    run of seed 1 with the option stopped making progress after round 10
-    and continued from the checkpoint of round 10, so its row is not a
-    clean comparison. The cause was a deadlock in `Analysis::stats`. The
-    statistics of a member with a trunk were calculated inside
-    `OnceLock::get_or_init`, and for a large table that calculation waits
-    for the thread pool. A thread that waits there can start a second job
-    for the same elite member, and that job then waits for the same cell.
-    The calculation is now outside the cell. One job for each member
-    cannot have this deadlock. The effect is opposite to
-    the effect on the test problems, which do not have a long search on
-    a large table.
