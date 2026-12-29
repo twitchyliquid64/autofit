@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use autofit_core::{
-    Checkpoint, CsvOptions, HoldoutResult, NodeCountPenalty, PopulationOptions, RoundReport,
-    Scored, Search, SearchOptions, StrategyKind, StrategyOptions, Table, Weights, read_csv,
-    write_checkpoint,
+    Checkpoint, CsvOptions, HoldoutResult, JobAllocation, NodeCountPenalty, PopulationOptions,
+    RoundReport, Scored, Search, SearchOptions, StrategyKind, StrategyOptions, Table, Weights,
+    read_csv, write_checkpoint,
 };
 use clap::{ArgGroup, Args};
 
@@ -64,6 +64,15 @@ pub struct FitArgs {
     /// The largest number of trunk expressions that the outputs share
     #[arg(long, default_value_t = 16)]
     max_trunk: usize,
+    /// The number of jobs of each elite member in a round. A random
+    /// selection of the other members gets the other jobs of the round
+    /// (default: one job for each member)
+    #[arg(long, value_name = "N")]
+    elite_jobs: Option<usize>,
+    /// The exponent of the weight of a member in that selection. A larger
+    /// value gives more jobs to the members with a low score
+    #[arg(long, value_name = "P", default_value_t = 3.0, requires = "elite_jobs")]
+    elite_pressure: f64,
     /// The weight of a strategy, for example `fit=2` (repeat for several)
     #[arg(long = "weight", value_name = "KIND=WEIGHT", value_parser = parse_weight)]
     weights: Vec<(StrategyKind, f64)>,
@@ -158,6 +167,14 @@ impl FitArgs {
                 weights,
                 max_nodes: self.max_nodes,
                 max_trunk: self.max_trunk,
+                allocation: self
+                    .elite_jobs
+                    .map_or(JobAllocation::OneForEachMember, |jobs| {
+                        JobAllocation::Elite {
+                            jobs,
+                            pressure: self.elite_pressure,
+                        }
+                    }),
                 ..StrategyOptions::default()
             },
             seed: self.seed,

@@ -1689,3 +1689,23 @@ loss is the loss on the test frames, so 1 is the loss of the mean.
   to 31 and `soft_pair_potential` from 10 to 4. The time did not change.
   Only the rule for a factor stays (`ConstantRole`), because `PLAN.md`
   states it: 120 of 224 with seeds from 1.
+- **More jobs for the elite members.** A round had the same number of
+  jobs, but each elite member (the best 10%) had `N` jobs. A random
+  selection of the other members had the other jobs, with replacement and
+  with the weight `(lowest / score) ^ P`, where `lowest` is the lowest
+  score of these members. The reason was a long run on a large table
+  where the best score did not change for 5 rounds. The nesting ladder
+  and its noisy copies, 16 seeds, 40 rounds: 119 of 144 without, 119 with
+  `N` = 2 and `P` = 1, 122 with 3 and 1, 114 with 3 and 0, 120 with 3 and
+  3, 113 with 5 and 1. All problems, 8 seeds, 40 rounds: 1484 of 1616
+  without, 1464 with 3 and 1, 1460 with 4 and 1, 1459 with 5 and 1, 1477
+  with 3 and 3. The largest losses are on problems that need several
+  steps through members that are not elite: `cosine_of_angle` from 8 of
+  8 to between 3 and 6 in the four versions, `product_of_two_waves` from
+  5 to between 1 and 3, `wave_with_a_decreasing_amplitude` from 4 to
+  between 1 and 3. On the 14 problems that
+  recover with at most 3 of 8 seeds, the median gap of the score did not
+  change, except `nesting_of_depth_5` (0.0017 to 0.0004 with 3 and 3, and
+  0 to 2 of 8 seeds). Not tested: a search that is stagnant for many
+  rounds on a large table. The option stays for that test
+  (`--elite-jobs`, `--elite-pressure`), and it is not the default.

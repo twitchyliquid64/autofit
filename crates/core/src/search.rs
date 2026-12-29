@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 
 use minicas::core::ast::{Binary, Embed, Node};
 use rand::RngExt;
+use rand::distr::Distribution;
+use rand::distr::weighted::WeightedIndex;
 use rand::seq::IndexedRandom;
 use rayon::prelude::*;
 use rayon::{ThreadPool, ThreadPoolBuildError, ThreadPoolBuilder};
@@ -17,8 +19,8 @@ use crate::finish::{Events, FinishOptions, FinishTimes, FitEffort, Simplificatio
 use crate::mutate::{Variables, mutate};
 use crate::objective::Objective;
 use crate::population::{Inserted, Population, PopulationOptions};
-use crate::rng::{SearchRng, initial_rng, member_rng};
-use crate::strategy::{self, Context, StrategyKind, StrategyOptions, max_nodes_for};
+use crate::rng::{SearchRng, allocation_rng, initial_rng, member_rng};
+use crate::strategy::{self, Context, JobAllocation, StrategyKind, StrategyOptions, max_nodes_for};
 use crate::table::Table;
 use crate::terms::TermSearches;
 
@@ -54,6 +56,12 @@ pub enum SearchError {
     /// The probability of the simplification is not from 0 to 1.
     #[error("the probability of the simplification must be from 0 to 1")]
     InvalidSimplifyProbability,
+    /// The allocation of the jobs gives no job to an elite member, or its
+    /// pressure is negative or not finite.
+    #[error(
+        "each elite member must have at least 1 job, and the pressure must be finite and not negative"
+    )]
+    InvalidAllocation,
     /// No initial candidate is valid for the table.
     #[error("no initial candidate is valid for the table")]
     EmptyPopulation,
@@ -294,6 +302,11 @@ impl Search {
         if !(0.0..=1.0).contains(&options.strategy.simplify_probability) {
             return Err(SearchError::InvalidSimplifyProbability);
         }
+        if let JobAllocation::Elite { jobs, pressure } = options.strategy.allocation
+            && (jobs == 0 || !pressure.is_finite() || pressure < 0.0)
+        {
+            return Err(SearchError::InvalidAllocation);
+        }
         let variables = Variables::of(table);
         options
             .strategy
@@ -416,19 +429,27 @@ impl Search {
             variables: &self.variables,
         };
         let (seed, round) = (self.options.seed, self.round);
+        let members = allocate(
+            &snapshot,
+            self.population.elite_count(),
+            strategy_options.allocation,
+            &mut allocation_rng(seed, round),
+        );
         let terms = &mut self.terms;
         // Each job reads only the snapshot and its own generator, and
-        // `collect` keeps the order of the members. The searches for the
+        // `collect` keeps the order of the jobs. The searches for the
         // terms do not read the population, so they run at the same time
         // as the jobs.
         let ((jobs, jobs_time), (sum, terms_time)) = self.pool.install(|| {
             rayon::join(
                 || {
                     let start = Instant::now();
-                    let jobs: Vec<Job> = snapshot
+                    let jobs: Vec<Job> = members
                         .par_iter()
                         .enumerate()
-                        .map(|(i, member)| run_job(member, &ctx, &mut member_rng(seed, round, i)))
+                        .map(|(i, &member)| {
+                            run_job(&snapshot[member], &ctx, &mut member_rng(seed, round, i))
+                        })
                         .collect();
                     (jobs, start.elapsed())
                 },
@@ -571,6 +592,50 @@ struct Job {
     events: Events,
     /// The time to choose the strategy and to make the candidates.
     propose: Duration,
+}
+
+/// Returns the slot of the member of each job of a round. The number of
+/// jobs is the number of members.
+fn allocate(
+    members: &[Scored],
+    elite_count: usize,
+    allocation: JobAllocation,
+    rng: &mut SearchRng,
+) -> Vec<usize> {
+    let JobAllocation::Elite { jobs, pressure } = allocation else {
+        return (0..members.len()).collect();
+    };
+    let mut order: Vec<usize> = (0..members.len()).collect();
+    order.sort_by(|&a, &b| {
+        members[a]
+            .score()
+            .total_cmp(&members[b].score())
+            .then(a.cmp(&b))
+    });
+    let (elites, others) = order.split_at(elite_count);
+    let lowest = others.first().map_or(1.0, |&slot| members[slot].score());
+    let weights = others
+        .iter()
+        .map(|&slot| (lowest / members[slot].score()).powf(pressure));
+    match WeightedIndex::new(weights) {
+        Ok(choice) => {
+            let elite_jobs = (jobs * elites.len()).min(members.len());
+            elites
+                .iter()
+                .cycle()
+                .take(elite_jobs)
+                .copied()
+                .chain(
+                    std::iter::repeat_with(|| others[choice.sample(rng)])
+                        .take(members.len() - elite_jobs),
+                )
+                .collect()
+        }
+        // No other member has a valid weight, so the elite members get all
+        // the jobs. Without elite members, each member gets one job.
+        Err(_) if elites.is_empty() => order,
+        Err(_) => elites.iter().cycle().take(members.len()).copied().collect(),
+    }
 }
 
 /// Runs the job of one member: selects a strategy that applies to the
@@ -755,6 +820,51 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(texts(), texts());
+    }
+
+    #[test]
+    fn elite_allocation_gives_each_elite_member_its_jobs() {
+        let rows = (0..30).map(|i| {
+            let x = f64::from(i) / 4.0;
+            vec![x, x * x - 2.0 * x + 1.0]
+        });
+        let table = table("x,y", rows);
+        let mut search = search(&table, 30);
+        (0..3).for_each(|_| {
+            search.round();
+        });
+        let members = search.population();
+        let elite_count = search.elites().len();
+        let allocation = JobAllocation::Elite {
+            jobs: 3,
+            pressure: 1.0,
+        };
+        let jobs = allocate(members, elite_count, allocation, &mut allocation_rng(1, 1));
+        assert_eq!(jobs.len(), members.len());
+        let mut counts: Vec<(f64, usize)> = members
+            .iter()
+            .enumerate()
+            .map(|(slot, m)| (m.score(), jobs.iter().filter(|&&job| job == slot).count()))
+            .collect();
+        counts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert!(counts[..elite_count].iter().all(|&(_, count)| count == 3));
+    }
+
+    #[test]
+    fn elite_allocation_without_jobs_is_an_error() {
+        let table = table("x,y", (0..10).map(|i| vec![f64::from(i), f64::from(i)]));
+        let options = SearchOptions {
+            strategy: StrategyOptions {
+                allocation: JobAllocation::Elite {
+                    jobs: 0,
+                    pressure: 1.0,
+                },
+                ..StrategyOptions::default()
+            },
+            ..SearchOptions::default()
+        };
+        let result = Search::new(&table, Box::new(NodeCountPenalty::default()), options);
+        assert!(matches!(result, Err(SearchError::InvalidAllocation)));
     }
 
     #[test]

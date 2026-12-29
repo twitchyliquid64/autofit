@@ -428,6 +428,28 @@ pub struct StrategyOptions {
     /// How `Mutation` and `Shapes` choose the subexpression that they
     /// change.
     pub focus: SiteFocus,
+    /// How a round divides its jobs between the members.
+    pub allocation: JobAllocation,
+}
+
+/// How a round divides its jobs between the members. The number of jobs
+/// of a round is the number of members in each case.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum JobAllocation {
+    /// One job for each member.
+    #[default]
+    OneForEachMember,
+    /// Several jobs for each elite member. A random selection of the other
+    /// members gets the other jobs.
+    Elite {
+        /// The number of jobs of each elite member.
+        jobs: usize,
+        /// The exponent of the weight of a member that is not elite. The
+        /// weight is `(lowest / score) ^ pressure`, where `lowest` is the
+        /// lowest score of these members. With 0, each of these members
+        /// has the same probability.
+        pressure: f64,
+    },
 }
 
 impl Default for StrategyOptions {
@@ -440,6 +462,7 @@ impl Default for StrategyOptions {
             max_trunk: 16,
             simplify_probability: 0.35,
             focus: SiteFocus::default(),
+            allocation: JobAllocation::default(),
         }
     }
 }

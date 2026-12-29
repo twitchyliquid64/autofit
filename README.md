@@ -115,6 +115,12 @@ decrease the loss by about 10% to stay in the model, so the size of the
 model adapts to the noise in the data. The same
 `--seed` and table give the same result for any number of threads.
 
+A round has one job for each member of the population. `--elite-jobs N`
+gives `N` jobs to each elite member and divides the other jobs between
+the other members at random, with more jobs for a member with a low
+score (`--elite-pressure`, default 3). This option is an experiment. It
+did not help on the test problems.
+
 A model file has one line `name = expression` for each output. Lines
 `t0 = ...`, `t1 = ...` before the outputs are trunk expressions that the
 outputs share. With `--slots`, a trunk expression that uses a stem is a

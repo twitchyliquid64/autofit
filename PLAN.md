@@ -753,6 +753,16 @@ terms.
    and for each strategy the jobs, the insertions, the events and the time
    of each step.
 
+`JobAllocation::Elite` (`--elite-jobs N`, `--elite-pressure P`) is an
+option for step 2, and it is not the default. The round has the same
+number of jobs. Each elite member has `N` jobs. A random selection of the
+other members has the other jobs, with replacement and with the weight
+`(lowest / score) ^ P`, where `lowest` is the lowest score of these
+members. The generator of the selection comes from the seed and the
+round. The option lost on the test problems (`EXPERIMENTS.md`, "More
+jobs for the elite members"). It stays for a test on a large table where
+the best score does not change for many rounds.
+
 No job reads anything that another job of the same round writes, and the
 order of insertion is fixed, so the result does not depend on the number
 of threads. Two tests check this, one with terms.
@@ -774,6 +784,9 @@ autofit fit <table.csv> -o <column>... [options]
                                 default 0.1, a part of the loss
         --max-nodes <n>         default 60, or more for a wide table
         --max-trunk <n>         default 16
+        --elite-jobs <n>        the jobs of each elite member (default: one
+                                job for each member)
+        --elite-pressure <p>    default 3, with --elite-jobs
         --weight <kind>=<w>     the weight of a strategy (repeat)
         --seed <n>              default 0
     -j, --threads <n>           default: all cores

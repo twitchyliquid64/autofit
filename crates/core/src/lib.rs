@@ -48,5 +48,7 @@ pub use rng::{SearchRng, derive};
 pub use search::{
     HoldoutResult, RoundReport, RoundTimes, Search, SearchError, SearchOptions, StrategyCount,
 };
-pub use strategy::{NodeGrowth, StrategyKind, StrategyOptions, UnknownStrategy, Weights};
+pub use strategy::{
+    JobAllocation, NodeGrowth, StrategyKind, StrategyOptions, UnknownStrategy, Weights,
+};
 pub use table::{Input, Output, Table, Values};

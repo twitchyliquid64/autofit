@@ -37,6 +37,16 @@ pub(crate) fn member_rng(seed: u64, round: u64, member: usize) -> SearchRng {
     SearchRng::seed_from_u64(derive(seed, round, member as u64))
 }
 
+/// The member number of the generator that divides the jobs of a round
+/// between the members. No member has this number.
+const ALLOCATION_MEMBER: u64 = u64::MAX;
+
+/// Returns the generator that divides the jobs of one round between the
+/// members.
+pub(crate) fn allocation_rng(seed: u64, round: u64) -> SearchRng {
+    SearchRng::seed_from_u64(derive(seed, round, ALLOCATION_MEMBER))
+}
+
 /// Returns the generator that builds the initial population.
 pub(crate) fn initial_rng(seed: u64) -> SearchRng {
     SearchRng::seed_from_u64(derive(seed, INITIAL_ROUND, 0))

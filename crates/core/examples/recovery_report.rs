@@ -13,6 +13,8 @@
 //! (`SiteFocus`), `complexity=P` sets the penalty of the objective for
 //! each node, `relative=P` sets the penalty for each node as a part of the
 //! loss, `max-trunk=N` sets the largest number of trunk expressions,
+//! `jobs=one` or `jobs=N:P` selects how a round divides its jobs
+//! (`JobAllocation`, `N` jobs for each elite member and the pressure `P`),
 //! `rows=N` gives each problem a table of `N` rows, and
 //! `first-seed=N` makes the seeds `N` to `N + SEEDS - 1`
 //! instead of 1 to `SEEDS`. `models=failed` also prints the loss and the
@@ -34,7 +36,7 @@ use std::time::Instant;
 #[path = "../tests/problems/mod.rs"]
 mod problems;
 
-use autofit_core::{NodeCountPenalty, SiteFocus, StrategyKind, StrategyOptions};
+use autofit_core::{JobAllocation, NodeCountPenalty, SiteFocus, StrategyKind, StrategyOptions};
 use problems::{Outcome, Problem};
 
 /// Returns the middle value of a list that is not empty.
@@ -115,6 +117,16 @@ fn apply(mut settings: Settings, setting: &str) -> Result<Settings, String> {
                     share: share.parse().map_err(|e| invalid(&e))?,
                 },
                 _ => return Err(invalid(&"use uniform, affine:P or curvature:P")),
+            };
+        }
+        "jobs" => {
+            settings.strategy.allocation = match value.split_once(':') {
+                None if value == "one" => JobAllocation::OneForEachMember,
+                Some((jobs, pressure)) => JobAllocation::Elite {
+                    jobs: jobs.parse().map_err(|e| invalid(&e))?,
+                    pressure: pressure.parse().map_err(|e| invalid(&e))?,
+                },
+                None => return Err(invalid(&"use one or N:P")),
             };
         }
         "models" if value == "failed" => settings.failed_models = true,
