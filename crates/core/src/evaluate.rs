@@ -43,6 +43,10 @@ pub enum Invalid {
 /// The loss of one output is the mean squared error divided by the
 /// variance of the targets of that output. An expression that always gives
 /// the mean of the targets has a loss of 1.
+///
+/// If the table has weights (see [`Table::with_weights`]), the mean
+/// squared error, the mean of the targets and the variance of the targets
+/// are weighted.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Loss {
     pub(crate) outputs: Vec<f64>,
@@ -71,18 +75,24 @@ pub struct Evaluated {
     pub residuals: Vec<Vec<f64>>,
 }
 
-/// Returns the mean squared residual divided by the variance, or `None` if
-/// a residual is missing. The position of the first missing residual is
-/// the error value.
+/// Returns the mean squared residual divided by the variance. `weights`
+/// has the weight of each row, with a mean of 1, or is `None` if all rows
+/// have the same weight.
+///
+/// # Errors
+///
+/// Returns the position of the first missing residual.
 fn relative_loss(
     residuals: impl ExactSizeIterator<Item = Option<f64>>,
+    weights: Option<&[f64]>,
     variance: f64,
 ) -> Result<f64, usize> {
     let count = residuals.len() as f64;
     residuals
         .enumerate()
         .try_fold(0.0, |sum, (row, residual)| {
-            residual.map(|r| sum + r * r).ok_or(row)
+            let weight = weights.map_or(1.0, |weights| weights[row]);
+            residual.map(|r| sum + weight * r * r).ok_or(row)
         })
         .map(|sum| sum / count / variance)
 }
@@ -312,6 +322,8 @@ pub struct Evaluation {
     /// [`Evaluation::polish_sample`].
     polish_samples: Vec<Evaluation>,
     variances: Vec<f64>,
+    /// See [`Evaluation::weights`].
+    weights: Option<Vec<f64>>,
     /// See [`Evaluation::orders`].
     orders: Vec<Vec<usize>>,
 }
@@ -434,7 +446,16 @@ impl Evaluation {
             variances: (0..table.outputs().len())
                 .map(|i| table.output_variance(i))
                 .collect(),
+            weights: table.relative_weights(),
         }
+    }
+
+    /// Returns the weight of each row in the loss, or `None` if all rows
+    /// have the same weight. The mean of the weights is 1, so the loss is
+    /// the sum of `weight * residual^2` over the rows, divided by the
+    /// number of rows and by the variance.
+    pub(crate) fn weights(&self) -> Option<&[f64]> {
+        self.weights.as_deref()
     }
 
     /// Returns the table.
@@ -596,7 +617,10 @@ impl Evaluation {
                 })
             })
             .collect::<Result<Vec<f64>, _>>()?;
-        let squares: f64 = residuals.iter().map(|r| r * r).sum();
+        let squares: f64 = match self.weights() {
+            None => residuals.iter().map(|r| r * r).sum(),
+            Some(weights) => residuals.iter().zip(weights).map(|(r, w)| w * r * r).sum(),
+        };
         let loss = squares / residuals.len() as f64 / self.variances[output_index];
         if loss.is_finite() {
             Ok((loss, residuals))
@@ -727,7 +751,8 @@ pub fn predict(model: &Model, table: &Table) -> Result<Vec<Prediction>, ModelErr
                         .iter()
                         .zip(table.outputs()[i].values())
                         .map(|(value, target)| value.map(|v| target - v));
-                    relative_loss(residuals, table.output_variance(i)).ok()
+                    let weights = table.relative_weights();
+                    relative_loss(residuals, weights.as_deref(), table.output_variance(i)).ok()
                 });
             Prediction {
                 name: name.clone(),
@@ -1003,5 +1028,60 @@ mod tests {
             predict(&model, &table),
             Err(ModelError::WrongVariants { variable, .. }) if variable == "c"
         ));
+    }
+
+    /// Reads the text with the output `y` and the weight column `w`.
+    fn weighted_table(text: &str) -> Table {
+        let options = CsvOptions {
+            outputs: vec!["y".to_string()],
+            weight: Some("w".to_string()),
+            ..CsvOptions::default()
+        };
+        read_csv(text.as_bytes(), &options).unwrap()
+    }
+
+    /// Returns the loss of the model `y = 2 * x` over the table.
+    fn loss_of_double(table: &Table) -> f64 {
+        let candidate = Candidate::parse("y = 2 * x", table).unwrap();
+        Evaluation::new(table).loss(&candidate).unwrap().total()
+    }
+
+    #[test]
+    fn weighted_loss_is_the_loss_with_each_row_repeated() {
+        // A weight of 3 is the same as 3 copies of the row.
+        let weighted = weighted_table("x,w,y\n0,3,1\n1,1,3\n2,1,7\n");
+        let repeated = table("x,y\n0,1\n0,1\n0,1\n1,3\n2,7\n", &["y"]);
+        assert!((loss_of_double(&weighted) - loss_of_double(&repeated)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn weighted_loss_of_the_weighted_mean_is_one() {
+        let table = weighted_table("x,w,y\n0,3,1\n1,1,3\n2,1,7\n");
+        // The weighted mean is (3 * 1 + 3 + 7) / 5.
+        let candidate = Candidate::parse("y = 13 / 5", &table).unwrap();
+        let loss = Evaluation::new(&table).loss(&candidate).unwrap();
+        assert!((loss.total() - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn loss_depends_only_on_the_ratios_of_the_weights() {
+        let small = weighted_table("x,w,y\n0,0.3,1\n1,0.1,3\n2,0.1,7\n");
+        let large = weighted_table("x,w,y\n0,30,1\n1,10,3\n2,10,7\n");
+        assert!((loss_of_double(&small) - loss_of_double(&large)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn row_with_a_small_weight_has_a_small_effect_on_the_loss() {
+        // The model is exact for each row but the last row.
+        let table = weighted_table("x,w,y\n0,1,0\n1,1,2\n2,1,4\n3,0.000001,60\n");
+        assert!(loss_of_double(&table) < 1e-3);
+    }
+
+    #[test]
+    fn prediction_of_a_table_with_weights_has_the_weighted_loss() {
+        let table = weighted_table("x,w,y\n0,3,1\n1,1,3\n2,1,7\n");
+        let model: Model = "y = 2 * x".parse().unwrap();
+        let predictions = predict(&model, &table).unwrap();
+        assert!((predictions[0].loss.unwrap() - loss_of_double(&table)).abs() < 1e-12);
     }
 }

@@ -27,6 +27,11 @@ pub struct FitArgs {
     /// A column to leave out (repeat for several)
     #[arg(long, value_name = "COLUMN")]
     ignore: Vec<String>,
+    /// The column with the weight of each row in the loss. A row with a
+    /// small weight has a small effect on the search. Each weight is a
+    /// number larger than zero. The column is not an input
+    #[arg(long, value_name = "COLUMN")]
+    weight_column: Option<String>,
     /// The stems of the slot columns, separated by commas. For the stem
     /// `r`, the columns `r1`, `r2`, ... are the slots of a row. A trunk
     /// expression that uses `r` is the sum of its values over the slots
@@ -272,6 +277,7 @@ pub fn run(args: FitArgs) -> Result<(), CliError> {
         outputs: args.outputs.clone(),
         ignore: args.ignore.clone(),
         slots: args.slots.clone(),
+        weight: args.weight_column.clone(),
         ..CsvOptions::default()
     };
     let table_error = |source| CliError::Table {

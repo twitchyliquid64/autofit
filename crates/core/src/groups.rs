@@ -389,7 +389,11 @@ fn tables(table: &Table) -> Option<Vec<Table>> {
                 .map(|column| sample.inputs()[*column].clone())
                 .collect();
             let values = part.iter().map(|v| v * scale).collect();
-            Table::new(inputs, vec![Output::new(output.name(), values)]).ok()
+            // The table of a term has the rows of the sample, so it has
+            // the weights of the sample.
+            Table::new(inputs, vec![Output::new(output.name(), values)])
+                .ok()
+                .map(|term| term.with_weights_of(&sample))
         })
         .collect::<Option<_>>()?;
     (tables.len() > 1).then_some(tables)

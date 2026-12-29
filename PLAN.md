@@ -144,6 +144,10 @@ crates/autofit/src/
 
 - CSV with a header row. The caller names the output columns. Every other
   column is an input (`--ignore` removes a column).
+- `--weight-column` names a column with the weight of each row (see
+  "Loss and validity"). A weight is a finite number larger than zero. The
+  column is not an input. A subsample and each part of a split keep the
+  weights of their rows.
 - A column name is a letter or `_`, then letters, digits and `_`, and
   minicas must read it as one variable (`true` is not a column name).
 - A column where every cell parses as a finite `f64` is real. Any other
@@ -234,6 +238,17 @@ categories in a different order.
   gives the mean has a loss of 1. The loss of a candidate is the sum over
   the outputs. minicas `Loss::SquaredError` is half the squared residual,
   so the loss comes from the residuals and not from `mean_loss`.
+- If the table has weights, the mean squared error, the mean and the
+  variance are weighted: the loss of one output is
+  `sum(w * r^2) / sum(w) / variance`. `Evaluation` keeps the weights with
+  a mean of 1 over its rows. The loss on the holdout rows and the loss
+  that `eval` prints are weighted also. The joint fit minimizes the
+  weighted loss. The strategies and the minicas functions (`fit_constants`
+  and the statistics for each node) do not use the weights: a strategy
+  proposes an expression from all rows with the same weight, and the
+  weighted loss accepts or rejects it. The subsamples of the fit take
+  rows at equal distances and not in proportion to the weights. Section 10
+  has the open question.
 - A candidate is invalid if any output has no real value for some row, or
   the loss is not finite. The population never gets an invalid candidate.
 - `Evaluation` builds the batches for each output once. All threads share
@@ -639,8 +654,9 @@ not written as `e / 2`. The fit of a divisor can diverge.
 The parameters are the fittable constants of every trunk expression and
 every output. The derivative of an output with respect to a trunk
 constant is the chain rule through the `t{i}` variables. The residuals of
-each output are scaled by `1 / sqrt(variance)`, so the objective is the
-loss of the candidate. Levenberg-Marquardt accumulates `J^T J` and `J^T r`
+each output are scaled by `1 / sqrt(variance)`, and the squared residual
+of a row is multiplied by the weight of the row if the table has weights,
+so the objective is the loss of the candidate. Levenberg-Marquardt accumulates `J^T J` and `J^T r`
 row by row with `BlockEvaluator`, solves with a dense Cholesky
 factorization, and accepts a step only if the loss decreases. A parameter
 with no effect gets a small term on the diagonal. There are no log-scale
@@ -726,6 +742,7 @@ of threads. Two tests check this, one with terms.
 autofit fit <table.csv> -o <column>... [options]
     -o, --output <column>       an output column (repeat for several)
         --ignore <column>       a column to leave out (repeat)
+        --weight-column <column> the weight of each row in the loss
         --slots <stem,...>      the stems of the slot columns
     -n, --population <n>        default 200
         --elite <fraction>      default 0.1
@@ -791,6 +808,13 @@ autofit completions <shell>
 
 - Confirm with the user that the holdout must select the answer, and not
   only be reported.
+- The weights of the rows (`--weight-column`) have an effect on the loss
+  and on the joint fit only. The least squares fits of the strategies,
+  minicas `fit_constants` and the statistics for each node do not use
+  them. Measure on a table with many rows of a small weight and large
+  errors if the proposals from the unweighted fits make the search slow.
+  Weights in `fit_constants` and in the statistics need a change in
+  minicas.
 - An objective that charges for the digits of a constant would let `Snap`
   win more often. With `NodeCountPenalty`, a snapped model wins only if
   its loss is lower.

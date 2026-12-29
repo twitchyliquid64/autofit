@@ -24,6 +24,10 @@ pub struct EvalArgs {
     /// A column to leave out (repeat for several)
     #[arg(long, value_name = "COLUMN")]
     ignore: Vec<String>,
+    /// The column with the weight of each row in the loss. The column is
+    /// not an input
+    #[arg(long, value_name = "COLUMN")]
+    weight_column: Option<String>,
     /// The stems of the slot columns that the search used, separated by
     /// commas
     #[arg(long, value_name = "STEMS", value_delimiter = ',')]
@@ -73,6 +77,7 @@ pub fn run(args: EvalArgs) -> Result<(), CliError> {
         ignore: args.ignore,
         missing_output,
         slots: args.slots,
+        weight: args.weight_column,
     };
     let table = read_csv(read_file(&args.table)?.as_bytes(), &options).map_err(|source| {
         CliError::Table {

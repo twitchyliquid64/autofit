@@ -36,6 +36,12 @@ model can use it in an embedding such as `colour[Red: 1, Green: 2x]`.
   `t0`, `t1`, ... are reserved for the trunk expressions of a model.
 - `-o` names an output column. An output column must be real.
 - `--ignore` leaves a column out.
+- `--weight-column` names a column with the weight of each row. The loss
+  is then the weighted mean of the squared errors, so a row with a small
+  weight (for example, a measurement of lower quality) has a small effect
+  on the search. A weight is a number larger than zero. Only the ratios
+  of the weights have an effect. The column is not an input. `eval`
+  accepts the same option and then prints the weighted loss.
 - A cell must not be empty, and a number must be finite.
 
 ### Slots

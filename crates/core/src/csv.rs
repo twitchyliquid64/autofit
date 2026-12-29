@@ -6,7 +6,7 @@ use std::io;
 use minicas::core::EnumTy;
 
 use crate::error::CsvError;
-use crate::table::{Input, Output, Table, Values, is_name};
+use crate::table::{Input, Output, Table, Values, is_name, is_weight};
 
 /// What [`read_csv`] does with an output name that is not in the header.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -31,6 +31,10 @@ pub struct CsvOptions {
     pub missing_output: MissingOutput,
     /// The stems of the slot columns. See [`Table::with_slots`].
     pub slots: Vec<String>,
+    /// The name of the column with the weight of each row, or `None` if
+    /// all rows have the same weight. The column is not an input. See
+    /// [`Table::with_weights`].
+    pub weight: Option<String>,
 }
 
 /// The cells of one column, with the row of each cell counted from 1.
@@ -85,6 +89,22 @@ impl Cells<'_> {
         Ok(Output::new(self.name, values))
     }
 
+    /// Returns the weight of each row.
+    fn weights(&self) -> Result<Vec<f64>, CsvError> {
+        self.rows()
+            .map(|(row, text)| {
+                text.parse::<f64>()
+                    .ok()
+                    .filter(|weight| is_weight(*weight))
+                    .ok_or_else(|| CsvError::InvalidWeight {
+                        row,
+                        column: self.name.to_string(),
+                        text: text.to_string(),
+                    })
+            })
+            .collect()
+    }
+
     /// Returns the values of an input column. The column is real if every
     /// cell is a number. Otherwise it is a category column.
     fn input(&self) -> Result<Input, CsvError> {
@@ -133,8 +153,10 @@ impl Cells<'_> {
 
 /// Reads a table from CSV text with a header row. The columns in
 /// `options.outputs` are the outputs. The columns in `options.ignore` are
-/// not in the table. Every other column is an input. The reader removes
-/// the spaces at the start and the end of each cell.
+/// not in the table. The column `options.weight`, if given, has the weight
+/// of each row (see [`Table::with_weights`]). Every other column is an
+/// input. The reader removes the spaces at the start and the end of each
+/// cell.
 ///
 /// An input column is real if every cell is a finite number. Otherwise it
 /// is a category column, and each distinct cell text is a category.
@@ -153,8 +175,11 @@ impl Cells<'_> {
 /// [`CsvError::UnknownOutput`] if an output is not in the header and
 /// `options.missing_output` is [`MissingOutput::Error`],
 /// [`CsvError::UnknownIgnored`] if an ignored column is not in the header, [`CsvError::OutputIgnored`] if a
-/// column is an output and ignored, [`CsvError::EmptyCell`] for an empty
-/// cell, [`CsvError::OutputNotReal`] for an output cell that is not a
+/// column is an output and ignored, [`CsvError::UnknownWeight`] if the
+/// weight column is not in the header, [`CsvError::WeightColumnInUse`] if
+/// the weight column is also an output or ignored,
+/// [`CsvError::InvalidWeight`] for a weight that is not a finite number
+/// larger than zero, [`CsvError::EmptyCell`] for an empty cell, [`CsvError::OutputNotReal`] for an output cell that is not a
 /// number, [`CsvError::NonFinite`] for a number that is NaN or infinite,
 /// [`CsvError::InvalidCategory`] for a category that is not a valid
 /// variant name, and [`CsvError::Table`] if the columns do not make a
@@ -183,6 +208,15 @@ pub fn read_csv(reader: impl io::Read, options: &CsvOptions) -> Result<Table, Cs
     if let Some(name) = outputs.iter().find(|name| options.ignore.contains(name)) {
         return Err(CsvError::OutputIgnored(name.to_string()));
     }
+    if let Some(name) = &options.weight {
+        if !has(name) {
+            return Err(CsvError::UnknownWeight(name.clone()));
+        }
+        if options.outputs.contains(name) || options.ignore.contains(name) {
+            return Err(CsvError::WeightColumnInUse(name.clone()));
+        }
+    }
+    let is_weight_column = |name: &str| options.weight.as_deref() == Some(name);
     let columns = header
         .iter()
         .enumerate()
@@ -204,6 +238,7 @@ pub fn read_csv(reader: impl io::Read, options: &CsvOptions) -> Result<Table, Cs
     let inputs = columns
         .iter()
         .filter(|cells| !outputs.iter().any(|output| *output == cells.name))
+        .filter(|cells| !is_weight_column(cells.name))
         .map(Cells::input)
         .collect::<Result<Vec<_>, _>>()?;
     let outputs = outputs
@@ -216,7 +251,16 @@ pub fn read_csv(reader: impl io::Read, options: &CsvOptions) -> Result<Table, Cs
                 .output()
         })
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(Table::new(inputs, outputs)?.with_slots(&options.slots)?)
+    let weights = columns
+        .iter()
+        .find(|cells| is_weight_column(cells.name))
+        .map(Cells::weights)
+        .transpose()?;
+    let table = Table::new(inputs, outputs)?.with_slots(&options.slots)?;
+    Ok(match weights {
+        Some(weights) => table.with_weights(weights)?,
+        None => table,
+    })
 }
 
 #[cfg(test)]
@@ -337,5 +381,75 @@ mod tests {
             read("t0,y\n1,2\n", &["y"]),
             Err(CsvError::Table(TableError::ReservedName(name))) if name == "t0"
         ));
+    }
+
+    /// Reads the text with the output `y` and the weight column `w`.
+    fn read_weighted(text: &str) -> Result<Table, CsvError> {
+        let options = CsvOptions {
+            weight: Some("w".to_string()),
+            ..options(&["y"])
+        };
+        read_csv(text.as_bytes(), &options)
+    }
+
+    #[test]
+    fn weight_column_gives_the_weights_and_is_not_an_input() {
+        let table = read_weighted("x,w,y\n1,0.5,2\n2,1,4\n").unwrap();
+        assert_eq!(table.weights(), Some(&[0.5, 1.0][..]));
+        assert_eq!(table.inputs().len(), 1);
+        assert!(table.input("w").is_none());
+    }
+
+    #[test]
+    fn column_is_an_input_if_it_is_not_named_as_the_weight_column() {
+        let table = read("x,w,y\n1,0.5,2\n", &["y"]).unwrap();
+        assert_eq!(table.weights(), None);
+        assert!(table.input("w").is_some());
+    }
+
+    #[test]
+    fn invalid_weight_names_row_and_column() {
+        ["0", "-1", "nan", "inf", "high"]
+            .into_iter()
+            .for_each(|cell| {
+                let text = format!("x,w,y\n1,1,2\n2,{cell},4\n");
+                assert!(
+                    matches!(
+                        read_weighted(&text),
+                        Err(CsvError::InvalidWeight { row: 2, column, text })
+                            if column == "w" && text == cell
+                    ),
+                    "{cell}"
+                );
+            });
+    }
+
+    #[test]
+    fn unknown_weight_column_is_an_error() {
+        assert!(matches!(
+            read_weighted("x,y\n1,2\n"),
+            Err(CsvError::UnknownWeight(name)) if name == "w"
+        ));
+    }
+
+    #[test]
+    fn weight_column_that_is_an_output_or_ignored_is_an_error() {
+        let as_output = CsvOptions {
+            weight: Some("y".to_string()),
+            ..options(&["y"])
+        };
+        let as_ignored = CsvOptions {
+            weight: Some("w".to_string()),
+            ignore: vec!["w".to_string()],
+            ..options(&["y"])
+        };
+        [(as_output, "y"), (as_ignored, "w")]
+            .into_iter()
+            .for_each(|(options, expected)| {
+                assert!(matches!(
+                    read_csv("x,w,y\n1,1,2\n".as_bytes(), &options),
+                    Err(CsvError::WeightColumnInUse(name)) if name == expected
+                ));
+            });
     }
 }

@@ -421,6 +421,15 @@ impl<'a> Problem<'a> {
         1.0 / (rows as f64 * self.evaluation.variances()[k])
     }
 
+    /// Returns the factor of the squared residual of the row in the loss:
+    /// `scale` times the weight of the row. `scale` is the value of
+    /// [`Problem::scale`] for the output.
+    fn row_scale(&self, scale: f64, row: usize) -> f64 {
+        self.evaluation
+            .weights()
+            .map_or(scale, |weights| scale * weights[row])
+    }
+
     /// Returns the values of each trunk expression at the parameters, with
     /// the derivatives if `pass` is the backward pass. Returns `None` if a
     /// trunk expression has no real value for a sample.
@@ -573,6 +582,7 @@ impl<'a> Problem<'a> {
                     for row in 0..block.len() {
                         // The loss is not a number if a row has no value.
                         let residual = block.residual(row).unwrap_or(f64::NAN);
+                        let scale = self.row_scale(scale, block.first_sample() + row);
                         gradient.fill(0.0);
                         add_derivatives(part, block, row, &mut buffer, &mut gradient[own.clone()]);
                         uses.iter().zip(&self.ranges).zip(&trunk).for_each(
@@ -624,6 +634,7 @@ impl<'a> Problem<'a> {
                         loss = (0..block.len()).fold(loss, |loss, row| {
                             // The loss is not a number if a row has no value.
                             let residual = block.residual(row).unwrap_or(f64::NAN);
+                            let scale = self.row_scale(scale, block.first_sample() + row);
                             loss + scale * residual * residual
                         });
                     })
@@ -895,5 +906,47 @@ mod tests {
         let fitted = joint_fit(&start, &evaluation, STRICT).unwrap();
         let loss = evaluation.loss(&fitted).unwrap().total();
         assert!(loss < 1e-12, "{fitted} has the loss {loss}");
+    }
+
+    /// Reads the text with the output `y` and the weight column `w`.
+    fn weighted_table(text: &str) -> crate::table::Table {
+        let options = CsvOptions {
+            outputs: vec!["y".to_string()],
+            weight: Some("w".to_string()),
+            ..CsvOptions::default()
+        };
+        read_csv(text.as_bytes(), &options).unwrap()
+    }
+
+    #[test]
+    fn the_two_calculations_of_the_loss_agree_with_weights() {
+        let table = weighted_table("x,w,y\n1,0.5,2\n2,3,5\n4,1,3\n");
+        let evaluation = Evaluation::new(&table);
+        let candidate = Candidate::parse("t0 = 2x - 3/7\ny = t0 * t0", &table).unwrap();
+        let problem = Problem::new(&candidate, &evaluation).unwrap();
+        let mut evaluators = problem.evaluators();
+        let parameters = problem.parameters();
+        let loss = problem.loss(&mut evaluators, &parameters).unwrap();
+        let linearised = problem.linearise(&mut evaluators, &parameters).unwrap();
+        assert_eq!(loss, linearised.loss);
+        let expected = evaluation.loss(&candidate).unwrap().total();
+        assert!((loss - expected).abs() < 1e-12 * expected);
+    }
+
+    #[test]
+    fn fit_with_weights_gives_the_weighted_regression_line() {
+        let table = weighted_table("x,w,y\n0,3,1\n1,1,3\n2,1,7\n");
+        let evaluation = Evaluation::new(&table);
+        let start = Candidate::parse("y = 1/2 + 3/2 * x", &table).unwrap();
+        let fitted = joint_fit(&start, &evaluation, STRICT).unwrap();
+        let loss = evaluation.loss(&fitted).unwrap().total();
+        // The weighted least squares line. The line without weights is
+        // `y = 2/3 + 3 * x`, which has a larger weighted loss.
+        let line = Candidate::parse("y = 7/8 + 23/8 * x", &table).unwrap();
+        let expected = evaluation.loss(&line).unwrap().total();
+        assert!(
+            (loss - expected).abs() < 1e-9,
+            "{fitted} has the loss {loss}"
+        );
     }
 }

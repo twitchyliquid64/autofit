@@ -78,6 +78,20 @@ pub enum TableError {
     /// The columns of a stem are not all real or all category columns.
     #[error("the columns of the stem `{0}` are not all real columns or all category columns")]
     SlotTypeMismatch(String),
+    /// The list of weights does not have one weight for each row.
+    #[error("there are {found} weights, but the table has {expected} rows")]
+    WeightCount {
+        /// The number of rows of the table.
+        expected: usize,
+        /// The number of weights.
+        found: usize,
+    },
+    /// A weight is not a finite number larger than zero.
+    #[error("row {row}: the weight is not a finite number larger than zero")]
+    InvalidWeight {
+        /// The row, counted from 1.
+        row: usize,
+    },
 }
 
 /// An error from the conversion of CSV text to a [`Table`](crate::Table).
@@ -97,6 +111,26 @@ pub enum CsvError {
     /// The caller names a column as an output and as ignored.
     #[error("the column `{0}` is an output and is also ignored")]
     OutputIgnored(String),
+    /// The caller names a weight column that is not in the table.
+    #[error("the weight column `{0}` is not in the table")]
+    UnknownWeight(String),
+    /// The caller names a column as the weight column and also as an
+    /// output or as ignored.
+    #[error("the weight column `{0}` is also an output or an ignored column")]
+    WeightColumnInUse(String),
+    /// A cell of the weight column is not a finite number larger than
+    /// zero.
+    #[error(
+        "row {row}, column `{column}`: the weight `{text}` is not a finite number larger than zero"
+    )]
+    InvalidWeight {
+        /// The row, counted from 1.
+        row: usize,
+        /// The name of the column.
+        column: String,
+        /// The text of the cell.
+        text: String,
+    },
     /// A cell is empty.
     #[error("row {row}, column `{column}`: the cell is empty")]
     EmptyCell {

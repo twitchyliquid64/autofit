@@ -111,7 +111,8 @@ impl Output {
 /// reserved. A table can have no output columns. A search needs at least
 /// one output column, but the evaluation of a model does not.
 ///
-/// A table can have slots. See [`Table::with_slots`].
+/// A table can have slots. See [`Table::with_slots`]. A table can have a
+/// weight for each row. See [`Table::with_weights`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct Table {
     inputs: Vec<Input>,
@@ -120,6 +121,9 @@ pub struct Table {
     /// The stems of the slot columns. All stems have the same number of
     /// slots. The list is empty if the table has no slots.
     stems: Vec<Stem>,
+    /// The weight of each row in the loss, or `None` if all rows have the
+    /// same weight. See [`Table::with_weights`].
+    weights: Option<Vec<f64>>,
 }
 
 /// A group of input columns with the same meaning for each slot of a row,
@@ -216,6 +220,12 @@ fn check_finite(name: &str, values: &[f64]) -> Result<(), TableError> {
         })
 }
 
+/// Returns `true` if the value can be the weight of a row: a finite number
+/// larger than zero.
+pub(crate) fn is_weight(value: f64) -> bool {
+    value.is_finite() && value > 0.0
+}
+
 impl Table {
     /// Returns a table with the input columns and the output columns.
     ///
@@ -277,7 +287,60 @@ impl Table {
             outputs,
             rows,
             stems: Vec::new(),
+            weights: None,
         })
+    }
+
+    /// Returns the table with a weight for each row. The loss of a model
+    /// is then the weighted mean of the squared errors of the rows, so a
+    /// row with a small weight has a small effect on the search. Only the
+    /// ratios of the weights have an effect: the table with each weight
+    /// multiplied by the same factor gives the same loss.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TableError::WeightCount`] if there is not one weight for
+    /// each row, and [`TableError::InvalidWeight`] if a weight is not a
+    /// finite number larger than zero.
+    pub fn with_weights(self, weights: Vec<f64>) -> Result<Self, TableError> {
+        if weights.len() != self.rows {
+            return Err(TableError::WeightCount {
+                expected: self.rows,
+                found: weights.len(),
+            });
+        }
+        if let Some(row) = weights.iter().position(|weight| !is_weight(*weight)) {
+            return Err(TableError::InvalidWeight { row: row + 1 });
+        }
+        Ok(Self {
+            weights: Some(weights),
+            ..self
+        })
+    }
+
+    /// Returns the weight of each row, or `None` if all rows have the same
+    /// weight.
+    pub fn weights(&self) -> Option<&[f64]> {
+        self.weights.as_deref()
+    }
+
+    /// Returns the weight of each row, with a mean of 1 over the rows of
+    /// this table, or `None` if all rows have the same weight.
+    pub(crate) fn relative_weights(&self) -> Option<Vec<f64>> {
+        self.weights.as_ref().map(|weights| {
+            let mean = weights.iter().sum::<f64>() / weights.len() as f64;
+            weights.iter().map(|weight| weight / mean).collect()
+        })
+    }
+
+    /// Returns the table with the weights of `other`. Both tables have the
+    /// same rows.
+    pub(crate) fn with_weights_of(self, other: &Self) -> Self {
+        debug_assert_eq!(self.rows, other.rows);
+        Self {
+            weights: other.weights.clone(),
+            ..self
+        }
     }
 
     /// Returns the table with the slot columns of the stems. For the stem
@@ -531,6 +594,7 @@ impl Table {
             outputs: self.outputs.clone(),
             rows: self.rows,
             stems,
+            weights: self.weights.clone(),
         }
     }
 
@@ -597,6 +661,10 @@ impl Table {
                 .collect(),
             rows: rows.len(),
             stems: self.stems.clone(),
+            weights: self
+                .weights
+                .as_ref()
+                .map(|weights| rows.iter().map(|row| weights[*row]).collect()),
         }
     }
 
@@ -637,7 +705,9 @@ impl Table {
     }
 
     /// Returns the variance of the values of an output column. Returns 1 if
-    /// the variance is zero, because the loss divides by the variance.
+    /// the variance is zero, because the loss divides by the variance. If
+    /// the table has weights, the mean and the variance are the weighted
+    /// mean and the weighted variance.
     ///
     /// # Panics
     ///
@@ -645,8 +715,20 @@ impl Table {
     pub fn output_variance(&self, output_index: usize) -> f64 {
         let values = &self.outputs[output_index].values;
         let count = values.len() as f64;
-        let mean = values.iter().sum::<f64>() / count;
-        let variance = values.iter().map(|v| (v - mean) * (v - mean)).sum::<f64>() / count;
+        let variance = match self.relative_weights() {
+            None => {
+                let mean = values.iter().sum::<f64>() / count;
+                values.iter().map(|v| (v - mean) * (v - mean)).sum::<f64>() / count
+            }
+            Some(weights) => {
+                let mean = values.iter().zip(&weights).map(|(v, w)| w * v).sum::<f64>() / count;
+                let squares = values
+                    .iter()
+                    .zip(&weights)
+                    .map(|(v, w)| w * (v - mean) * (v - mean));
+                squares.sum::<f64>() / count
+            }
+        };
         if variance > 0.0 { variance } else { 1.0 }
     }
 
@@ -904,5 +986,77 @@ mod tests {
         )
         .unwrap();
         assert_eq!(table.output_variance(0), 1.0);
+    }
+
+    /// Returns a table with the input `x` and the output `y`.
+    fn xy(x: &[f64], y: &[f64]) -> Table {
+        Table::new(vec![real("x", x)], vec![Output::new("y", y.to_vec())]).unwrap()
+    }
+
+    #[test]
+    fn a_table_has_no_weights_by_default() {
+        assert_eq!(xy(&[1.0, 2.0], &[1.0, 2.0]).weights(), None);
+    }
+
+    #[test]
+    fn rejects_a_list_of_weights_with_the_wrong_length() {
+        assert_eq!(
+            xy(&[1.0, 2.0], &[1.0, 2.0]).with_weights(vec![1.0]),
+            Err(TableError::WeightCount {
+                expected: 2,
+                found: 1
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_a_weight_that_is_not_a_finite_number_larger_than_zero() {
+        [0.0, -1.0, f64::NAN, f64::INFINITY]
+            .into_iter()
+            .for_each(|weight| {
+                assert_eq!(
+                    xy(&[1.0, 2.0], &[1.0, 2.0]).with_weights(vec![1.0, weight]),
+                    Err(TableError::InvalidWeight { row: 2 }),
+                    "{weight}"
+                );
+            });
+    }
+
+    #[test]
+    fn each_part_of_a_split_keeps_the_weights_of_its_rows() {
+        // The weight of each row is its value of `x`.
+        let x: Vec<f64> = (1..=10).map(f64::from).collect();
+        let table = xy(&x, &x).with_weights(x.clone()).unwrap();
+        let (train, test) = table.split(0.3, 7).unwrap();
+        [train, test].iter().for_each(|part| {
+            let Values::Real(x) = part.inputs()[0].values() else {
+                panic!("the column is real");
+            };
+            assert_eq!(part.weights(), Some(x.as_slice()));
+        });
+    }
+
+    #[test]
+    fn a_subsample_keeps_the_weights_of_its_rows() {
+        let x: Vec<f64> = (1..=10).map(f64::from).collect();
+        let sample = xy(&x, &x).with_weights(x.clone()).unwrap().subsample(5);
+        assert_eq!(sample.weights(), Some(&[1.0, 3.0, 5.0, 7.0, 9.0][..]));
+    }
+
+    #[test]
+    fn weighted_variance_is_the_variance_with_each_row_repeated() {
+        // A weight of 3 is the same as 3 copies of the row.
+        let weighted = xy(&[1.0, 2.0, 3.0], &[0.0, 4.0, 6.0])
+            .with_weights(vec![3.0, 1.0, 1.0])
+            .unwrap();
+        let repeated = xy(&[1.0, 1.0, 1.0, 2.0, 3.0], &[0.0, 0.0, 0.0, 4.0, 6.0]);
+        assert!((weighted.output_variance(0) - repeated.output_variance(0)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn equal_weights_do_not_change_the_variance() {
+        let table = xy(&[1.0, 2.0, 3.0], &[0.0, 4.0, 6.0]);
+        let weighted = table.clone().with_weights(vec![0.5; 3]).unwrap();
+        assert!((weighted.output_variance(0) - table.output_variance(0)).abs() < 1e-12);
     }
 }
