@@ -692,7 +692,9 @@ products to the targets, and also tries to remove an outer
 operation (a power with one of 8 exponents, such as 1/2, 3/2 or -1, or a
 product or quotient with a column). It
 accepts only a loss of at most 1e-6 on the 25% of the rows that the fit
-does not use.
+does not use. For a table with more than 16 384 rows, the scan uses 16 384
+rows at equal distances in the table, because its time is in proportion
+to the number of rows and it runs on one thread.
 
 ### The terms of an output
 

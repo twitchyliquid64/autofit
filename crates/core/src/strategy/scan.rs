@@ -24,6 +24,15 @@ use crate::expr::uses_variable;
 use crate::rng::SearchRng;
 use crate::table::Table;
 
+/// The largest number of rows that the scan uses. For a table with more
+/// rows, the scan uses rows at equal distances in the table.
+///
+/// The time of the scan increases in proportion to the number of rows, and
+/// the scan runs on one thread before the first round. An expression that
+/// the scan accepts has almost no error (see [`MAX_LOSS`]), so its constants
+/// do not need more rows than this.
+const MAX_ROWS: usize = 16384;
+
 /// The part of the rows that gives the loss of each expression. The other
 /// rows give the expression.
 const TEST_FRACTION: f64 = 0.25;
@@ -218,7 +227,9 @@ pub(crate) fn scan(evaluation: &Evaluation, count: usize, rng: &mut SearchRng) -
     if count == 0 {
         return Vec::new();
     }
-    let table = evaluation.table();
+    let sampled =
+        (evaluation.table().rows() > MAX_ROWS).then(|| evaluation.table().subsample(MAX_ROWS));
+    let table = sampled.as_ref().unwrap_or_else(|| evaluation.table());
     // A table with very few rows has no test rows. The same rows then give
     // the expressions and their losses.
     let split = table.split(TEST_FRACTION, rng.random()).ok();
@@ -289,11 +300,21 @@ mod tests {
     use crate::csv::{CsvOptions, read_csv};
     use rand::SeedableRng;
 
-    /// Returns the evaluation of a table with 100 random rows, the columns
-    /// `a` and `b` with values from 0.2 to 2, and the outputs of `f`.
+    /// Returns the evaluation of a table with 100 random rows. See
+    /// [`evaluation_of`].
     fn evaluation(outputs: &[&str], f: impl Fn(f64, f64, &mut SearchRng) -> String) -> Evaluation {
+        evaluation_of(100, outputs, f)
+    }
+
+    /// Returns the evaluation of a table with `count` random rows, the
+    /// columns `a` and `b` with values from 0.2 to 2, and the outputs of `f`.
+    fn evaluation_of(
+        count: usize,
+        outputs: &[&str],
+        f: impl Fn(f64, f64, &mut SearchRng) -> String,
+    ) -> Evaluation {
         let mut rng = SearchRng::seed_from_u64(1);
-        let rows: String = (0..100)
+        let rows: String = (0..count)
             .map(|_| {
                 let (a, b) = (rng.random_range(0.2..2.0), rng.random_range(0.2..2.0));
                 format!("{a},{b},{}\n", f(a, b, &mut rng))
@@ -319,6 +340,13 @@ mod tests {
     #[test]
     fn finds_a_shape_below_an_outer_operation() {
         let evaluation = evaluation(&["y"], |a, b, _| ((a / b).min(1.5) + b).to_string());
+        let loss = best_loss(&evaluation);
+        assert!(loss < 1e-9, "{loss}");
+    }
+
+    #[test]
+    fn finds_a_shape_in_a_table_with_more_rows_than_the_scan_uses() {
+        let evaluation = evaluation_of(3 * MAX_ROWS, &["y"], |a, b, _| (a / b + b).to_string());
         let loss = best_loss(&evaluation);
         assert!(loss < 1e-9, "{loss}");
     }

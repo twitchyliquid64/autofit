@@ -1320,6 +1320,20 @@ loss is the loss on the test frames, so 1 is the loss of the mean.
     rounds in 215 s and returns two constants and `uy1`. A round on
     215 704 rows is too slow for a short comparison. The small table is
     for the search. No search on the small table is measured yet.
+- **The time before the first round.** On the large table of molecular
+  forces (215 704 rows, 26 number columns), `--rounds 0` takes 106 s on
+  one thread. A profile gives 98% of this time to the scan of the shapes
+  for the initial population (`Shape::expressions`). The scan accepts
+  only a loss of at most 1e-6, so on forces with noise it returns no
+  candidate.
+  - With at most 16 384 rows for the scan: 11.4 s for the large table,
+    and 9.7 s against 15.9 s for the small table (29 749 rows).
+  - The ethanol table (9000 rows) is below the limit. The model after 3
+    rounds is the same, and no table of the suite is large.
+  - Not done: the scan on several threads. The scan draws its random
+    columns from one generator in sequence, so each shape then needs its
+    own generator, and the result for each seed changes.
+  - `--time` does not include the time before the first round.
 
 ## Did not help
 
