@@ -208,6 +208,33 @@ mod tests {
     }
 
     #[test]
+    fn resume_gives_the_same_population_for_any_number_of_threads() {
+        let table = table();
+        let objective = || Box::new(NodeCountPenalty::default());
+        let mut search = Search::new(&table, objective(), options()).unwrap();
+        (0..2).for_each(|_| {
+            search.round();
+        });
+        let mut text = Vec::new();
+        write_checkpoint(&mut text, &search, &[]).unwrap();
+        let text = String::from_utf8(text).unwrap();
+        let checkpoint = Checkpoint::read(&text, &table).unwrap();
+        let members = |threads| {
+            let options = SearchOptions {
+                threads,
+                ..options()
+            };
+            Search::resume(&table, objective(), options, &checkpoint)
+                .unwrap()
+                .population()
+                .iter()
+                .map(|member| (member.candidate().to_string(), member.score()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(members(1), members(4));
+    }
+
+    #[test]
     fn missing_round_is_an_error() {
         assert_eq!(
             Checkpoint::read("# autofit checkpoint\n\ny = x\n", &table()),
