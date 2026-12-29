@@ -394,7 +394,9 @@ impl Candidate {
     }
 
     /// Returns the number of nodes of the trunk expressions and the
-    /// outputs. Each trunk expression counts one time.
+    /// outputs. Each trunk expression counts one time. An embedding counts
+    /// as 4 nodes, and an entry of an embedding counts only if it has a
+    /// variable.
     pub fn node_count(&self) -> usize {
         self.trunk.iter().chain(&self.outputs).map(node_count).sum()
     }

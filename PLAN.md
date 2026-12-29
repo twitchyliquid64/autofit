@@ -263,7 +263,12 @@ are `relative` 0.1 (`--relative-complexity`) and `per_node` 1e-5
 (`--complexity`). `nodes` is the node count of the outputs plus the trunk,
 with each trunk expression counted once. An embedding counts as 4 nodes,
 and an entry of an embedding with no variable counts as 0, so a table of
-constants over a category costs 4 for any number of variants. The default
+constants over a category costs 4 for any number of variants. Each other
+count of nodes is the same count (`expr::node_count`): the limit of the
+size of an expression (`--max-nodes`), its default from the number of
+columns, the limit of a mutation and of a crossover, the cost of a node
+in the scan and in `Shapes`, the smallest size for `Reuse` and `Hoist`,
+and the `nodes` of a printed model. The default
 means "a node must decrease the loss by about 10%, and by at least
 0.001% of the variance of an output".
 

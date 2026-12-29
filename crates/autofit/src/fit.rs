@@ -56,7 +56,8 @@ pub struct FitArgs {
     /// The score penalty for each node of a model, as a part of the loss
     #[arg(long, default_value_t = NodeCountPenalty::default().relative)]
     relative_complexity: f64,
-    /// The largest number of nodes of one expression (default: 60, or more
+    /// The largest number of nodes of one expression. A table of constants
+    /// over a category counts as 4 nodes (default: 60, or more
     /// for a table with many input columns)
     #[arg(long)]
     max_nodes: Option<usize>,

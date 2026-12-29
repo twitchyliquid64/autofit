@@ -26,9 +26,28 @@ pub(crate) fn is_real(node: &Node) -> bool {
     !matches!(node.returns(), Some(Ty::Bool | Ty::Enum(_)))
 }
 
-/// Returns the number of nodes of the expression.
+/// The number of nodes that an embedding counts as, without its entries.
+const EMBEDDING_NODES: usize = 4;
+
+/// Returns the number of nodes of the expression. The score, each limit
+/// of the size and the size of a model in a report use this number.
+///
+/// An embedding counts as 4 nodes. An entry of an embedding that has no
+/// variable counts as 0 nodes, because a table of constants is one choice
+/// for each category and not a more complex expression. Each other entry
+/// and each other node counts as 1 node for each node of the tree.
 pub(crate) fn node_count(node: &Node) -> usize {
-    1 + node.children().map(node_count).sum::<usize>()
+    match node.as_embed() {
+        Some(embed) => {
+            let entries: usize = embed
+                .entries()
+                .filter(|(_, entry)| entry.variables().next().is_some())
+                .map(|(_, entry)| node_count(entry))
+                .sum();
+            EMBEDDING_NODES + entries
+        }
+        None => 1 + node.children().map(node_count).sum::<usize>(),
+    }
 }
 
 /// Returns true if the expression uses the variable with the name.
@@ -89,12 +108,29 @@ mod tests {
     use minicas::core::ast::NodeIndex;
 
     #[test]
-    fn the_node_count_is_the_count_of_the_node_index() {
+    fn an_embedding_counts_as_four_nodes_and_its_entries_with_a_variable() {
+        let count = |text: &str| node_count(&text.parse::<Node>().unwrap());
+        // Each entry is a constant.
+        assert_eq!(count("c[A: 1, B: 2]"), 4);
+        assert_eq!(count("c[A: 1, B: 2, C: 3, D: 4]"), 4);
+        // The entry `2 * x` has 3 nodes.
+        assert_eq!(count("c[A: 2 * x, B: 1]"), 7);
+        // The product and `x` have 1 node each.
+        assert_eq!(count("c[A: 1, B: 2] * x"), 6);
+        // An embedding of constants in an entry with a variable counts as 4.
+        assert_eq!(count("c[A: x * d[P: 1, Q: 2], B: 1]"), 10);
+        // An entry that is an embedding has the variable of its category,
+        // so it counts.
+        assert_eq!(count("c[A: d[P: 1, Q: 2], B: d[P: 3, Q: 4]]"), 12);
+    }
+
+    #[test]
+    fn the_node_count_with_no_embedding_is_the_count_of_the_node_index() {
         [
             "x",
             "2 * x + 1",
             "{x + 1 if x < 2; otherwise max(x, z) / 3}",
-            "c[A: 2 * x, B: 1] * root(pow(x, 3), 2) - |z|",
+            "2 * x * root(pow(x, 3), 2) - |z|",
         ]
         .iter()
         .for_each(|text| {

@@ -1375,6 +1375,22 @@ loss is the loss on the test frames, so 1 is the loss of the mean.
     and 4 minutes do not rank the two versions by the loss. The rounds
     become slower when the models have more nodes: the fit and the loss
     on all rows are then the largest cost.
+- **One count of nodes for the score and the limits.** Before, only the
+  score counted an embedding as 4 nodes and an entry with no variable as
+  0. The limit of the size of an expression and the printed `nodes`
+  counted each entry, so an embedding of constants over a category with
+  4 variants had 5 nodes for the limit. Each count now uses the count of
+  the score. An entry that is an embedding has a variable, so an
+  embedding over two category columns with 4 variants each has 20 nodes
+  (21 for the limit before). A table with no category column has the same
+  search as before.
+  - The 10 problems with a category column, 16 seeds, 40 rounds: 160 of
+    160 before and 158 of 160 after. The two runs are of
+    `category_scale_on_a_ratio_of_roots`.
+  - That problem on 144 other seeds (`first-seed=100` and `200`): 138
+    before and 137 after. With the first 16 seeds, 154 and 151 of 160.
+    The difference is in the range of the seeds.
+  - Not measured: the effect on the table of molecular forces.
 
 ## Did not help
 

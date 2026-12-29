@@ -98,11 +98,12 @@ impl Variables {
 
     /// Returns the number of nodes of a sum with one term for each
     /// variable and an offset. The term of a real variable is `c * x`. The
-    /// term of a category variable is an embedding of constants.
+    /// term of a category variable is an embedding of constants, which
+    /// counts as 4 nodes (see [`node_count`]).
     pub(crate) fn sum_node_count(&self) -> usize {
         // Each term has one more node for its addition.
         let reals = 4 * self.reals.len();
-        let categories: usize = self.categories.iter().map(|(_, ty)| ty.len() + 2).sum();
+        let categories = 5 * self.categories.len();
         reals + categories + 1
     }
 
@@ -524,7 +525,7 @@ mod tests {
             match mutate(&mut rng, &node, &variables, max_nodes, None) {
                 Some(next) => {
                     assert!(typecheck(&next).is_ok(), "{next} does not type-check");
-                    assert!(NodeIndex::new(&next).node_count() <= max_nodes, "{next}");
+                    assert!(node_count(&next) <= max_nodes, "{next}");
                     (next, changed + 1)
                 }
                 None => (start.clone(), changed),
@@ -774,10 +775,7 @@ mod tests {
             + Node::constant(4) * z()
             + Node::from(embedding)
             + Node::constant(5);
-        assert_eq!(
-            variables().sum_node_count(),
-            NodeIndex::new(&sum).node_count()
-        );
+        assert_eq!(variables().sum_node_count(), node_count(&sum));
     }
 
     #[test]

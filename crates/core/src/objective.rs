@@ -1,31 +1,7 @@
 //! The objective: the score of a candidate from its loss and its
 //! complexity.
 
-use minicas::core::ast::Node;
-
 use crate::candidate::Candidate;
-
-/// The number of nodes that an embedding counts as, without its entries.
-const EMBEDDING_NODES: usize = 4;
-
-/// Returns the number of nodes of the expression for the penalty. An
-/// embedding counts as 4 nodes. An entry of an embedding that has no
-/// variable counts as 0 nodes, because a table of constants is one choice
-/// per category and not a more complex expression. Each other entry and
-/// each other node counts as usual.
-fn penalty_nodes(node: &Node) -> usize {
-    match node.as_embed() {
-        Some(embed) => {
-            let entries: usize = embed
-                .entries()
-                .filter(|(_, entry)| entry.variables().next().is_some())
-                .map(|(_, entry)| penalty_nodes(entry))
-                .sum();
-            EMBEDDING_NODES + entries
-        }
-        None => 1 + node.children().map(penalty_nodes).sum::<usize>(),
-    }
-}
 
 /// The score of a candidate. The population compares candidates by their
 /// score. A lower score is better.
@@ -73,13 +49,7 @@ impl Default for NodeCountPenalty {
 
 impl Objective for NodeCountPenalty {
     fn score(&self, loss: f64, candidate: &Candidate) -> f64 {
-        let nodes: usize = candidate
-            .trunk()
-            .iter()
-            .chain(candidate.outputs())
-            .map(penalty_nodes)
-            .sum();
-        let nodes = nodes as f64;
+        let nodes = candidate.node_count() as f64;
         loss * (1.0 + self.relative * nodes) + self.per_node * nodes
     }
 }
