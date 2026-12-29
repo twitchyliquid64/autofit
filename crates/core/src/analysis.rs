@@ -15,6 +15,8 @@ const MIN_SIDE: usize = 5;
 ///
 /// The scoring calculates the residuals. The first strategy that needs a
 /// statistic calculates it, and the later strategies use the same value.
+/// Several jobs of one round can use the analysis of one member at the
+/// same time.
 #[derive(Debug, Default)]
 pub(crate) struct Analysis {
     /// The residuals of each output, one for each row.
@@ -49,16 +51,25 @@ impl Analysis {
         candidate: &Candidate,
         evaluation: &Evaluation,
     ) -> &ExprStats {
-        self.stats[output].get_or_init(|| {
-            let batches = evaluation
-                .batches(candidate)
-                .expect("a scored candidate has a real value for each row");
-            ExprStats::collect(
-                &candidate.outputs()[output],
-                &batches[output],
-                LossKind::SquaredError,
-            )
-        })
+        let cell = &self.stats[output];
+        if let Some(stats) = cell.get() {
+            return stats;
+        }
+        // The calculation is not inside `get_or_init`. For a large table
+        // it waits for the thread pool, and a thread that waits can start
+        // a second job for the same member. That job would wait for the
+        // cell, which its own thread initializes, and never continue.
+        // Two jobs can calculate the statistics at the same time. They
+        // get equal values, and the cell keeps the first.
+        let batches = evaluation
+            .batches(candidate)
+            .expect("a scored candidate has a real value for each row");
+        let stats = ExprStats::collect(
+            &candidate.outputs()[output],
+            &batches[output],
+            LossKind::SquaredError,
+        );
+        cell.get_or_init(|| stats)
     }
 
     /// Returns the size of the largest step in the residuals, in the range
@@ -168,5 +179,39 @@ mod tests {
             first,
             analysis.stats(0, &candidate, &evaluation)
         ));
+    }
+
+    #[test]
+    fn jobs_for_one_member_get_the_statistics_at_the_same_time() {
+        use rayon::prelude::*;
+        use std::sync::Arc;
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let table = crate::table::slot_table(400);
+        let text = "t0 = el[B: 3, A: 2] * (r - 3/4)\nt1 = t0 * u\ny = t1 + x / 3";
+        let candidate = Arc::new(Candidate::parse(text, &table).unwrap());
+        // The trunk values come from the chunks on several threads.
+        let evaluation = Arc::new(Evaluation::with_chunk_rows(&table, 4));
+        let (sender, receiver) = mpsc::channel();
+        // The work runs on its own thread, so that a deadlock fails the
+        // test and does not stop it.
+        std::thread::spawn(move || {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(16)
+                .build()
+                .unwrap();
+            pool.install(|| {
+                (0..300).for_each(|_| {
+                    let residuals = evaluation.evaluate(&candidate).unwrap().residuals;
+                    let analysis = Analysis::new(residuals);
+                    (0..64).into_par_iter().for_each(|_| {
+                        analysis.stats(0, &candidate, &evaluation);
+                    });
+                });
+            });
+            sender.send(()).unwrap();
+        });
+        assert!(receiver.recv_timeout(Duration::from_secs(60)).is_ok());
     }
 }

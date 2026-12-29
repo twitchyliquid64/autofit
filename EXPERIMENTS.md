@@ -1730,6 +1730,12 @@ loss is the loss on the test frames, so 1 is the loss of the mean.
     loss for each seed. The time of a round did not change clearly. The
     run of seed 1 with the option stopped making progress after round 10
     and continued from the checkpoint of round 10, so its row is not a
-    clean comparison. The cause is not known. The effect is opposite to
+    clean comparison. The cause was a deadlock in `Analysis::stats`. The
+    statistics of a member with a trunk were calculated inside
+    `OnceLock::get_or_init`, and for a large table that calculation waits
+    for the thread pool. A thread that waits there can start a second job
+    for the same elite member, and that job then waits for the same cell.
+    The calculation is now outside the cell. One job for each member
+    cannot have this deadlock. The effect is opposite to
     the effect on the test problems, which do not have a long search on
     a large table.
