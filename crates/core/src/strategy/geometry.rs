@@ -19,6 +19,7 @@
 use std::collections::BTreeSet;
 
 use minicas::core::ast::{Binary, Node};
+use minicas::stats::Batch;
 use rand::seq::IndexedRandom;
 
 use super::{Context, Offspring};
@@ -250,17 +251,16 @@ impl Data<'_> {
 /// Returns the choices with the quantity `expression` in the trunk and a
 /// power of it in the output at `output`, for each exponent of
 /// [`EXPONENTS`]. Returns `None` if the trunk is full or the quantity has no
-/// value for a row.
+/// value for a row. `batch` is the batch of the output.
 fn powers(
     member: &Scored,
     expression: &Node,
     output: usize,
+    batch: &Batch,
     ctx: &Context<'_>,
 ) -> Option<Vec<Choice>> {
     let candidate = member.candidate();
     let (trunk, index) = with_trunk(candidate, expression, ctx)?;
-    let batches = ctx.evaluation.batches(candidate).ok()?;
-    let batch = &batches[output];
     let targets = batch.targets()?;
     let d = all_values(expression, batch)?;
     let mean = d.iter().map(|d| d.abs()).sum::<f64>() / d.len() as f64;
@@ -326,16 +326,16 @@ fn quadratic_fit(u: &[f64], r: &[f64]) -> Option<(f64, f64, f64, f64)> {
 /// quantity `q` in the trunk and `a0 + b * (u^2 + p * u)` added to the
 /// output at `output`, for each exponent of [`SHARED_EXPONENTS`]. `c` is the mean of
 /// the absolute value of `q`, so `u` is near 1. Returns `None` if the
-/// quantity has no value for a row.
+/// quantity has no value for a row. `batch` is the batch of the output.
 fn shared_powers(
     member: &Scored,
     quantity: &Node,
     output: usize,
+    batch: &Batch,
     ctx: &Context<'_>,
 ) -> Option<Vec<Choice>> {
     let candidate = member.candidate();
-    let batches = ctx.evaluation.batches(candidate).ok()?;
-    let q = all_values(quantity, &batches[output])?;
+    let q = all_values(quantity, batch)?;
     let c = q.iter().map(|q| q.abs()).sum::<f64>() / q.len() as f64;
     if !(c > 0.0 && c.is_finite()) {
         return None;
@@ -399,10 +399,21 @@ pub(super) fn propose(
     let outputs: Vec<usize> = (0..candidate.outputs().len()).collect();
     let output = *outputs.choose(rng)?;
     let quantities = quantities(&ctx.variables.points);
-    let choices = |find: fn(&Scored, &Node, usize, &Context<'_>) -> Option<Vec<Choice>>| {
+    if quantities.is_empty() {
+        return Some(Vec::new());
+    }
+    // The batch has the values of the trunk expressions for each row. The
+    // evaluation of the trunk is slow on a large table, and each quantity
+    // uses the same batch.
+    let Ok(batches) = ctx.evaluation.batches(candidate) else {
+        return Some(Vec::new());
+    };
+    let batch = &batches[output];
+    type Find = fn(&Scored, &Node, usize, &Batch, &Context<'_>) -> Option<Vec<Choice>>;
+    let choices = |find: Find| {
         quantities
             .iter()
-            .filter_map(move |quantity| find(member, quantity, output, ctx))
+            .filter_map(move |quantity| find(member, quantity, output, batch, ctx))
             .flatten()
     };
     let mut found: Vec<Choice> = choices(powers).chain(choices(shared_powers)).collect();
