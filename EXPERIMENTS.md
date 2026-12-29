@@ -1258,6 +1258,68 @@ loss is the loss on the test frames, so 1 is the loss of the mean.
   with minicas 0.12, on a machine with other work.
   The code with the subsamples for a large table gives the same report
   again: no table of the suite is large.
+- **More molecules and two families of methods** (`md_local.py` with
+  `MOLECULE,SOURCE=PATH` inputs). The files come from the sGDML site
+  (`quantum-machine.org/gdml`), all with forces in kcal/mol/Å and only
+  the elements H, C, N and O.
+  - Coupled cluster, 1000 frames for the search and 500 to 1000 other
+    frames for the test: ethanol (CCSD(T), cc-pVTZ), malonaldehyde and
+    benzene (CCSD(T), cc-pVDZ), toluene (CCSD(T)) and aspirin (CCSD). No
+    file has N.
+  - MD17 (PBE+TS, 100 000 to 990 000 frames): the same five molecules and
+    naphthalene, salicylic acid, uracil, paracetamol and azobenzene.
+  - MD22 (PBE+MBD, 10 000 to 85 000 frames): the peptide Ac-Ala3-NHMe (42
+    atoms), the fatty acid DHA (56), the sugar stachyose (87) and the DNA
+    base pairs AT-AT (60) and AT-AT-CG-CG (118).
+  - rMD17 on figshare did not download (an empty reply).
+  - The tables are in `data/tables/`, with 5 neighbours and each unit
+    vector column. `md_all_k5.train.csv` has 215 704 rows: each frame of
+    the coupled cluster files for the search (66 000 rows) and 10 000
+    rows for each PBE file. `md_all_k5.small.train.csv` has 29 749 rows,
+    1500 for each file. `md_all_k5.test.csv` has 336 624 rows: the
+    coupled cluster test files and 20 000 rows for each PBE file. No
+    frame of a PBE file is in a table for the search and in the test
+    table.
+  - The columns `mol` and `src` name the molecule and the method. Use
+    `--ignore mol --ignore frame --ignore i`. With no `--ignore src`, the
+    source is an input.
+  - **The best model for ethanol does not apply to another molecule.**
+    The model of the 600 s run with subsamples has the test losses 0.08,
+    0.13 and 0.11 for ethanol. On the coupled cluster test frames of
+    malonaldehyde, benzene, toluene and aspirin, most of its losses are
+    between 6 and 120, and the lowest is 0.47.
+  - **The difference between the two families, measured.** Each coupled
+    cluster frame has the geometry of one MD17 frame, so the two forces
+    for the same geometry can be compared (300 frames for each molecule,
+    after a rotation of the MD17 frame). The root mean square of the
+    difference of a force component, in kcal/mol/Å, and its square as a
+    part of the variance of a component:
+
+    | Molecule | Difference | Part of the variance |
+    |---|---|---|
+    | ethanol | 6.26 | 0.053 |
+    | malonaldehyde | 3.86 | 0.016 |
+    | benzene | 4.22 | 0.036 |
+    | toluene | 4.32 | 0.021 |
+    | aspirin (CCSD) | 6.60 | 0.044 |
+
+    A model with no `src` input gives one force for the two families. With
+    equal weights its best force is the mean of the two, so its loss on
+    each family cannot be below a quarter of this part. The best model for
+    ethanol has an error of 8.8, so the difference of the methods is
+    smaller than the error of the model, but not much smaller.
+  - **The weight column `w`.** 1 for the coupled cluster rows and 0.75
+    for the PBE rows. The value is `e^2 / (e^2 + d^2)` with the error of
+    the best model `e = 8.8` and the mean difference `d = 5.2`. A lower
+    model error gives a lower weight: 0.5 for `e = 5.2`. Each row with N
+    and each MD22 molecule is a PBE row, so a small weight for PBE also
+    removes these from the loss. Aspirin has the weight 1: no file
+    compares CCSD with CCSD(T).
+  - A search on the large table with `--weight-column w`, the slots, 4
+    threads and `--time 90s` reads the table and runs, but it has 3
+    rounds in 215 s and returns two constants and `uy1`. A round on
+    215 704 rows is too slow for a short comparison. The small table is
+    for the search. No search on the small table is measured yet.
 
 ## Did not help
 
