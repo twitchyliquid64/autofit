@@ -1709,10 +1709,27 @@ loss is the loss on the test frames, so 1 is the loss of the mean.
   0 to 2 of 8 seeds). Not tested: a search that is stagnant for many
   rounds on a large table. The option stays for that test
   (`--elite-jobs`, `--elite-pressure`), and it is not the default.
-  - **A large table (the user, 2026-12-28).** A run of a much larger
-    problem with the option got a lower loss in fewer rounds than a run
-    without it. The best member stayed the same for 2 or 3 rounds in a
-    row, against 5 or 6 without the option. The report has no numbers
-    for the loss, the values of `N` and `P`, or the seeds. The effect is
-    opposite to the effect on the test problems, which do not have a
-    long search on a large table.
+  - **A large table of molecular forces (a report from the user,
+    2026-12-28).** `--elite-jobs 3` with the default pressure of 3,
+    commit `ad8377f`. 215 000 rows, the outputs `f1`, `f2` and `f3`, 5
+    slot stems, a population of 500, 200 threads, `--relative-complexity
+    0.001`, `--complexity 2e-6`, `--max-nodes 200`, `--max-trunk 9`,
+    `--holdout 0.2`, seeds 1 to 3, 20 rounds. The test loss is the
+    weighted loss on a different table of 337 000 rows, as a sum over the
+    outputs.
+
+    | Seed | Score at round 20, without and with | Rounds of 20 with no better score | Test loss with, 20 rounds | Test loss without, 30 rounds |
+    |---|---|---|---|---|
+    | 1 | 1.617, 1.681 | 6, 2 | 1.40 | 1.08 |
+    | 2 | 1.749, 1.281 | 5, 3 | 1.11 | 1.25 |
+    | 3 | 1.839, 1.710 | 7, 1 | 1.41 | 1.60 |
+
+    The rounds with no better score went from 18 to 6 of 60. Seeds 2 and
+    3 with the option have a lower test loss after 20 rounds than without
+    it after 30 rounds. The holdout loss is within 1.5% of the training
+    loss for each seed. The time of a round did not change clearly. The
+    run of seed 1 with the option stopped making progress after round 10
+    and continued from the checkpoint of round 10, so its row is not a
+    clean comparison. The cause is not known. The effect is opposite to
+    the effect on the test problems, which do not have a long search on
+    a large table.
