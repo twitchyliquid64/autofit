@@ -1709,3 +1709,10 @@ loss is the loss on the test frames, so 1 is the loss of the mean.
   0 to 2 of 8 seeds). Not tested: a search that is stagnant for many
   rounds on a large table. The option stays for that test
   (`--elite-jobs`, `--elite-pressure`), and it is not the default.
+  - **A large table (the user, 2026-12-28).** A run of a much larger
+    problem with the option got a lower loss in fewer rounds than a run
+    without it. The best member stayed the same for 2 or 3 rounds in a
+    row, against 5 or 6 without the option. The report has no numbers
+    for the loss, the values of `N` and `P`, or the seeds. The effect is
+    opposite to the effect on the test problems, which do not have a
+    long search on a large table.

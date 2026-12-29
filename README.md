@@ -119,7 +119,8 @@ A round has one job for each member of the population. `--elite-jobs N`
 gives `N` jobs to each elite member and divides the other jobs between
 the other members at random, with more jobs for a member with a low
 score (`--elite-pressure`, default 3). This option is an experiment. It
-did not help on the test problems.
+did not help on the small test problems, and it helped in a long run on
+a large table.
 
 A model file has one line `name = expression` for each output. Lines
 `t0 = ...`, `t1 = ...` before the outputs are trunk expressions that the

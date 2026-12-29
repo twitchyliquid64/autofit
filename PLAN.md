@@ -760,8 +760,10 @@ other members has the other jobs, with replacement and with the weight
 `(lowest / score) ^ P`, where `lowest` is the lowest score of these
 members. The generator of the selection comes from the seed and the
 round. The option lost on the test problems (`EXPERIMENTS.md`, "More
-jobs for the elite members"). It stays for a test on a large table where
-the best score does not change for many rounds.
+jobs for the elite members"). In one run of the user on a large table it
+gave a lower loss in fewer rounds, and the best member changed more
+often. Open question: when the option must be the default, for example
+for a large table or after rounds with no change of the best score.
 
 No job reads anything that another job of the same round writes, and the
 order of insertion is fixed, so the result does not depend on the number
