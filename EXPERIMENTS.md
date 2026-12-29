@@ -1328,6 +1328,17 @@ loss is the loss on the test frames, so 1 is the loss of the mean.
   `noisy_nesting_of_depth_4` 24 and 24, in total 77 and 85 of 120. The
   difference of the suite is noise. The test does not separate the
   effect of minicas 0.13 from the effect of minicas 0.14.
+- **The problem suite with minicas 0.15.** Every problem, 8 seeds, 60
+  rounds. minicas 0.15 combines the embeddings with the same selector,
+  and it keeps a constant with a constant embedding. The code with
+  minicas 0.14 recovers 1497 of 1616 runs, and the code with minicas
+  0.15 recovers 1496. Three problems change: `soft_pair_potential` 2 to
+  5, `shape_for_each_variant` 4 to 1 and `nesting_of_depth_4` 5 to 4.
+  The sum of the times is 2120 s and 2111 s, with the two runs on the
+  same machine one after the other.
+  The seeds 9 to 32 of two of these problems, 60 rounds, do not repeat
+  the differences: `shape_for_each_variant` 10 and 10 of 24,
+  `soft_pair_potential` 13 to 10. The difference of the suite is noise.
 - **More molecules and two families of methods** (`md_local.py` with
   `MOLECULE,SOURCE=PATH` inputs). The files come from the sGDML site
   (`quantum-machine.org/gdml`), all with forces in kcal/mol/Å and only
