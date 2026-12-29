@@ -1308,6 +1308,26 @@ loss is the loss on the test frames, so 1 is the loss of the mean.
   with minicas 0.12, on a machine with other work.
   The code with the subsamples for a large table gives the same report
   again: no table of the suite is large.
+- **The problem suite with minicas 0.14.** Every problem, 8 seeds, 60
+  rounds. minicas 0.13 combines the constants of a sum or a product with
+  a constant embedding, and minicas 0.14 lets `prune` propose a constant
+  for a subexpression whose values differ only by rounding. The commit
+  before the two updates (minicas 0.12) recovers 1502 of 1616 runs, and
+  the code with minicas 0.14 recovers 1497. Eight problems change:
+  `condition_with_a_limited_ratio` 7 to 4, `soft_pair_potential` 5 to 2,
+  `nesting_of_depth_4` 6 to 5, `ratio_of_two_limits` 7 to 6,
+  `two_outputs_with_a_shared_ratio` 7 to 6,
+  `shape_and_scale_for_each_variant` 3 to 5, `polynomial_of_degree_7` 4
+  to 5 and `shape_for_each_variant` 3 to 4. The sum of the times is
+  628 s and 658 s.
+  The seeds 9 to 32 of four of these problems and of
+  `noisy_nesting_of_depth_4`, 60 rounds, do not repeat the losses:
+  `soft_pair_potential` 9 to 13 of 24, `nesting_of_depth_4` 13 to 15,
+  `shape_and_scale_for_each_variant` 12 to 14,
+  `condition_with_a_limited_ratio` 19 and 19,
+  `noisy_nesting_of_depth_4` 24 and 24, in total 77 and 85 of 120. The
+  difference of the suite is noise. The test does not separate the
+  effect of minicas 0.13 from the effect of minicas 0.14.
 - **More molecules and two families of methods** (`md_local.py` with
   `MOLECULE,SOURCE=PATH` inputs). The files come from the sGDML site
   (`quantum-machine.org/gdml`), all with forces in kcal/mol/Å and only
