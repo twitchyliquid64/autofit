@@ -815,9 +815,10 @@ autofit completions <shell>
   are printed.
 - A checkpoint has the options that affect the search as `# key = value`
   comment lines, the round number, then each member in the model text
-  format. `--resume` runs the members through `finish` again. The file is
-  written to a temporary file and renamed. A checkpoint does not have the
-  stems, so `--resume` needs the same `--slots`.
+  format. `--resume` folds the constants of each member and evaluates
+  it, and does not run `finish`, so the members do not change. The file
+  is written to a temporary file and renamed. A checkpoint does not have
+  the stems, so `--resume` needs the same `--slots`.
 - Errors print the `source()` chain to stderr and give a failure exit code.
 
 ## 9. Tests and tools

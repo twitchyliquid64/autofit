@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use minicas::core::ast::{Binary, Embed, Node};
+use minicas::core::ast::{Binary, Embed, Node, fold};
 use rand::RngExt;
 use rand::distr::Distribution;
 use rand::distr::weighted::WeightedIndex;
@@ -249,10 +249,15 @@ impl Search {
         search.check_not_empty()
     }
 
-    /// Returns a search that continues from a checkpoint. Each candidate
-    /// of the checkpoint goes through the post-processing again and is
-    /// inserted. The post-processing uses the threads of the search. The
-    /// next round has the number after the round of the checkpoint.
+    /// Returns a search that continues from a checkpoint. The candidates
+    /// of the checkpoint are the members of the population, with no
+    /// change. The search folds the constants of each candidate, because
+    /// the text of a fraction parses as a quotient, and evaluates the
+    /// candidate on the table, with the threads of the search. It does not
+    /// simplify the candidate or fit its constants again. A candidate that is not valid on the table is not
+    /// a member. If the checkpoint has more candidates than the capacity,
+    /// the rules of the insertion select the members. The next round has
+    /// the number after the round of the checkpoint.
     ///
     /// # Errors
     ///
@@ -267,21 +272,34 @@ impl Search {
     ) -> Result<Self, SearchError> {
         let pool = thread_pool(&options)?;
         let mut search = Self::empty(table, objective, options, pool)?;
-        // The post-processing of a candidate does not read the population,
-        // so the candidates run at the same time. `collect` keeps the order
+        // The evaluation of a candidate does not read the population, so
+        // the candidates run at the same time. `collect` keeps the order
         // of the checkpoint, so the population does not depend on the
         // number of threads.
-        let finished: Vec<Option<Scored>> = {
-            let finish_options = search.finish_options();
+        let members: Vec<Option<Scored>> = {
+            let (evaluation, objective) = (&search.evaluation, search.objective.as_ref());
             search.pool.install(|| {
                 checkpoint
                     .candidates()
                     .par_iter()
-                    .map(|candidate| finish(candidate, &finish_options, &mut Events::default()))
+                    .map(|candidate| {
+                        // The text `1/4` parses as the quotient of two
+                        // constants. The fold makes it one constant, as
+                        // it was in the member that the checkpoint holds.
+                        let candidate = candidate.try_map(|node| {
+                            let mut node = node.clone();
+                            fold(&mut node).ok()?;
+                            Some(node)
+                        })?;
+                        // A candidate that is not valid on this table
+                        // cannot be a member, so the error is not kept.
+                        let evaluated = evaluation.evaluate(&candidate).ok()?;
+                        Some(Scored::new(candidate, evaluated, objective))
+                    })
                     .collect()
             })
         };
-        finished.into_iter().flatten().for_each(|scored| {
+        members.into_iter().flatten().for_each(|scored| {
             search.population.insert(scored);
         });
         search.round = checkpoint.round();

@@ -208,6 +208,43 @@ mod tests {
     }
 
     #[test]
+    fn resume_does_not_change_the_members() {
+        let table = table();
+        let objective = || Box::new(NodeCountPenalty::default());
+        let mut search = Search::new(&table, objective(), options()).unwrap();
+        (0..2).for_each(|_| {
+            search.round();
+        });
+        let mut text = Vec::new();
+        write_checkpoint(&mut text, &search, &[]).unwrap();
+        let text = String::from_utf8(text).unwrap();
+        let checkpoint = Checkpoint::read(&text, &table).unwrap();
+        let resumed = Search::resume(&table, objective(), options(), &checkpoint).unwrap();
+        let models = |search: &Search| -> Vec<String> {
+            search
+                .population()
+                .iter()
+                .map(|member| member.candidate().to_string())
+                .collect()
+        };
+        assert_eq!(models(&resumed), models(&search));
+        resumed
+            .population()
+            .iter()
+            .zip(search.population())
+            .for_each(|(resumed, member)| {
+                let difference = (resumed.score() - member.score()).abs();
+                assert!(
+                    difference <= 1e-9 * member.score().abs(),
+                    "{}: {} and {}",
+                    member.candidate(),
+                    resumed.score(),
+                    member.score()
+                );
+            });
+    }
+
+    #[test]
     fn resume_gives_the_same_population_for_any_number_of_threads() {
         let table = table();
         let objective = || Box::new(NodeCountPenalty::default());
