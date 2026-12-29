@@ -1391,6 +1391,38 @@ loss is the loss on the test frames, so 1 is the loss of the mean.
     before and 137 after. With the first 16 seeds, 154 and 151 of 160.
     The difference is in the range of the seeds.
   - Not measured: the effect on the table of molecular forces.
+- **The longest jobs when the models have 58 nodes.** The large table of
+  molecular forces, a checkpoint after 17 rounds with
+  `--relative-complexity 0.005`, 4 more rounds, 8 threads. The jobs of a
+  round take 92 to 133 s together. The longest job takes 5 to 17 s.
+  - `Geometry` takes 3.8 s for a job, 3.3 s of it to make the candidates.
+    It evaluated the candidate over all rows two times for each of its
+    quantities. With one evaluation for each job: 0.9 s for a job, the
+    same models, and 376 s of CPU time against 461 s for the 4 rounds.
+  - `Fit` runs the longer fit on all rows for a quarter of its jobs
+    (`FitEffort::LongAllRows`). One such job takes 7 to 17 s: the joint
+    fit, and the same fit again after the thresholds are tuned. Most
+    rounds have such a job, and it sets the time of the round when there
+    are many threads.
+  - The other steps on all rows are the loss of a candidate and the
+    values of its trunk expressions (0.1 to 0.4 s for a job) and the
+    tuning of the thresholds (0.8 s for a job of `Split`).
+- **Chunks of the rows on several threads.** A table with at least
+  32 768 rows has chunks of 8192 rows. The joint fit, the values of the
+  trunk expressions and the residuals of a candidate calculate the
+  chunks in parallel.
+  - The same 4 rounds, 8 threads: 58 s against 68 s. The best loss is
+    2.124599 in both. The model is the same with 3 threads and with 8.
+    The CPU time is 432 s against 376 s, so the chunks cost about 15%
+    more work when each thread already has a job.
+  - A population of 4 with only `Fit` jobs (`-n 4 --weight fit=1000`),
+    60 rounds, 8 threads, so that 4 threads have no job: the rounds take
+    21 s against 42 s, with the same loss.
+  - The ethanol table (9000 rows) has no chunks, and the model after 6
+    rounds is the same.
+  - Not measured: a machine with many more threads than 8, which is the
+    case that the chunks are for. Not parallel: the tuning of the
+    thresholds, which is in minicas.
 
 ## Did not help
 

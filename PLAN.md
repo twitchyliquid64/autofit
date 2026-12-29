@@ -646,6 +646,14 @@ proposes only the first 3 expressions.
    a round. This step then fits and scores each of their candidates as
    above. `Shapes` uses each sample of a trunk expression of the slot
    level, and only its fit of a shape has the limit.
+   A table with at least 32 768 rows also has chunks of 8192 rows
+   (`Evaluation::chunks`). The joint fit on all rows, the values of the
+   trunk expressions and the residuals of a candidate calculate each
+   chunk on its own thread. The chunks depend only on the table, and the
+   results are joined in the order of the chunks, so the result does not
+   depend on the number of threads. The values and the residuals are the
+   same as with no chunks. The sums of the joint fit have a different
+   order, so its constants can differ in the last digits.
 4. Tune the thresholds of the comparisons, fit again, and keep the result
    if the loss is lower.
 5. Simplify again with the probability `simplify_probability`, with exact

@@ -9,9 +9,10 @@
 
 use minicas::core::ast::{Node, NodeId};
 use minicas::stats::{Block, BlockEvaluator, Pass, Program, fittable_constants};
+use rayon::prelude::*;
 
 use crate::candidate::{Candidate, trunk_name};
-use crate::evaluate::{Evaluation, Level, trunk_levels, with_columns};
+use crate::evaluate::{Chunk, Evaluation, Level, trunk_levels, with_columns};
 use crate::linalg::solve_cholesky;
 
 /// The damping at the start of the fit.
@@ -174,9 +175,17 @@ struct TrunkState {
     sample_derivatives: Vec<f64>,
 }
 
-/// The data of the fit that does not change between iterations.
+/// The data of the fit that does not change between iterations, for the
+/// rows of one evaluation.
 struct Problem<'a> {
+    /// The evaluation of the rows of the problem.
     evaluation: &'a Evaluation,
+    /// The factor of the squared residuals of each output in the loss. See
+    /// [`Problem::scale`].
+    scales: Vec<f64>,
+    /// The weight of each row of the problem in the loss, or `None` if all
+    /// rows have the same weight.
+    weights: Option<&'a [f64]>,
     trunk: Vec<Part>,
     /// The level of each trunk expression.
     levels: Vec<Level>,
@@ -200,9 +209,36 @@ struct Problem<'a> {
 }
 
 impl<'a> Problem<'a> {
-    /// Returns the problem of the candidate, or `None` if the trunk of the
-    /// candidate is not valid.
+    /// Returns the problem of the candidate for all rows of the
+    /// evaluation, or `None` if the trunk of the candidate is not valid.
     fn new(candidate: &Candidate, evaluation: &'a Evaluation) -> Option<Self> {
+        Self::for_rows(candidate, evaluation, evaluation, evaluation.weights())
+    }
+
+    /// Returns the problem of the candidate for the rows of one chunk of
+    /// `whole`, or `None` if the trunk of the candidate is not valid. The
+    /// loss of the problem is the part of the loss of `whole` that the rows
+    /// of the chunk give.
+    fn for_chunk(candidate: &Candidate, chunk: &'a Chunk, whole: &'a Evaluation) -> Option<Self> {
+        let weights = whole.weights().map(|weights| &weights[chunk.rows.clone()]);
+        Self::for_rows(candidate, &chunk.evaluation, whole, weights)
+    }
+
+    /// Returns the problem of the candidate for the rows of `evaluation`.
+    /// The number of rows and the variances of `whole` give the scale of
+    /// the loss. `weights` has the weight of each row of `evaluation`.
+    fn for_rows(
+        candidate: &Candidate,
+        evaluation: &'a Evaluation,
+        whole: &Evaluation,
+        weights: Option<&'a [f64]>,
+    ) -> Option<Self> {
+        let rows = whole.inputs().sample_count();
+        let scales = whole
+            .variances()
+            .iter()
+            .map(|variance| 1.0 / (rows as f64 * variance))
+            .collect();
         let levels = trunk_levels(candidate.trunk(), evaluation.table())?;
         let slots = evaluation.table().slot_count().unwrap_or(1);
         let (trunk, offset) = candidate.trunk().iter().zip(&levels).fold(
@@ -274,6 +310,8 @@ impl<'a> Problem<'a> {
             .collect();
         Some(Self {
             evaluation,
+            scales,
+            weights,
             trunk,
             levels,
             trunk_uses,
@@ -417,17 +455,14 @@ impl<'a> Problem<'a> {
     /// Returns the factor of the squared residuals of the output `k` in the
     /// loss.
     fn scale(&self, k: usize) -> f64 {
-        let rows = self.evaluation.inputs().sample_count();
-        1.0 / (rows as f64 * self.evaluation.variances()[k])
+        self.scales[k]
     }
 
     /// Returns the factor of the squared residual of the row in the loss:
     /// `scale` times the weight of the row. `scale` is the value of
     /// [`Problem::scale`] for the output.
     fn row_scale(&self, scale: f64, row: usize) -> f64 {
-        self.evaluation
-            .weights()
-            .map_or(scale, |weights| scale * weights[row])
+        self.weights.map_or(scale, |weights| scale * weights[row])
     }
 
     /// Returns the values of each trunk expression at the parameters, with
@@ -667,6 +702,74 @@ impl<'a> Problem<'a> {
     }
 }
 
+impl Linearisation {
+    /// Returns the sum of two linearisations of problems with the same
+    /// parameters and different rows.
+    fn plus(mut self, other: &Self) -> Self {
+        self.loss += other.loss;
+        self.jtr
+            .iter_mut()
+            .zip(&other.jtr)
+            .for_each(|(sum, value)| *sum += value);
+        self.jtj.iter_mut().zip(&other.jtj).for_each(|(sum, row)| {
+            sum.iter_mut()
+                .zip(row)
+                .for_each(|(sum, value)| *sum += value);
+        });
+        self
+    }
+}
+
+/// Returns the loss and the normal equations of the candidate at the
+/// parameters: the sum over the problems, which have different rows.
+/// Returns `None` if the candidate has no real value for a row.
+///
+/// Each problem of several runs on its own thread. The sum is in the
+/// order of the problems, so the result does not depend on the number of
+/// threads.
+fn linearise_all(
+    problems: &[Problem<'_>],
+    evaluators: &mut [Evaluators<'_>],
+    parameters: &[f64],
+) -> Option<Linearisation> {
+    if let ([problem], [evaluators]) = (problems, &mut *evaluators) {
+        return problem.linearise(evaluators, parameters);
+    }
+    let parts: Vec<Option<Linearisation>> = problems
+        .par_iter()
+        .zip(evaluators.par_iter_mut())
+        .map(|(problem, evaluators)| problem.linearise(evaluators, parameters))
+        .collect();
+    parts
+        .into_iter()
+        .collect::<Option<Vec<_>>>()?
+        .into_iter()
+        .reduce(|sum, part| sum.plus(&part))
+        .filter(|sum| sum.loss.is_finite())
+}
+
+/// Returns the loss of the candidate at the parameters: the sum over the
+/// problems. Returns `None` if the candidate has no real value for a row.
+/// See [`linearise_all`].
+fn loss_all(
+    problems: &[Problem<'_>],
+    evaluators: &mut [Evaluators<'_>],
+    parameters: &[f64],
+) -> Option<f64> {
+    if let ([problem], [evaluators]) = (problems, &mut *evaluators) {
+        return problem.loss(evaluators, parameters);
+    }
+    let parts: Vec<Option<f64>> = problems
+        .par_iter()
+        .zip(evaluators.par_iter_mut())
+        .map(|(problem, evaluators)| problem.loss(evaluators, parameters))
+        .collect();
+    parts
+        .into_iter()
+        .sum::<Option<f64>>()
+        .filter(|loss| loss.is_finite())
+}
+
 /// Returns the step of one Levenberg-Marquardt iteration with the
 /// damping, or `None` if the damped matrix is not positive definite.
 fn step(linearisation: &Linearisation, damping: f64) -> Option<Vec<f64>> {
@@ -703,6 +806,9 @@ fn step(linearisation: &Linearisation, damping: f64) -> Option<Vec<f64>> {
 /// `t_i` in output `k` of `d(output)/dv * d(t_i)/dc`. A step is accepted
 /// only if the loss decreases. The fit stops at the limits.
 ///
+/// For a table with chunks (see [`Evaluation::chunks`]), each iteration
+/// calculates the chunks on several threads.
+///
 /// # Errors
 ///
 /// Returns [`JointFitError::NoParameters`] if there is no constant to fit,
@@ -713,15 +819,23 @@ pub(crate) fn joint_fit(
     evaluation: &Evaluation,
     limits: FitLimits,
 ) -> Result<Candidate, JointFitError> {
-    let problem = Problem::new(candidate, evaluation).ok_or(JointFitError::NoValue)?;
+    // A large table has one problem for each chunk of its rows. Each
+    // problem has the same parameters.
+    let problems: Vec<Problem<'_>> = match evaluation.chunks() {
+        [] => Problem::new(candidate, evaluation).map(|problem| vec![problem]),
+        chunks => chunks
+            .iter()
+            .map(|chunk| Problem::for_chunk(candidate, chunk, evaluation))
+            .collect(),
+    }
+    .ok_or(JointFitError::NoValue)?;
+    let problem = &problems[0];
     if problem.count == 0 {
         return Err(JointFitError::NoParameters);
     }
-    let mut evaluators = problem.evaluators();
+    let mut evaluators: Vec<Evaluators<'_>> = problems.iter().map(Problem::evaluators).collect();
     let start = problem.parameters();
-    let first = problem
-        .linearise(&mut evaluators, &start)
-        .ok_or(JointFitError::NoValue)?;
+    let first = linearise_all(&problems, &mut evaluators, &start).ok_or(JointFitError::NoValue)?;
     let mut state = (start, first);
     let mut damping = INITIAL_DAMPING;
     for _ in 0..limits.iterations {
@@ -732,13 +846,13 @@ pub(crate) fn joint_fit(
             .find_map(|d| {
                 let delta = step(current, d)?;
                 let next: Vec<f64> = parameters.iter().zip(&delta).map(|(p, s)| p + s).collect();
-                let loss = problem.loss(&mut evaluators, &next)?;
+                let loss = loss_all(&problems, &mut evaluators, &next)?;
                 (loss < current.loss).then_some((d, next))
             });
         let Some((used, next)) = accepted else {
             break;
         };
-        let Some(linearisation) = problem.linearise(&mut evaluators, &next) else {
+        let Some(linearisation) = linearise_all(&problems, &mut evaluators, &next) else {
             break;
         };
         let decrease = current.loss - linearisation.loss;
@@ -931,6 +1045,68 @@ mod tests {
         assert_eq!(loss, linearised.loss);
         let expected = evaluation.loss(&candidate).unwrap().total();
         assert!((loss - expected).abs() < 1e-12 * expected);
+    }
+
+    #[test]
+    fn the_chunks_give_the_loss_and_the_normal_equations_of_all_rows() {
+        let rows: String = (0..10)
+            .map(|i| format!("{},{},{}\n", i, 1 + i % 3, (i * i) % 7))
+            .collect();
+        let table = weighted_table(&format!("x,w,y\n{rows}"));
+        let candidate = Candidate::parse("t0 = 2x - 3/7\ny = t0 * t0 / 9 + 1/3", &table).unwrap();
+        let whole = Evaluation::new(&table);
+        let problem = Problem::new(&candidate, &whole).unwrap();
+        let parameters = problem.parameters();
+        let expected = problem
+            .linearise(&mut problem.evaluators(), &parameters)
+            .unwrap();
+        // The last of the 4 chunks has 1 row.
+        let chunked = Evaluation::with_chunk_rows(&table, 3);
+        let problems: Vec<Problem<'_>> = chunked
+            .chunks()
+            .iter()
+            .map(|chunk| Problem::for_chunk(&candidate, chunk, &chunked).unwrap())
+            .collect();
+        assert_eq!(problems.len(), 4);
+        let mut evaluators: Vec<Evaluators<'_>> =
+            problems.iter().map(Problem::evaluators).collect();
+        let found = linearise_all(&problems, &mut evaluators, &parameters).unwrap();
+        let close = |a: f64, b: f64| (a - b).abs() <= 1e-12 * b.abs().max(1.0);
+        assert!(close(found.loss, expected.loss));
+        assert!(close(
+            loss_all(&problems, &mut evaluators, &parameters).unwrap(),
+            expected.loss
+        ));
+        found
+            .jtr
+            .iter()
+            .zip(&expected.jtr)
+            .for_each(|(a, b)| assert!(close(*a, *b), "{a} {b}"));
+        found
+            .jtj
+            .iter()
+            .flatten()
+            .zip(expected.jtj.iter().flatten())
+            .for_each(|(a, b)| assert!(close(*a, *b), "{a} {b}"));
+    }
+
+    #[test]
+    fn recovers_the_constants_of_a_slot_sum_with_chunks() {
+        let table = crate::table::slot_table(60);
+        let evaluation = Evaluation::with_chunk_rows(&table, 16);
+        let start = Candidate::parse(
+            "t0 = el[B: 1, A: 3/2] * (r - 1/2) * u\ny = t0 + x / 4",
+            &table,
+        )
+        .unwrap()
+        .try_map(|node| {
+            let mut node = node.clone();
+            minicas::core::ast::fold(&mut node).ok().map(|()| node)
+        })
+        .unwrap();
+        let fitted = joint_fit(&start, &evaluation, STRICT).unwrap();
+        let loss = evaluation.loss(&fitted).unwrap().total();
+        assert!(loss < 1e-12, "{fitted} has the loss {loss}");
     }
 
     #[test]

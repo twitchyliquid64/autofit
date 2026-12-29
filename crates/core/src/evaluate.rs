@@ -5,6 +5,7 @@ use std::borrow::Cow;
 
 use minicas::core::ast::Node;
 use minicas::stats::{Batch, BatchTrace, Pass, Program};
+use rayon::prelude::*;
 
 use crate::candidate::{Candidate, Model, trunk_name};
 use crate::error::ModelError;
@@ -321,12 +322,32 @@ pub struct Evaluation {
     /// the fit. Empty if the table is not large. See
     /// [`Evaluation::polish_sample`].
     polish_samples: Vec<Evaluation>,
+    /// See [`Evaluation::chunks`].
+    chunks: Vec<Chunk>,
     variances: Vec<f64>,
     /// See [`Evaluation::weights`].
     weights: Option<Vec<f64>>,
     /// See [`Evaluation::orders`].
     orders: Vec<Vec<usize>>,
 }
+
+/// The evaluation of a range of the rows of a table. See
+/// [`Evaluation::chunks`].
+#[derive(Debug, Clone)]
+pub(crate) struct Chunk {
+    /// The rows of the table that the chunk has.
+    pub(crate) rows: std::ops::Range<usize>,
+    /// The evaluation of the table with only these rows.
+    pub(crate) evaluation: Evaluation,
+}
+
+/// The number of rows of a chunk. The last chunk can have fewer rows.
+const CHUNK_ROWS: usize = 8192;
+
+/// An evaluation has chunks only if the table has at least this number of
+/// rows. A smaller table gets the fit on one thread, with the same result
+/// as before the chunks.
+const MIN_CHUNKED_ROWS: usize = 4 * CHUNK_ROWS;
 
 /// The largest number of rows of a sample batch.
 const SAMPLE_ROWS: usize = 32;
@@ -399,10 +420,41 @@ impl Evaluation {
         } else {
             Vec::new()
         };
+        let chunks = if table.rows() >= MIN_CHUNKED_ROWS {
+            Self::chunks_of(table, CHUNK_ROWS)
+        } else {
+            Vec::new()
+        };
         Self {
             fit_sample,
             polish_samples,
+            chunks,
             ..Self::without_fit_sample(table)
+        }
+    }
+
+    /// Returns the chunks of the table with `rows` rows each. The last
+    /// chunk can have fewer rows.
+    fn chunks_of(table: &Table, rows: usize) -> Vec<Chunk> {
+        (0..table.rows())
+            .step_by(rows)
+            .map(|start| {
+                let rows = start..(start + rows).min(table.rows());
+                Chunk {
+                    evaluation: Self::without_fit_sample(&table.rows_in(rows.clone())),
+                    rows,
+                }
+            })
+            .collect()
+    }
+
+    /// Returns the evaluation for the table with chunks of `rows` rows,
+    /// for a test of the chunks on a small table.
+    #[cfg(test)]
+    pub(crate) fn with_chunk_rows(table: &Table, rows: usize) -> Self {
+        Self {
+            chunks: Self::chunks_of(table, rows),
+            ..Self::new(table)
         }
     }
 
@@ -443,11 +495,24 @@ impl Evaluation {
                 .collect(),
             fit_sample: None,
             polish_samples: Vec::new(),
+            chunks: Vec::new(),
             variances: (0..table.outputs().len())
                 .map(|i| table.output_variance(i))
                 .collect(),
             weights: table.relative_weights(),
         }
+    }
+
+    /// Returns the evaluations of the chunks of a large table: ranges of
+    /// rows that together have each row one time, in the order of the
+    /// table. Empty if the table is not large.
+    ///
+    /// The fit of the constants on all rows calculates each chunk on its
+    /// own thread and adds the results in the order of the chunks. The
+    /// chunks depend only on the table, so the result does not depend on
+    /// the number of threads.
+    pub(crate) fn chunks(&self) -> &[Chunk] {
+        &self.chunks
     }
 
     /// Returns the weight of each row in the loss, or `None` if all rows
@@ -544,6 +609,29 @@ impl Evaluation {
             .map(|batch| with_columns(batch, trunk_sample_columns(0..index, values)))
     }
 
+    /// Returns the value of each trunk expression for each row from the
+    /// chunks, or `None` if the table has no chunks or a chunk has an
+    /// error.
+    ///
+    /// Each chunk gives the values of its rows on its own thread. The
+    /// value of a row does not depend on the other rows, so the result is
+    /// the same as for the table.
+    fn chunk_trunk_columns(&self, trunk: &[Node]) -> Option<Vec<Vec<f64>>> {
+        if self.chunks.is_empty() {
+            return None;
+        }
+        let parts: Vec<Vec<(String, Vec<f64>)>> = self
+            .chunks
+            .par_iter()
+            .map(|chunk| chunk.evaluation.trunk_columns(trunk).ok())
+            .collect::<Option<_>>()?;
+        Some(
+            (0..trunk.len())
+                .map(|i| parts.iter().flat_map(|part| &part[i].1).copied().collect())
+                .collect(),
+        )
+    }
+
     /// Returns the value of each trunk expression for each row, as the
     /// extra columns of a batch.
     ///
@@ -553,6 +641,15 @@ impl Evaluation {
     /// [`Invalid::TrunkNoValue`] if a trunk expression has no real value
     /// for a row.
     pub(crate) fn trunk_columns(&self, trunk: &[Node]) -> Result<Vec<(String, Vec<f64>)>, Invalid> {
+        // If a chunk has an error, the calculation on the table gives the
+        // error with the row of the table.
+        if let Some(columns) = self.chunk_trunk_columns(trunk) {
+            return Ok(columns
+                .into_iter()
+                .enumerate()
+                .map(|(i, column)| (trunk_name(i), column))
+                .collect());
+        }
         let values = self.trunk_values(trunk).ok_or(Invalid::TrunkUse)?;
         (0..trunk.len())
             .map(|i| {
@@ -598,25 +695,66 @@ impl Evaluation {
         ))
     }
 
-    /// Returns the loss and the residuals of one output expression over its
-    /// batch.
-    fn evaluate_output(
+    /// Returns the residuals of one output expression over its batch.
+    fn output_residuals(
         &self,
         output_index: usize,
         node: &Node,
         batch: &Batch,
-    ) -> Result<(f64, Vec<f64>), Invalid> {
-        let name = || self.table.outputs()[output_index].name().to_string();
-        let residuals = BatchTrace::collect(node, batch)
+    ) -> Result<Vec<f64>, Invalid> {
+        BatchTrace::collect(node, batch)
             .residuals()
             .enumerate()
             .map(|(row, residual)| {
                 residual.ok_or_else(|| Invalid::NoValue {
-                    output: name(),
+                    output: self.table.outputs()[output_index].name().to_string(),
                     row: row + 1,
                 })
             })
-            .collect::<Result<Vec<f64>, _>>()?;
+            .collect()
+    }
+
+    /// Returns the residuals of each output of the candidate from the
+    /// chunks, or `None` if the table has no chunks or a chunk has an
+    /// error.
+    ///
+    /// Each chunk gives the residuals of its rows on its own thread. The
+    /// residual of a row does not depend on the other rows, so the result
+    /// is the same as for the table.
+    fn chunk_residuals(&self, candidate: &Candidate) -> Option<Vec<Vec<f64>>> {
+        if self.chunks.is_empty() {
+            return None;
+        }
+        let parts: Vec<Vec<Vec<f64>>> = self
+            .chunks
+            .par_iter()
+            .map(|chunk| {
+                let evaluation = &chunk.evaluation;
+                let batches = evaluation.batches(candidate).ok()?;
+                candidate
+                    .outputs()
+                    .iter()
+                    .zip(batches.iter())
+                    .enumerate()
+                    .map(|(i, (node, batch))| evaluation.output_residuals(i, node, batch).ok())
+                    .collect()
+            })
+            .collect::<Option<_>>()?;
+        Some(
+            (0..candidate.outputs().len())
+                .map(|i| parts.iter().flat_map(|part| &part[i]).copied().collect())
+                .collect(),
+        )
+    }
+
+    /// Returns the loss of one output from its residuals, with the
+    /// residuals.
+    fn output_loss(
+        &self,
+        output_index: usize,
+        residuals: Vec<f64>,
+    ) -> Result<(f64, Vec<f64>), Invalid> {
+        let name = || self.table.outputs()[output_index].name().to_string();
         let squares: f64 = match self.weights() {
             None => residuals.iter().map(|r| r * r).sum(),
             Some(weights) => residuals.iter().zip(weights).map(|(r, w)| w * r * r).sum(),
@@ -636,16 +774,31 @@ impl Evaluation {
     /// Returns an [`Invalid`] reason if a trunk expression or an output
     /// has no real value for a row, or if a loss is not finite.
     pub fn evaluate(&self, candidate: &Candidate) -> Result<Evaluated, Invalid> {
-        let batches = self.batches(candidate)?;
-        let (outputs, residuals): (Vec<f64>, Vec<Vec<f64>>) = candidate
-            .outputs()
-            .iter()
-            .zip(batches.iter())
-            .enumerate()
-            .map(|(i, (node, batch))| self.evaluate_output(i, node, batch))
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .unzip();
+        // If a chunk has an error, the calculation on the table gives the
+        // error with the row of the table.
+        let (outputs, residuals): (Vec<f64>, Vec<Vec<f64>>) = match self.chunk_residuals(candidate)
+        {
+            Some(residuals) => residuals
+                .into_iter()
+                .enumerate()
+                .map(|(i, residuals)| self.output_loss(i, residuals))
+                .collect::<Result<Vec<_>, _>>()?,
+            None => {
+                let batches = self.batches(candidate)?;
+                candidate
+                    .outputs()
+                    .iter()
+                    .zip(batches.iter())
+                    .enumerate()
+                    .map(|(i, (node, batch))| {
+                        self.output_residuals(i, node, batch)
+                            .and_then(|residuals| self.output_loss(i, residuals))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?
+            }
+        }
+        .into_iter()
+        .unzip();
         Ok(Evaluated {
             loss: Loss {
                 total: outputs.iter().sum(),
@@ -860,6 +1013,41 @@ mod tests {
             Candidate::parse("t0 = 2 * x\na = t0 * t0 / 2\nb = t0 + 1", &table).unwrap();
         let loss = Evaluation::new(&table).loss(&candidate).unwrap();
         assert!(loss.total().abs() < 1e-12);
+    }
+
+    #[test]
+    fn the_chunks_give_the_loss_and_the_residuals_of_the_table() {
+        let table = crate::table::slot_table(30);
+        // The candidate is not exact, so the residuals are not zero.
+        let text = "t0 = el[B: 3, A: 2] * (r - 3/4)\nt1 = t0 * u\ny = t1 + x / 3";
+        let candidate = Candidate::parse(text, &table).unwrap();
+        let expected = Evaluation::new(&table).evaluate(&candidate).unwrap();
+        // The last of the 5 chunks has 2 rows.
+        let chunked = Evaluation::with_chunk_rows(&table, 7);
+        assert_eq!(chunked.chunks().len(), 5);
+        let found = chunked.evaluate(&candidate).unwrap();
+        assert_eq!(found.loss, expected.loss);
+        assert_eq!(found.residuals, expected.residuals);
+        assert!(expected.loss.total() > 1e-6);
+    }
+
+    #[test]
+    fn an_error_with_chunks_has_the_row_of_the_table() {
+        let table = table("x,y\n3,1\n2,3\n1,5\n0,1\n4,2\n", &["y"]);
+        let chunked = Evaluation::with_chunk_rows(&table, 2);
+        let output = Candidate::parse("y = 1 / x", &table).unwrap();
+        assert_eq!(
+            chunked.loss(&output),
+            Err(Invalid::NoValue {
+                output: "y".to_string(),
+                row: 4
+            })
+        );
+        let trunk = Candidate::parse("t0 = 1 / x\ny = t0 + 1", &table).unwrap();
+        assert_eq!(
+            chunked.loss(&trunk),
+            Err(Invalid::TrunkNoValue { trunk: 0, row: 4 })
+        );
     }
 
     #[test]

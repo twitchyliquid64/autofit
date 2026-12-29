@@ -628,6 +628,12 @@ impl Table {
         self.select(&self.subsample_rows(max_rows))
     }
 
+    /// Returns the table with the rows of the range, in the order of this
+    /// table.
+    pub(crate) fn rows_in(&self, range: std::ops::Range<usize>) -> Self {
+        self.select(&range.collect::<Vec<_>>())
+    }
+
     /// Returns the indices of the rows of [`Table::subsample`] for a table
     /// with more than `max_rows` rows.
     pub(crate) fn subsample_rows(&self, max_rows: usize) -> Vec<usize> {
