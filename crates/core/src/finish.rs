@@ -299,14 +299,40 @@ pub(crate) fn shorten_constants(node: &mut Node) {
 /// its value, then simplified unless `simplification` is `Skip`. Returns `None`
 /// if either step fails.
 ///
+/// `constant_columns` has the name and the value of each input column
+/// with one value (see [`Evaluation::constant_columns`]). The value
+/// replaces each use of such a column. An expression with such a use is
+/// always simplified, because the fold does not remove a product with
+/// zero.
+///
 /// The simplification gets short constants (see [`shorten_constants`]),
 /// because the fit that follows calculates the constants again.
 ///
 /// The fold comes first. The text `1/4` parses as the quotient of two
 /// constants, and the fold makes it one constant. The simplification
 /// keeps a constant as one node.
-fn prepare(node: &Node, simplification: Simplification) -> Option<Node> {
-    let mut node = node.clone();
+fn prepare(
+    node: &Node,
+    simplification: Simplification,
+    constant_columns: &[(String, f64)],
+) -> Option<Node> {
+    let value = |name: &str| {
+        constant_columns
+            .iter()
+            .find(|(column, _)| column == name)
+            .map(|(_, value)| *value)
+    };
+    let uses_constant_column = node.variables().any(|var| value(var.ident()).is_some());
+    let (mut node, simplification) = if uses_constant_column {
+        let replaced = substitute(node, |name| value(name).map(constant));
+        let simplification = match simplification {
+            Simplification::Skip => Simplification::Run(Cancellation::Skip),
+            run @ Simplification::Run(_) => run,
+        };
+        (replaced, simplification)
+    } else {
+        (node.clone(), simplification)
+    };
     fold(&mut node).ok()?;
     round_large_constants(&mut node)?;
     if simplification != Simplification::Skip {
@@ -513,8 +539,10 @@ fn tune(
 /// candidate is discarded. Each discard and each failed fit is counted in
 /// `events`.
 ///
-/// 1. Fold each expression, and simplify it if `options.simplifications` has the
-///    step before the fit. Discard on failure.
+/// 1. Replace each input column that has one value with its value. Fold
+///    each expression, and simplify it if `options.simplifications` has
+///    the step before the fit or if a column was replaced. Discard on
+///    failure.
 /// 2. Remove the trunk expressions that no output uses.
 /// 3. Discard if an expression has more nodes than the node limit of
 ///    `options.strategy`, or if there are more than `max_trunk` trunk
@@ -541,7 +569,13 @@ pub(crate) fn finish(
         ..
     } = *options;
     let start = Instant::now();
-    let prepared = candidate.try_map(|node| prepare(node, simplifications.before_fit));
+    let prepared = candidate.try_map(|node| {
+        prepare(
+            node,
+            simplifications.before_fit,
+            evaluation.constant_columns(),
+        )
+    });
     events.times.prepare += start.elapsed();
     let Some(prepared) = prepared else {
         events.simplify_failed += 1;
@@ -732,6 +766,36 @@ mod tests {
             polish_sample: 0,
         };
         finish(candidate, &options, events)
+    }
+
+    #[test]
+    fn replaces_a_column_with_one_value_also_with_no_simplification() {
+        let options = CsvOptions {
+            outputs: vec!["y".to_string()],
+            ..CsvOptions::default()
+        };
+        // `z` is 0 in each row and `w` is 2 in each row.
+        let rows: Vec<String> = (0..20).map(|i| format!("{i},0,2,{}", 3 * i + 2)).collect();
+        let table = read_csv(format!("x,z,w,y\n{}", rows.join("\n")).as_bytes(), &options).unwrap();
+        let none = Simplifications {
+            before_fit: Simplification::Skip,
+            after_fit: Simplification::Skip,
+        };
+        let candidate = Candidate::parse("y = 3 * x + 1/4 * z * x + w", &table).unwrap();
+        let options = FinishOptions {
+            effort: FitEffort::Normal,
+            simplifications: none,
+            evaluation: &Evaluation::new(&table),
+            objective: &NodeCountPenalty::default(),
+            strategy: &StrategyOptions::default(),
+            polish_sample: 0,
+        };
+        let scored = finish(&candidate, &options, &mut Events::default()).unwrap();
+        let output = &scored.candidate().outputs()[0];
+        assert!(!uses_variable(output, "z"), "{output}");
+        assert!(!uses_variable(output, "w"), "{output}");
+        assert_eq!(node_count(output), 5, "{output}");
+        assert!(scored.loss().total() < 1e-20);
     }
 
     /// Returns a table with 1280 rows, the real input `x`, the category

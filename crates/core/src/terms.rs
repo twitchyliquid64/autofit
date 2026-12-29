@@ -73,6 +73,7 @@ impl TermSearches {
                 let objective = Box::new(NodeCountPenalty {
                     per_node: PER_NODE,
                     relative: 0.0,
+                    ..NodeCountPenalty::default()
                 });
                 Search::for_term(table, objective, options, Arc::clone(pool))
             })

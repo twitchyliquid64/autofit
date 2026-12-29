@@ -10,7 +10,7 @@ use minicas::core::ast::Node;
 use crate::analysis::Analysis;
 use crate::error::ModelError;
 use crate::evaluate::{Evaluated, Level, Loss, trunk_levels};
-use crate::expr::node_count;
+use crate::expr::{large_constant_decades, node_count};
 use crate::identity::CandidateSignature;
 use crate::objective::Objective;
 use crate::table::{Table, Values, is_name, is_trunk_name};
@@ -399,6 +399,18 @@ impl Candidate {
     /// variable.
     pub fn node_count(&self) -> usize {
         self.trunk.iter().chain(&self.outputs).map(node_count).sum()
+    }
+
+    /// Returns the size of the large constants of the trunk expressions
+    /// and the outputs: the sum, over the constants with a magnitude above
+    /// `limit`, of the number of factors of 10 between the magnitude and
+    /// `limit`.
+    pub fn large_constant_decades(&self, limit: f64) -> f64 {
+        self.trunk
+            .iter()
+            .chain(&self.outputs)
+            .map(|node| large_constant_decades(node, limit))
+            .sum()
     }
 
     /// Returns the model of the candidate.

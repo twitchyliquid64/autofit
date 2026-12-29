@@ -329,6 +329,8 @@ pub struct Evaluation {
     weights: Option<Vec<f64>>,
     /// See [`Evaluation::orders`].
     orders: Vec<Vec<usize>>,
+    /// See [`Evaluation::constant_columns`].
+    constant_columns: Vec<(String, f64)>,
 }
 
 /// The evaluation of a range of the rows of a table. See
@@ -480,8 +482,20 @@ impl Evaluation {
                 rows
             })
             .collect();
+        let constant_columns = table
+            .inputs()
+            .iter()
+            .filter_map(|input| match input.values() {
+                Values::Real(values) => values
+                    .iter()
+                    .all(|value| *value == values[0])
+                    .then(|| (input.name().to_string(), values[0])),
+                Values::Category { .. } => None,
+            })
+            .collect();
         Self {
             orders,
+            constant_columns,
             table: table.clone(),
             inputs: batch(None),
             slot_inputs: table.slot_batch(),
@@ -521,6 +535,18 @@ impl Evaluation {
     /// number of rows and by the variance.
     pub(crate) fn weights(&self) -> Option<&[f64]> {
         self.weights.as_deref()
+    }
+
+    /// Returns the name and the value of each real input column that has
+    /// the same value in each row.
+    ///
+    /// Such a column has no information for the search. The
+    /// post-processing replaces it with its value, so that no model uses
+    /// it. A table with slots has such columns when a slot has the same
+    /// value in each row, for example a direction that is an axis of the
+    /// frame.
+    pub(crate) fn constant_columns(&self) -> &[(String, f64)] {
+        &self.constant_columns
     }
 
     /// Returns the table.

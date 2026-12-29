@@ -1339,6 +1339,44 @@ loss is the loss on the test frames, so 1 is the loss of the mean.
   The seeds 9 to 32 of two of these problems, 60 rounds, do not repeat
   the differences: `shape_for_each_variant` 10 and 10 of 24,
   `soft_pair_potential` 13 to 10. The difference of the suite is noise.
+- **Changes for the constants of a large model.** A model of the molecule
+  tables from a long run had embeddings with almost equal entries
+  (`el3[O: -1.278, H: -1.280, C: -1.276, N: -1.265]`), a term with a
+  column that is 0 in each row (`- 1/4 * uz2 * r3`), a constant term in a
+  slot sum that the output subtracted again, and, in another run, 43
+  constants above 10 000 in a trunk expression that its uses multiplied
+  by about 0.005. minicas 0.13 to 0.15 already merges a constant with
+  an embedding of constants and moves a common term out of the entries.
+  Four changes cover the other cases:
+  - The post-processing replaces a real input column that has one value
+    with that value.
+  - `Prune` also replaces an embedding of constants whose values differ
+    by at most 10% with one constant.
+  - The objective counts a constant as one more node for each factor of
+    10 above 10 000 (`--constant-complexity`).
+  - `Rescale` (weight 0.5) moves a power of 10, or a constant term,
+    between a trunk expression and its uses.
+
+  Each change has a test on a synthetic model. A short search does not
+  show them: on `md_all_k5.small.train.csv`, 60 rounds, seed 0,
+  `--relative-complexity 0.02`, the best model has 3 nodes and a loss of
+  3.0 before the changes, with them, and with `--constant-complexity 0
+  --weight rescale=0`. A test of the effect needs a long run on the
+  molecule tables.
+  The problem suite, 8 seeds, 60 rounds, does not get worse: 1496 of
+  1616 runs before and 1498 after, and the sum of the times is 2111 s
+  and 2138 s. 22 problems change by 1 to 4 runs, because the new
+  strategy changes the random numbers of each search. The largest are
+  `condition_with_a_limited_ratio` 4 to 8, `soft_pair_potential` 5 to 2,
+  `shape_for_each_variant` 1 to 3 and `nesting_of_depth_5` 2 to 0. The
+  seeds 9 to 32, 60 rounds, with the part for the constants and with
+  `decade=0`: `lennard_jones_pair` 7 and 7 of 24, `soft_pair_potential`
+  13 and 11, and the 5 problems with `nesting_of_depth` in the name 186
+  and 183 of 216 (`nesting_of_depth_5` 5 and 6).
+  Not done: an expression in an entry of an embedding
+  (`N: el[C: -1.38e-5 * t0 * t1 + 24.1, ...]`) stays. Each node of such
+  an entry already counts in the score, and minicas moves a term out
+  only if each entry has it.
 - **More molecules and two families of methods** (`md_local.py` with
   `MOLECULE,SOURCE=PATH` inputs). The files come from the sGDML site
   (`quantum-machine.org/gdml`), all with forces in kcal/mol/Å and only

@@ -2,6 +2,7 @@
 //! complexity.
 
 use crate::candidate::Candidate;
+use crate::expr::LARGE_CONSTANT;
 
 /// The score of a candidate. The population compares candidates by their
 /// score. A lower score is better.
@@ -12,11 +13,22 @@ pub trait Objective: Send + Sync {
 
 /// An objective that adds a penalty in proportion to the number of nodes
 /// of the candidate:
-/// `score = loss * (1 + relative * nodes) + per_node * nodes`.
+/// `score = loss * (1 + relative * size) + per_node * size`, with
+/// `size = nodes + per_decade * decades`.
 ///
 /// `nodes` is the sum over the trunk expressions and the outputs. Each
 /// trunk expression counts one time. An embedding counts as 4 nodes, and
 /// an entry of an embedding with no variable counts as 0 nodes.
+///
+/// `decades` is the size of the large constants: each constant with a
+/// magnitude above `large_constant` adds the number of factors of 10
+/// between its magnitude and `large_constant`. An entry of an embedding
+/// counts here. Two models with the same values can differ in the
+/// magnitude of their constants, for example `t0 = 100000 * x`,
+/// `y = 1/100000 * t0 * z`. The fit does not change such a pair of
+/// constants, and large constants make the fit less exact and the model
+/// more difficult to read. With this part, the model with the smaller
+/// constants has the better score.
 ///
 /// The loss of an output is relative to the variance of its targets. With
 /// the defaults, a node must decrease the loss by about 10% of the loss,
@@ -36,6 +48,12 @@ pub struct NodeCountPenalty {
     pub per_node: f64,
     /// The penalty for each node, as a part of the loss.
     pub relative: f64,
+    /// The number of nodes that a constant counts as for each factor of 10
+    /// of its magnitude above `large_constant`. With 0, the magnitude of a
+    /// constant has no effect on the score.
+    pub per_decade: f64,
+    /// The magnitude above which a constant adds to the score.
+    pub large_constant: f64,
 }
 
 impl Default for NodeCountPenalty {
@@ -43,14 +61,21 @@ impl Default for NodeCountPenalty {
         Self {
             per_node: 1e-5,
             relative: 0.1,
+            per_decade: 1.0,
+            large_constant: LARGE_CONSTANT,
         }
     }
 }
 
 impl Objective for NodeCountPenalty {
     fn score(&self, loss: f64, candidate: &Candidate) -> f64 {
-        let nodes = candidate.node_count() as f64;
-        loss * (1.0 + self.relative * nodes) + self.per_node * nodes
+        let decades = if self.per_decade == 0.0 {
+            0.0
+        } else {
+            candidate.large_constant_decades(self.large_constant)
+        };
+        let size = candidate.node_count() as f64 + self.per_decade * decades;
+        loss * (1.0 + self.relative * size) + self.per_node * size
     }
 }
 
@@ -71,6 +96,7 @@ mod tests {
         let objective = NodeCountPenalty {
             per_node: 0.5,
             relative: 0.0,
+            ..NodeCountPenalty::default()
         };
         assert_eq!(objective.score(1.0, &candidate), 1.0 + 0.5 * 7.0);
     }
@@ -81,6 +107,7 @@ mod tests {
         let objective = NodeCountPenalty {
             per_node: 0.0,
             relative: 0.1,
+            ..NodeCountPenalty::default()
         };
         // The candidate has 6 nodes.
         assert_eq!(objective.score(0.0, &candidate), 0.0);
@@ -99,6 +126,30 @@ mod tests {
         assert!(objective.score(0.005, &long) < objective.score(0.01, &short));
     }
 
+    #[test]
+    fn a_large_constant_counts_as_nodes() {
+        let options = CsvOptions {
+            outputs: vec!["y".to_string()],
+            ..CsvOptions::default()
+        };
+        let table = read_csv("x,y\n1,2\n".as_bytes(), &options).unwrap();
+        let small = Candidate::parse("y = 10000 * x", &table).unwrap();
+        let large = Candidate::parse("y = 10000000 * x", &table).unwrap();
+        let objective = NodeCountPenalty {
+            per_node: 1.0,
+            relative: 0.0,
+            ..NodeCountPenalty::default()
+        };
+        assert_eq!(objective.score(0.0, &small), 3.0);
+        // The constant is 3 factors of 10 above the limit.
+        assert!((objective.score(0.0, &large) - 6.0).abs() < 1e-9);
+        let off = NodeCountPenalty {
+            per_decade: 0.0,
+            ..objective
+        };
+        assert_eq!(off.score(0.0, &large), 3.0);
+    }
+
     fn category_table() -> crate::table::Table {
         let options = CsvOptions {
             outputs: vec!["y".to_string()],
@@ -114,7 +165,8 @@ mod tests {
         assert_eq!(
             NodeCountPenalty {
                 per_node: 1.0,
-                relative: 0.0
+                relative: 0.0,
+                ..NodeCountPenalty::default()
             }
             .score(0.0, &candidate),
             6.0
@@ -128,7 +180,8 @@ mod tests {
         assert_eq!(
             NodeCountPenalty {
                 per_node: 1.0,
-                relative: 0.0
+                relative: 0.0,
+                ..NodeCountPenalty::default()
             }
             .score(0.0, &candidate),
             7.0

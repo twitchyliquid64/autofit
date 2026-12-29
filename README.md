@@ -112,7 +112,11 @@ the output, so a model that always gives the mean has a loss of 1. The
 score is the loss plus a penalty for each node: 10% of the loss
 (`--relative-complexity`) plus 0.00001 (`--complexity`). A node must
 decrease the loss by about 10% to stay in the model, so the size of the
-model adapts to the noise in the data. The same
+model adapts to the noise in the data. A constant with a magnitude above
+10000 counts as one more node for each factor of 10 above 10000
+(`--constant-complexity`, 0 turns this off), so the search prefers the
+model with the smaller constants when two models have the same values.
+The same
 `--seed` and table give the same result for any number of threads.
 
 A round has one job for each member of the population. `--elite-jobs N`

@@ -12,7 +12,8 @@
 //! `focus=curvature:P` selects how an edit chooses its subexpression
 //! (`SiteFocus`), `complexity=P` sets the penalty of the objective for
 //! each node, `relative=P` sets the penalty for each node as a part of the
-//! loss, `max-trunk=N` sets the largest number of trunk expressions,
+//! loss, `decade=P` sets the number of nodes that a constant counts as for
+//! each factor of 10 above 10000, `max-trunk=N` sets the largest number of trunk expressions,
 //! `jobs=one` or `jobs=N:P` selects how a round divides its jobs
 //! (`JobAllocation`, `N` jobs for each elite member and the pressure `P`),
 //! `rows=N` gives each problem a table of `N` rows, and
@@ -107,6 +108,7 @@ fn apply(mut settings: Settings, setting: &str) -> Result<Settings, String> {
         "rows" => settings.rows = Some(value.parse().map_err(|e| invalid(&e))?),
         "complexity" => settings.objective.per_node = value.parse().map_err(|e| invalid(&e))?,
         "relative" => settings.objective.relative = value.parse().map_err(|e| invalid(&e))?,
+        "decade" => settings.objective.per_decade = value.parse().map_err(|e| invalid(&e))?,
         "focus" => {
             settings.strategy.focus = match value.split_once(':') {
                 None if value == "uniform" => SiteFocus::Uniform,

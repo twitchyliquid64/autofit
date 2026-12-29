@@ -50,6 +50,22 @@ pub(crate) fn node_count(node: &Node) -> usize {
     }
 }
 
+/// The magnitude above which a constant is large for the default
+/// objective and for the `Rescale` strategy.
+pub(crate) const LARGE_CONSTANT: f64 = 1e4;
+
+/// Returns the size of the large constants of the expression: the sum,
+/// over the constants with a magnitude above `limit`, of the number of
+/// factors of 10 between the magnitude and `limit`. A constant of
+/// `1000 * limit` adds 3. The sum includes the entries of each embedding.
+pub(crate) fn large_constant_decades(node: &Node, limit: f64) -> f64 {
+    node.iter()
+        .filter_map(|n| n.as_const()?.value().to_f64())
+        .map(|value| (value.abs() / limit).log10())
+        .filter(|decades| *decades > 0.0)
+        .sum()
+}
+
 /// Returns true if the expression uses the variable with the name.
 pub(crate) fn uses_variable(node: &Node, name: &str) -> bool {
     node.variables().any(|var| var.ident() == name)
@@ -78,7 +94,7 @@ pub(crate) fn replace_at(node: &Node, path: &Path, new: Node) -> Option<Node> {
 
 /// Returns the terms of the sum. An expression that is not an addition is
 /// one term.
-fn addends(node: &Node) -> Vec<&Node> {
+pub(crate) fn addends(node: &Node) -> Vec<&Node> {
     match node.as_binary() {
         Some(sum) if sum.op() == BinaryOp::Add => [addends(sum.lhs()), addends(sum.rhs())].concat(),
         _ => vec![node],
@@ -122,6 +138,19 @@ mod tests {
         // An entry that is an embedding has the variable of its category,
         // so it counts.
         assert_eq!(count("c[A: d[P: 1, Q: 2], B: d[P: 3, Q: 4]]"), 12);
+    }
+
+    #[test]
+    fn large_constant_decades_adds_the_factors_of_ten_above_the_limit() {
+        let decades = |text: &str| {
+            let mut node: Node = text.parse().unwrap();
+            minicas::core::ast::fold(&mut node).unwrap();
+            large_constant_decades(&node, 1e4)
+        };
+        assert_eq!(decades("9999 * x + 1/100000"), 0.0);
+        assert!((decades("1000000 * x - 100000") - 3.0).abs() < 1e-12);
+        // The entries of an embedding count, and the sign does not.
+        assert!((decades("c[A: -10000000, B: 2] * x") - 3.0).abs() < 1e-12);
     }
 
     #[test]

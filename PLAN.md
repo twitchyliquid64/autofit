@@ -258,9 +258,10 @@ categories in a different order.
 ### Objective
 
 `NodeCountPenalty`:
-`score = loss * (1 + relative * nodes) + per_node * nodes`. The defaults
-are `relative` 0.1 (`--relative-complexity`) and `per_node` 1e-5
-(`--complexity`). `nodes` is the node count of the outputs plus the trunk,
+`score = loss * (1 + relative * size) + per_node * size`, with
+`size = nodes + per_decade * decades`. The defaults
+are `relative` 0.1 (`--relative-complexity`), `per_node` 1e-5
+(`--complexity`) and `per_decade` 1 (`--constant-complexity`). `nodes` is the node count of the outputs plus the trunk,
 with each trunk expression counted once. An embedding counts as 4 nodes,
 and an entry of an embedding with no variable counts as 0, so a table of
 constants over a category costs 4 for any number of variants. Each other
@@ -271,6 +272,20 @@ in the scan and in `Shapes`, the smallest size for `Reuse` and `Hoist`,
 and the `nodes` of a printed model. The default
 means "a node must decrease the loss by about 10%, and by at least
 0.001% of the variance of an output".
+
+`decades` is the size of the large constants
+(`Candidate::large_constant_decades`): each constant with a magnitude
+above 10 000 (`LARGE_CONSTANT`) adds the number of factors of 10 between
+its magnitude and 10 000. The entries of an embedding count here. A
+trunk expression and its uses can hold one scale two times
+(`t0 = 100000 * x`, `y = 1/100000 * t0 * z`). The joint fit does not
+change such a scale, and the random starts of `Fit` can make it larger.
+A run on the molecule tables had 43 constants above 10 000, up to
+754 000, in a trunk expression whose uses multiplied it by about 0.005.
+With this part, the copy with the smaller constants has the better score,
+and `Rescale` makes that copy. The part is not relative to the scale of
+the data: a table whose outputs need constants above 10 000 pays for
+them, and `--constant-complexity 0` turns the part off.
 
 The relative penalty adapts to the noise. The loss of the best model is
 about the variance of the noise. A node that fits the noise decreases
@@ -354,7 +369,7 @@ gets its targets through the same chain rule. `Mutation`, `Slots` and
 |---|---|---|
 | `Fit` | 1 | Returns the member to fit with 200 iterations, and 2 copies with each constant multiplied by a random factor in `[0.5, 2]`, to fit from a different start. |
 | `Thresholds` | 1 | `tune_thresholds`, the best proposal. |
-| `Prune` | 1 | `prune`, all proposals. |
+| `Prune` | 1 | `prune`, all proposals. A second candidate replaces each embedding of constants whose values over the samples differ by at most 10% of their largest magnitude with their mean (`flatten`). minicas `prune` gives no proposal for an embedding, and the fold removes an embedding only if its entries are equal. The score decides: the constant has 3 nodes fewer. |
 | `Redundancy` | 1 | For one redundant direction, replaces the constant with the largest weight with the neutral value of its operator (0 for `+` and `-`, 1 for `*` and for a divisor). |
 | `Affine` | 1 | `affine_corrections`. |
 | `Split` | 1 | At a node `v` and value `a` from `residual_splits`, replaces `e` with `{e + c1 if v < a; otherwise e + c2}`. |
@@ -372,6 +387,7 @@ gets its targets through the same chain rule. `Mutation`, `Slots` and
 | `Reuse` | 0.5 | For several outputs: makes one output a trunk expression, and writes each other output as a short sum, or a ratio of sums, of it and the input columns. |
 | `Geometry` | 0.5 | For a table with points (columns such as `x1`, `y1`, `z1`): adds a distance, a norm or a dot product to the trunk, and a power of it to an output. Also a shared power `u = pow(c / t, m)` and `a0 + b * (u^2 + p * u)`, the form of the Lennard-Jones potential. |
 
+| `Rescale` | 0.5 | For a member with a trunk. If the member has a constant above 10 000: multiplies one random trunk expression by a power of 10 and each use of it by the inverse power. The factor goes into the constants of the trunk expression (each term of a sum, one factor of a product, each entry of an embedding, each branch of a piecewise function, each operand of `min` and `max`). The values do not change, so the strategy compares the powers from `10^-8` to `10^8` by the score of the objective with the loss of the member, and returns the best one if it is better than the member. A second candidate has the constant terms of the trunk expression moved to its uses, if its score is better: `t0 = x * z + 50`, `y = t0 - 48` becomes `t0 = x * z`, `y = t0 + 2`. A constant term `c` of a slot sum adds `slots * c` to a use in an output, because each row has the same number of slots. |
 | `Slots` | 1 | For a table with slots: adds a slot sum to an output. Fits each shape `c * f(s) * w` to the residuals by linear least squares. `c` is a constant, an embedding over a category stem, or an embedding over a category column of the row and a category stem. `f(s)` is `a`, `a * s`, `a / s`, `a + b * s` or `a + b / s` for a real stem `s`. `w` is 1 or a second real stem. Chooses one shape at random, with the weight `gain / (1 - gain + 0.01)`, where `gain` is the part of the squared residuals that the shape removes. |
 | `SharedSlots` | 1 | For a table with slots and two or more outputs: adds one trunk expression `g = c * f(s)` of the forms of `Slots` and, for two or more of at most 4 random outputs, the sum of `g * w`. For each `g` and each assignment of a `w` or of no sum to each output, one least squares fit on at most 1000 rows gives the coefficients of `g` from the residuals of all the outputs, each divided by the variance of its output. The choice has the weight of `Slots`. |
 
@@ -608,8 +624,13 @@ proposes only the first 3 expressions.
 
 ### Common post-processing (`finish.rs`)
 
-1. Fold, then simplify each expression, with the probability
-   `simplify_probability` (0.35). The initial candidates always get it.
+1. Replace each real input column that has one value in all rows with
+   that value (`Evaluation::constant_columns`). Such a column has no
+   information, and a regression can give it any coefficient. A table
+   with slots has such columns: in the local frame of the molecule
+   tables, `uz2` is 0 in each row. Fold, then simplify each expression,
+   with the probability `simplify_probability` (0.35), and always if a
+   column was replaced. The initial candidates always get it.
    This simplification uses constants rounded to 20 significant bits, and
    the cancellation step with the probability 0.1. Discard the candidate on
    an error. Remove the unused trunk expressions and renumber the trunk.
@@ -784,6 +805,9 @@ autofit fit <table.csv> -o <column>... [options]
         --complexity <per-node> default 0.00001, a part of the variance
         --relative-complexity <per-node>
                                 default 0.1, a part of the loss
+        --constant-complexity <nodes>
+                                default 1, the nodes that a constant counts
+                                as for each factor of 10 above 10000
         --max-nodes <n>         default 60, or more for a wide table
         --max-trunk <n>         default 16
         --elite-jobs <n>        the jobs of each elite member (default: one

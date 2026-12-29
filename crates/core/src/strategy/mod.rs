@@ -16,6 +16,7 @@ mod ratio;
 mod redundancy;
 mod regression;
 mod remainders;
+mod rescale;
 mod reshape;
 mod reuse;
 mod sample;
@@ -57,7 +58,8 @@ pub enum StrategyKind {
     Fit,
     /// Move the constants of comparisons.
     Thresholds,
-    /// Remove the parts of an expression that the data does not use.
+    /// Remove the parts of an expression that the data does not use, and
+    /// replace an embedding of almost equal constants with one constant.
     Prune,
     /// Remove a constant that can change with other constants without an
     /// effect on the values.
@@ -114,11 +116,16 @@ pub enum StrategyKind {
     /// strategy applies only to a table with slots and two or more
     /// outputs.
     SharedSlots,
+    /// Move a power of 10 between a trunk expression and its uses, to
+    /// make large constants smaller. Or move the constant term of a trunk
+    /// expression to its uses. The strategy applies only to a member
+    /// with a trunk.
+    Rescale,
 }
 
 impl StrategyKind {
     /// Every kind, in a fixed order.
-    pub const ALL: [StrategyKind; 21] = [
+    pub const ALL: [StrategyKind; 22] = [
         Self::Fit,
         Self::Thresholds,
         Self::Prune,
@@ -140,6 +147,7 @@ impl StrategyKind {
         Self::Geometry,
         Self::Slots,
         Self::SharedSlots,
+        Self::Rescale,
     ];
 
     /// Returns the name of the kind, as the command line writes it.
@@ -166,6 +174,7 @@ impl StrategyKind {
             Self::Geometry => "geometry",
             Self::Slots => "slots",
             Self::SharedSlots => "shared-slots",
+            Self::Rescale => "rescale",
         }
     }
 
@@ -199,6 +208,9 @@ impl StrategyKind {
             // the population.
             Self::Pieces => 0.2,
             Self::Hoist | Self::Share => 0.2,
+            // The strategy applies only to a member with a trunk, and it
+            // needs no evaluation.
+            Self::Rescale => 0.5,
         }
     }
 
@@ -523,7 +535,7 @@ impl Offspring {
 /// the strategy does not apply to the member. `Mutation` and
 /// `Crossover` change a random output. `Mutation` can also change a
 /// trunk expression of the slot level. `Hoist`, `Share`, `Reuse`,
-/// `Geometry`, `Slots` and `SharedSlots` change the trunk. Each other
+/// `Geometry`, `Slots`, `SharedSlots` and `Rescale` change the trunk. Each other
 /// strategy changes a random output or a random trunk expression.
 ///
 /// A strategy returns `None` if it does not apply. A strategy that makes one
@@ -538,10 +550,11 @@ pub(crate) fn propose(
     let output = |rng: &mut SearchRng| rng.random_range(0..candidate.outputs().len());
     let site = |rng: &mut SearchRng| Site::choose(candidate, ctx.evaluation.table(), rng);
     let one = |changed: Candidate| vec![Offspring::normal(changed)];
+    let many = |changed: Vec<Candidate>| changed.into_iter().map(Offspring::normal).collect();
     let proposed = match kind {
         StrategyKind::Fit => fit::propose(candidate, site(rng), ctx.evaluation, rng),
         StrategyKind::Thresholds => thresholds::tune(candidate, site(rng), ctx.evaluation).map(one),
-        StrategyKind::Prune => prune::propose(member, site(rng), ctx).map(one),
+        StrategyKind::Prune => prune::propose(member, site(rng), ctx).map(many),
         StrategyKind::Redundancy => redundancy::propose(candidate, site(rng), ctx, rng).map(one),
         StrategyKind::Affine => affine::propose(member, site(rng), ctx, rng),
         StrategyKind::Split => split::propose(member, site(rng), ctx, rng),
@@ -560,6 +573,7 @@ pub(crate) fn propose(
         StrategyKind::Geometry => geometry::propose(member, ctx, rng),
         StrategyKind::Slots => slots::propose(member, output(rng), ctx, rng).map(one),
         StrategyKind::SharedSlots => slots::propose_shared(member, ctx, rng).map(one),
+        StrategyKind::Rescale => rescale::propose(member, ctx, rng).map(many),
     };
     proposed.unwrap_or_default()
 }
@@ -1321,6 +1335,111 @@ mod tests {
     fn prune_does_not_apply_when_the_data_uses_each_part() {
         let table = table_of(|x, _| x.max(0.0));
         let (_, results) = run(StrategyKind::Prune, &table, "y = max(x, 0)", &[], 0..4);
+        assert!(results.is_empty(), "{results:?}");
+    }
+
+    /// Returns true if an expression of the candidate has an embedding.
+    fn has_embedding(candidate: &Candidate) -> bool {
+        candidate
+            .outputs()
+            .iter()
+            .chain(candidate.trunk())
+            .any(|node| node.iter().any(|n| n.as_embed().is_some()))
+    }
+
+    #[test]
+    fn prune_replaces_an_embedding_of_almost_equal_constants_with_a_constant() {
+        // The correct factor is 200 for each variant.
+        let table = table_of_vectors(|a, b, _| 200.0 * a[0] + b[0]);
+        let (member, results) = run(
+            StrategyKind::Prune,
+            &table,
+            "y = kind[A: 201, B: 199, C: 200] * ax + bx",
+            &[],
+            0..1,
+        );
+        assert!(has_embedding(member.candidate()));
+        assert!(
+            results
+                .iter()
+                .any(|r| !has_embedding(r.candidate()) && r.loss().total() < 1e-9),
+            "{results:?}"
+        );
+    }
+
+    #[test]
+    fn prune_keeps_an_embedding_of_different_constants() {
+        let table = table_of_vectors(|a, b, kind| [1.0, 2.0, 3.0][kind] * a[0] + b[0]);
+        let (_, results) = run(
+            StrategyKind::Prune,
+            &table,
+            "y = kind[A: 1, B: 2, C: 3] * ax + bx",
+            &[],
+            0..2,
+        );
+        assert!(results.is_empty(), "{results:?}");
+    }
+
+    #[test]
+    fn rescale_moves_a_large_scale_out_of_a_trunk_expression() {
+        let table = table_of(|x, z| (3.0 * x + 1.0) * z);
+        [
+            // The trunk expression has the large constants.
+            "t0 = 300000 * x + 100000\ny = 1/100000 * (t0 * z)",
+            "t0 = max(300000 * x, -5000000) + 100000\ny = 1/100000 * (t0 * z)",
+            // The use has the large constant.
+            "t0 = 3/100000 * x + 1/100000\ny = 100000 * (t0 * z)",
+        ]
+        .into_iter()
+        .for_each(|text| {
+            let (member, results) = run(StrategyKind::Rescale, &table, text, &[], 0..1);
+            assert!(member.candidate().large_constant_decades(1e4) > 0.0);
+            assert!(
+                results.iter().any(|r| {
+                    r.candidate().large_constant_decades(1e4) == 0.0
+                        && r.loss().total() < 1e-9
+                        && r.score() < member.score()
+                }),
+                "{text}: {results:?}"
+            );
+        });
+    }
+
+    #[test]
+    fn rescale_moves_a_constant_term_of_a_trunk_expression_to_its_use() {
+        let table = table_of(|x, z| (3.0 * x + 1.0) * z);
+        let text = "t0 = 3 * x + 51\ny = (t0 - 50) * z";
+        let (member, results) = run(StrategyKind::Rescale, &table, text, &[], 0..1);
+        assert!(
+            results.iter().any(|r| {
+                r.candidate().node_count() < member.candidate().node_count()
+                    && r.loss().total() < 1e-9
+            }),
+            "{results:?}"
+        );
+    }
+
+    #[test]
+    fn rescale_moves_a_constant_term_of_a_slot_sum_one_time_for_each_slot() {
+        // Each row has 3 slots, so the term 5 adds 15 to the output.
+        let table = crate::table::slot_table(40);
+        let text = "t0 = el[B: 3, A: 2] * (r - 1) * u + 5\ny = t0 + 1/2 * x - 15";
+        let (member, results) = run(StrategyKind::Rescale, &table, text, &[], 0..1);
+        assert!(member.loss().total() < 1e-9, "{}", member.loss().total());
+        assert!(
+            results.iter().any(|r| {
+                r.candidate().node_count() < member.candidate().node_count()
+                    && r.loss().total() < 1e-9
+            }),
+            "{results:?}"
+        );
+    }
+
+    #[test]
+    fn rescale_does_not_apply_with_no_large_constant_and_no_constant_term() {
+        let table = table_of(|x, z| (3.0 * x + 1.0) * z);
+        let text = "t0 = 3 * x + 1\ny = t0 * z";
+        let (_, results) = run(StrategyKind::Rescale, &table, text, &[], 0..4);
         assert!(results.is_empty(), "{results:?}");
     }
 

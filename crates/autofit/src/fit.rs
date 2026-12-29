@@ -56,6 +56,11 @@ pub struct FitArgs {
     /// The score penalty for each node of a model, as a part of the loss
     #[arg(long, default_value_t = NodeCountPenalty::default().relative)]
     relative_complexity: f64,
+    /// The number of nodes that a constant counts as in the score for
+    /// each factor of 10 of its magnitude above 10000. With 0, the
+    /// magnitude of a constant has no effect on the score
+    #[arg(long, default_value_t = NodeCountPenalty::default().per_decade)]
+    constant_complexity: f64,
     /// The largest number of nodes of one expression. A table of constants
     /// over a category counts as 4 nodes (default: 60, or more
     /// for a table with many input columns)
@@ -256,6 +261,7 @@ fn save_checkpoint(path: &Path, search: &Search, args: &FitArgs) -> Result<(), C
     let settings = [
         ("complexity", args.complexity.to_string()),
         ("relative-complexity", args.relative_complexity.to_string()),
+        ("constant-complexity", args.constant_complexity.to_string()),
     ];
     write_checkpoint(&mut text, search, &settings).map_err(error)?;
     fs::write(&temporary, text).map_err(error)?;
@@ -316,6 +322,8 @@ pub fn run(args: FitArgs) -> Result<(), CliError> {
         Box::new(NodeCountPenalty {
             per_node: args.complexity,
             relative: args.relative_complexity,
+            per_decade: args.constant_complexity,
+            ..NodeCountPenalty::default()
         })
     };
     let mut search = match &args.resume {
