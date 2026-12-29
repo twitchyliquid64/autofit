@@ -17,7 +17,7 @@ use rand::RngExt;
 
 use super::pieces::polynomial_terms;
 use super::regression::{Feature, Regression, Use};
-use super::sample::{random_subset, real_columns};
+use super::sample::{MAX_FIT_ROWS, random_subset, real_columns, select};
 use super::shape::{Shape, node_cost};
 use super::site::trunk_site;
 use super::{Context, Offspring, Site};
@@ -26,6 +26,7 @@ use crate::evaluate::{all_values, values};
 use crate::expr::{is_real, node_count, substitute, without_a_term};
 use crate::focus::{Focus, choose_path};
 use crate::rng::SearchRng;
+use crate::table::Table;
 
 /// The probability that the new expression is a term that the strategy adds
 /// to the output. The output can lose one of its terms first.
@@ -202,7 +203,7 @@ fn needed(
     present: &Node,
     batch: &Batch,
     candidate: &Candidate,
-    ctx: &Context<'_>,
+    table: &Table,
 ) -> Option<(Vec<f64>, Vec<f64>)> {
     let targets = batch.targets()?;
     let start = all_values(present, batch)?;
@@ -214,7 +215,7 @@ fn needed(
         .filter_map(|name| Some((name.clone(), batch.column(&name)?.to_vec())))
         .chain([(name.clone(), start.clone())])
         .collect();
-    let batch = ctx.evaluation.table().batch_for(None, &columns).ok()?;
+    let batch = table.batch_for(None, &columns).ok()?;
     let program = Program::new(output);
     let constants: Vec<f64> = program
         .constants(output)
@@ -401,6 +402,16 @@ impl<'a> Targets<'a> {
     }
 }
 
+/// Returns the batch with only the samples at `rows`, in that order. The
+/// rows increase and no row is there two times.
+fn picked(batch: &Batch, rows: &[usize]) -> Option<Batch> {
+    let mut weights = vec![0.0; batch.sample_count()];
+    rows.iter().for_each(|row| weights[*row] = 1.0);
+    // Each picked sample has the weight 1 and each other sample has the
+    // weight 0, so the draw takes each picked sample one time.
+    batch.resample(&weights, rows.len()).ok()
+}
+
 /// Returns candidates where the best expression of a shape replaces a random
 /// part of the expression at the site, or is added to the expression. The
 /// candidates are in the order of their score on the test rows. The strategy
@@ -418,10 +429,25 @@ pub(super) fn propose(
     let batches = ctx.evaluation.batches(candidate).ok()?;
     let Targets {
         batch,
-        weights: row_weights,
+        weights,
         variance,
     } = Targets::new(site, candidate, &batches, ctx)?;
-    let batch = batch.as_ref();
+    // For a large table, the strategy uses rows at equal distances. See
+    // [`MAX_FIT_ROWS`]. The batch of a trunk expression of the slot level
+    // has more samples than the table has rows, and is used whole.
+    let whole = ctx.evaluation.table();
+    let large = batch.sample_count() == whole.rows() && whole.rows() > MAX_FIT_ROWS;
+    let (batch, row_weights, table) = if large {
+        let rows = whole.subsample_rows(MAX_FIT_ROWS);
+        (
+            Cow::Owned(picked(&batch, &rows)?),
+            select(&weights, &rows),
+            Cow::Owned(whole.subsample(MAX_FIT_ROWS)),
+        )
+    } else {
+        (batch, weights, Cow::Borrowed(whole))
+    };
+    let (batch, table) = (batch.as_ref(), table.as_ref());
     let stats = site.stats(member, ctx.evaluation)?;
     let focus = Focus::of(&stats, ctx.options.focus);
     let (output, present) = with_part(node, focus.as_ref(), rng)?;
@@ -433,7 +459,7 @@ pub(super) fn propose(
     // Returns the batch for the fits of the shapes: the values that the
     // part must have, for the rows that are not test rows.
     let fit_batch = |output: &Node, present: &Node| -> Option<Batch> {
-        let (needed, slopes) = needed(output, present, batch, candidate, ctx)?;
+        let (needed, slopes) = needed(output, present, batch, candidate, table)?;
         let fit_weights: Vec<f64> = slopes
             .iter()
             .zip(&row_weights)
@@ -443,10 +469,12 @@ pub(super) fn propose(
         let rows = fit_weights.iter().filter(|weight| **weight > 0.0).count();
         (rows >= MIN_ROWS)
             .then(|| {
+                // A large table gives fewer samples than it has rows with a
+                // weight. See [`MAX_FIT_ROWS`].
                 batch
                     .clone()
                     .with_targets(needed)
-                    .and_then(|batch| batch.resample(&fit_weights, rows))
+                    .and_then(|batch| batch.resample(&fit_weights, rows.min(MAX_FIT_ROWS)))
                     .ok()
             })
             .flatten()
@@ -528,6 +556,24 @@ pub(super) fn propose(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_picked_samples_are_the_rows_of_the_subsample_of_the_table() {
+        let text: String = std::iter::once("x,y\n".to_string())
+            .chain((0..100).map(|i| format!("{i},{}\n", 2 * i)))
+            .collect();
+        let options = crate::csv::CsvOptions {
+            outputs: vec!["y".to_string()],
+            ..Default::default()
+        };
+        let table = crate::csv::read_csv(text.as_bytes(), &options).unwrap();
+        let batch = table.batch_for(Some(0), &[]).unwrap();
+        let drawn = picked(&batch, &table.subsample_rows(7)).unwrap();
+        let expected = table.subsample(7).batch_for(Some(0), &[]).unwrap();
+        assert_eq!(drawn.column("x"), expected.column("x"));
+        assert_eq!(drawn.targets(), expected.targets());
+        assert_eq!(drawn.sample_count(), 7);
+    }
 
     #[test]
     fn a_limit_or_an_absolute_value_is_not_arithmetic() {

@@ -10,6 +10,16 @@ use crate::rng::SearchRng;
 /// The largest number of rows of [`sampled_rows`].
 const MAX_ROWS: usize = 128;
 
+/// The largest number of rows that a strategy uses to fit a new part of a
+/// candidate.
+///
+/// The time of such a fit increases in proportion to the number of rows,
+/// and one job runs on one thread, so on a large table a few jobs set the
+/// time of a round. The post-processing fits and scores each new candidate
+/// on the table, so the rows of the strategy only select the candidates.
+/// A table with fewer rows is used whole.
+pub(super) const MAX_FIT_ROWS: usize = 16384;
+
 /// Returns at most `max` of `count` rows, at equal distances.
 pub(super) fn spaced_rows(count: usize, max: usize) -> impl Iterator<Item = usize> + Clone {
     (0..count).step_by(count.div_ceil(max).max(1))

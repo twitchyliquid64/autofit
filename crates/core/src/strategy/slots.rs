@@ -19,7 +19,7 @@ use minicas::core::ast::{Binary, Embed, Node};
 
 use rand::seq::SliceRandom;
 
-use super::sample::{select, spaced_rows};
+use super::sample::{MAX_FIT_ROWS, select, spaced_rows};
 use super::{Context, pick_index};
 use crate::candidate::{Candidate, Scored, trunk_name};
 use crate::expr::constant;
@@ -607,8 +607,8 @@ pub(super) fn propose_shared(
 /// `None` if the table has no slots, the trunk is full, or no slot sum
 /// decreases the residuals of the output.
 ///
-/// The strategy fits each shape of slot sum to the residuals. It chooses
-/// one shape at random. The weight of a shape is the part of the squared
+/// The strategy fits each shape of slot sum to the residuals, on at most
+/// [`MAX_FIT_ROWS`] rows. It chooses one shape at random. The weight of a shape is the part of the squared
 /// residuals that the shape removes, divided by the part that stays plus
 /// [`REMAINDER_FLOOR`].
 pub(super) fn propose(
@@ -623,8 +623,10 @@ pub(super) fn propose(
     if candidate.trunk().len() >= ctx.options.max_trunk {
         return None;
     }
-    let residuals = member.analysis.residuals(output);
-    let squares = dot(residuals, residuals);
+    // A large table gives rows at equal distances. See [`MAX_FIT_ROWS`].
+    let rows: Vec<usize> = spaced_rows(table.rows(), MAX_FIT_ROWS).collect();
+    let residuals = select(member.analysis.residuals(output), &rows);
+    let squares = dot(&residuals, &residuals);
     if squares.is_nan() || squares <= 0.0 {
         return None;
     }
@@ -637,11 +639,10 @@ pub(super) fn propose(
     let row_selectors = row_selectors(table);
     let selections = selections(&stem_selectors, &row_selectors);
     let shapes = shapes(&selections, &reals);
-    let rows: Vec<usize> = (0..table.rows()).collect();
     let fits: Vec<(Vec<f64>, f64)> = shapes
         .iter()
         .map(|shape| {
-            fit(&shape.features(&rows, slots), residuals, squares).unwrap_or((Vec::new(), 0.0))
+            fit(&shape.features(&rows, slots), &residuals, squares).unwrap_or((Vec::new(), 0.0))
         })
         .collect();
     let weights: Vec<f64> = fits.iter().map(|(_, gain)| choice_weight(*gain)).collect();

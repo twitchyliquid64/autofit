@@ -625,8 +625,13 @@ impl Table {
         if self.rows <= max_rows {
             return self.clone();
         }
-        let rows: Vec<usize> = (0..max_rows).map(|i| i * self.rows / max_rows).collect();
-        self.select(&rows)
+        self.select(&self.subsample_rows(max_rows))
+    }
+
+    /// Returns the indices of the rows of [`Table::subsample`] for a table
+    /// with more than `max_rows` rows.
+    pub(crate) fn subsample_rows(&self, max_rows: usize) -> Vec<usize> {
+        (0..max_rows).map(|i| i * self.rows / max_rows).collect()
     }
 
     /// Returns `count` tables with `rows` rows each. The rows of each table

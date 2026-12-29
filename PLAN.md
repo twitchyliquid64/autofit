@@ -635,6 +635,12 @@ proposes only the first 3 expressions.
    longer fit on all rows (`FitEffort::LongAllRows`). The loss of a
    candidate always uses all rows. A table that is not large gets no
    random number for these choices.
+   The strategies `Slots` and `Shapes` make their candidates from at
+   most 16 384 rows at equal distances (`MAX_FIT_ROWS`). One job runs on
+   one thread, so on a large table these two strategies set the time of
+   a round. This step then fits and scores each of their candidates as
+   above. `Shapes` uses each sample of a trunk expression of the slot
+   level, and only its fit of a shape has the limit.
 4. Tune the thresholds of the comparisons, fit again, and keep the result
    if the loss is lower.
 5. Simplify again with the probability `simplify_probability`, with exact

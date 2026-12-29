@@ -1334,6 +1334,47 @@ loss is the loss on the test frames, so 1 is the loss of the mean.
     columns from one generator in sequence, so each shape then needs its
     own generator, and the result for each seed changes.
   - `--time` does not include the time before the first round.
+- **The time of a round on a large table.** The large table of molecular
+  forces, 8 threads, 5 rounds, seed 0, `--relative-complexity 0.02`. A
+  round has one job for each member, and one job runs on one thread. The
+  sum of the times of the jobs divided by the longest job is the largest
+  number of threads that a round can use.
+
+  | Version | 5 rounds | Jobs of a round | Longest job | Sum / longest |
+  |---|---|---|---|---|
+  | All rows | 163 s | 227 to 278 s | 11 to 14 s | 18 to 20 |
+  | `Slots` and the fit of `Shapes` on 16 384 rows | 45 s | 47 to 58 s | 3.3 to 4.1 s | 14 to 16 |
+  | Also the other steps of `Shapes` | 36 s | 36 to 40 s | 1.0 to 2.9 s | 13 to 38 |
+
+  - With all rows, `Slots` has 66% of the time of the jobs (11.8 s for a
+    job) and `Shapes` has 24% (4.4 s). Both use 98% of it to make the
+    candidates. The longest post-processing of one candidate is 0.3 to
+    1.4 s. The main thread waits for the jobs for 99.9% of a round, so
+    the copy of the population and the insertion are not a cost.
+  - A run with 160 threads on another machine had about 25 threads in
+    use. This agrees with the first row.
+  - The times include 11 s before the first round. In the last version a
+    job of `Slots` takes 0.7 s and a job of `Shapes` 0.4 s.
+  - The ethanol table (9000 rows) is below the limit, and the model
+    after 6 rounds is the same.
+  - **The loss, one seed.** The large table, 4 minutes, 3 threads for
+    each run, three runs at the same time. The test loss is the weighted
+    loss of `f1`, `f2` and `f3` on `md_all_k5.test.csv`.
+
+    | Version | `--relative-complexity` | Rounds | Loss | Test loss | Nodes |
+    |---|---|---|---|---|---|
+    | All rows | 0.02 (4 threads) | 4 | 3.0006 | 1.000, 1.001, 1.000 | 3 |
+    | Limit | 0.02 (4 threads) | 19 | 3.0001 | 1.000, 1.000, 1.000 | 3 |
+    | All rows | 0.001 | 4 | 2.514 | 0.991, 0.930, 0.607 | 72 |
+    | Limit | 0.001 | 8 | 2.467 | 0.461, 0.993, 1.000 | 39 |
+    | Limit | 0.005 | 11 | 2.304 | 0.534, 0.940, 0.835 | 51 |
+
+  - With 0.02, which starts on the ethanol table, the search on the
+    merged table returns constants. With 0.005 and 0.001 it starts.
+  - The limit gives 2 to 5 times the rounds and no higher loss. One seed
+    and 4 minutes do not rank the two versions by the loss. The rounds
+    become slower when the models have more nodes: the fit and the loss
+    on all rows are then the largest cost.
 
 ## Did not help
 
