@@ -46,7 +46,7 @@ rayon = { version = "1.12" }
 mimalloc = { version = "3.7" }
 
 # The expression AST, the rewrite rules and the statistics for each node.
-minicas = { version = "0.15.0" }
+minicas = { version = "0.16.0" }
 
 # Benchmarks
 criterion = { version = "0.8" }
