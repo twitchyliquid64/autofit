@@ -9,8 +9,17 @@ use std::process::ExitCode;
 
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use clap_complete::Shell;
+use mimalloc::MiMalloc;
 
 use crate::error::CliError;
+
+/// The memory allocator of the program. The search allocates and frees
+/// many small vectors on every thread. mimalloc keeps a heap for each
+/// thread, so the threads do not wait for one lock. The allocator of the
+/// system is slow for this on some targets, such as musl. The allocator
+/// does not change the result of a search.
+#[global_allocator]
+static ALLOCATOR: MiMalloc = MiMalloc;
 
 #[derive(Parser)]
 #[command(name = "autofit", version)]

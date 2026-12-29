@@ -1423,6 +1423,20 @@ loss is the loss on the test frames, so 1 is the loss of the mean.
   - Not measured: a machine with many more threads than 8, which is the
     case that the chunks are for. Not parallel: the tuning of the
     thresholds, which is in minicas.
+- **mimalloc as the allocator of `autofit`.** A static musl build on a
+  machine with 160 threads had about 96% of its CPU time in the kernel
+  and about 550 000 page faults for each second (measured by the user).
+  A build of the same source with glibc did not. The search allocates
+  vectors with one value for each row (1.7 MB for 215 704 rows), and the
+  allocator of musl gets each such vector from the kernel and returns it.
+  - macOS, 8 threads, two runs of each version. The large table, 4
+    rounds from the checkpoint: 54 and 57 s with the allocator of the
+    system, 58 and 61 s with mimalloc. The ethanol table, 12 rounds:
+    15.4 and 15.2 s against 14.7 and 14.8 s. The models are the same.
+    mimalloc has no clear effect on macOS.
+  - Not measured here: the musl build, which is the reason for the
+    change. The examples `recovery_report` and `profile` still use the
+    allocator of the system.
 
 ## Did not help
 

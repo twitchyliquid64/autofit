@@ -41,6 +41,10 @@ rand = { version = "0.10", default-features = false, features = ["std", "chacha"
 # Runs the jobs of a round on several threads.
 rayon = { version = "1.12" }
 
+# The memory allocator of the command-line tool. The search allocates on
+# every thread, and the allocator of musl is slow with many threads.
+mimalloc = { version = "3.7" }
+
 # The expression AST, the rewrite rules and the statistics for each node.
 minicas = { version = "0.12.0" }
 
