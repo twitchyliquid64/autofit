@@ -393,8 +393,26 @@ impl Search {
             .map_or(Inserted::Rejected, |scored| self.population.insert(scored))
     }
 
+    /// Runs the post-processing on each candidate, with the threads of the
+    /// search. Returns the results in the order of the candidates, so the
+    /// result does not depend on the number of threads.
+    fn finish_all(&self, candidates: &[Candidate]) -> Vec<Option<Scored>> {
+        let options = self.finish_options();
+        self.pool.install(|| {
+            candidates
+                .par_iter()
+                .map(|candidate| finish(candidate, &options, &mut Events::default()))
+                .collect()
+        })
+    }
+
     /// Fills the initial population: the seeds, random edits of the seeds,
     /// and the expressions of the scan of the shapes.
+    ///
+    /// The post-processing of a candidate does not read the population,
+    /// so the candidates of each step run at the same time. The
+    /// insertions are in the order of the candidates. The population is
+    /// the same as with one candidate after the other.
     fn initialize(&mut self) {
         let names = self.evaluation.table().output_names();
         let outputs = names.len();
@@ -405,25 +423,44 @@ impl Search {
                 Candidate::from_parts(Vec::new(), vec![node; outputs], Arc::clone(&names))
             })
             .collect();
-        let mut events = Events::default();
-        seeds.iter().for_each(|seed| {
-            self.finish_and_insert(seed, &mut events);
-        });
+        self.finish_all(&seeds)
+            .into_iter()
+            .flatten()
+            .for_each(|scored| {
+                self.population.insert(scored);
+            });
         let mut rng = initial_rng(self.options.seed);
         let target = self.options.population.capacity.div_ceil(2);
-        let attempts = 10 * self.options.population.capacity;
-        for _ in 0..attempts {
-            if self.population.len() >= target {
-                break;
-            }
-            let start = seeds.choose(&mut rng).expect("there is at least one seed");
-            let mutated = self.mutate_times(&mut rng, start, 3);
-            self.finish_and_insert(&mutated, &mut events);
+        let mut attempts = 10 * self.options.population.capacity;
+        // Side effects dominate: each batch changes the population and
+        // the number of attempts.
+        while attempts > 0 && self.population.len() < target {
+            // One candidate adds at most one member, so a batch with one
+            // candidate for each free place reaches the target with its
+            // last candidate or not at all. The generator then gives the
+            // same numbers as with one candidate after the other. The
+            // size of a batch does not depend on the number of threads.
+            let count = (target - self.population.len()).min(attempts);
+            attempts -= count;
+            let batch: Vec<Candidate> = (0..count)
+                .map(|_| {
+                    let start = seeds.choose(&mut rng).expect("there is at least one seed");
+                    self.mutate_times(&mut rng, start, 3)
+                })
+                .collect();
+            self.finish_all(&batch)
+                .into_iter()
+                .flatten()
+                .for_each(|scored| {
+                    self.population.insert(scored);
+                });
         }
-        strategy::scan(&self.evaluation, SCANNED_SHAPES, &mut rng)
-            .iter()
-            .for_each(|candidate| {
-                self.finish_and_insert(candidate, &mut events);
+        let scanned = strategy::scan(&self.evaluation, SCANNED_SHAPES, &mut rng);
+        self.finish_all(&scanned)
+            .into_iter()
+            .flatten()
+            .for_each(|scored| {
+                self.population.insert(scored);
             });
     }
 
