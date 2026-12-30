@@ -227,9 +227,14 @@ t0 = el[H: 310, C: 420, O: 450] * (r - 1.1) * ux
 f1 = t0 + 12
 ```
 
-`predict` gives each category column, and each category stem, the type of
-the embeddings of the model, so a model is valid for a table with the
-categories in a different order.
+`Candidate::new` and `predict` change each embedding of a model to the
+type of its category column, or of its category stem, in the table
+(`Model::for_table`). The entries match the categories by name, so a model
+is valid for a table with the categories in a different order. A category
+of the table that the embedding does not have gets the mean of the entries
+of the embedding. An entry for a category that the table does not have is
+removed. So a model from a subset of the rows is valid for the full table,
+for `eval`, `refine` and `--resume`.
 
 ### Loss and validity
 

@@ -85,6 +85,15 @@ pub fn run(args: EvalArgs) -> Result<(), CliError> {
             source,
         }
     })?;
+    model
+        .missing_categories(&table)
+        .iter()
+        .for_each(|missing| {
+            eprintln!(
+                "warning: the model has no entry for the category `{}` of `{}`; using the mean of the entries",
+                missing.category, missing.column
+            );
+        });
     let predictions = predict(&model, &table).map_err(|source| CliError::Model {
         path: args.model.clone(),
         source,

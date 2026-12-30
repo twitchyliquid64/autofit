@@ -48,6 +48,12 @@ model can use it in an embedding such as `colour[Red: 1, Green: 2x]`.
 - A column name is a letter or `_`, then letters, digits and `_`, such
   as `x`, `speed2` or `r_ij`. It must not be `true` or `false`. The names
   `t0`, `t1`, ... are reserved for the trunk expressions of a model.
+- A model does not need the categories of the table in the same order,
+  and it can come from a table with fewer categories. For a category that
+  an embedding does not have, `eval`, `refine` and `--resume` use the mean
+  of the entries of the embedding. `eval` prints a warning for each such
+  category. A search on a table with fewer categories removes the entries
+  of the other categories from the model.
 - `-o` names an output column. An output column must be real.
 - `--ignore` leaves a column out.
 - `--weight-column` names a column with the weight of each row. The loss

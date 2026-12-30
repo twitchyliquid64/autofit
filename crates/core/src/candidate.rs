@@ -5,12 +5,12 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use minicas::core::EnumTy;
-use minicas::core::ast::Node;
+use minicas::core::ast::{Embed, Node, Order};
 
 use crate::analysis::Analysis;
 use crate::error::ModelError;
 use crate::evaluate::{Evaluated, Level, Loss, trunk_levels};
-use crate::expr::{large_constant_decades, node_count};
+use crate::expr::{constant, is_real, large_constant_decades, node_count};
 use crate::identity::CandidateSignature;
 use crate::objective::Objective;
 use crate::table::{Table, Values, is_name, is_trunk_name};
@@ -54,16 +54,69 @@ impl Model {
         &self.outputs
     }
 
-    /// Returns the type of the first embedding of the model over the
-    /// column `name`. Returns `None` if the model has no such embedding.
-    pub(crate) fn embedding_ty(&self, name: &str) -> Option<&EnumTy> {
+    /// Returns the expressions of the model: each trunk expression, then
+    /// each output.
+    fn expressions(&self) -> impl Iterator<Item = &Node> {
         self.trunk
             .iter()
             .chain(self.outputs.iter().map(|(_, node)| node))
+    }
+
+    /// Returns the model with each embedding in the type of its category
+    /// column, or of its category stem, in the table. The search and
+    /// [`predict`](crate::predict) need the embeddings in these types.
+    ///
+    /// The function matches the entries of an embedding to the categories
+    /// of the table by name, so the order of the categories in the model
+    /// has no effect. A category of the table that the embedding does not
+    /// have gets a default entry: the mean of the entries of the
+    /// embedding. [`Model::missing_categories`] lists these categories.
+    /// The result has no entry for a category that the table does not
+    /// have.
+    ///
+    /// An embedding does not change if its selector is not a category
+    /// column or a category stem of the table.
+    pub fn for_table(&self, table: &Table) -> Self {
+        Self {
+            trunk: self
+                .trunk
+                .iter()
+                .map(|node| with_table_categories(node, table))
+                .collect(),
+            outputs: self
+                .outputs
+                .iter()
+                .map(|(name, node)| (name.clone(), with_table_categories(node, table)))
+                .collect(),
+        }
+    }
+
+    /// Returns each category of the table that an embedding of the model
+    /// over its column, or over its stem, does not have. The list has each
+    /// pair of a column and a category one time, in the order of the
+    /// model. [`Model::for_table`] gives a default entry to each of them.
+    pub fn missing_categories(&self, table: &Table) -> Vec<MissingCategory> {
+        self.expressions()
             .flat_map(|node| node.iter())
             .filter_map(|n| n.as_embed())
-            .find(|embed| embed.selector().ident() == name)
-            .map(|embed| embed.ty())
+            .filter_map(|embed| {
+                let column = embed.selector().ident();
+                Some((column, embed, category_ty(table, column)?))
+            })
+            .flat_map(|(column, embed, ty)| {
+                ty.names()
+                    .filter(|name| embed.ty().variant(name).is_none())
+                    .map(move |name| MissingCategory {
+                        column: column.to_string(),
+                        category: name.to_string(),
+                    })
+            })
+            .fold(Vec::new(), |mut missing, category| {
+                if !missing.contains(&category) {
+                    missing.push(category);
+                }
+                missing
+            })
     }
 
     /// Returns an error if an expression of the model uses a variable that
@@ -96,6 +149,98 @@ impl Model {
             )
             .try_for_each(|(name, node, scope)| check_expression(&name, node, table, scope))
     }
+}
+
+/// A category of a table that an embedding of a model does not have.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissingCategory {
+    /// The name of the category column or of the category stem.
+    pub column: String,
+    /// The name of the category.
+    pub category: String,
+}
+
+/// Returns the type of the category column, or of the category stem, with
+/// the name. Returns `None` if the table has no such column and no such
+/// stem, or if it is real.
+fn category_ty<'a>(table: &'a Table, name: &str) -> Option<&'a EnumTy> {
+    match table.input(name).map(|input| input.values()) {
+        Some(Values::Category { ty, .. }) => Some(ty),
+        Some(Values::Real(_)) => None,
+        None => table
+            .stems()
+            .iter()
+            .find(|stem| stem.name() == name)
+            .and_then(|stem| stem.ty()),
+    }
+}
+
+/// Returns the entry for a category that the embedding does not have: the
+/// mean of the entries.
+///
+/// The mean is a constant if each entry is a constant. Otherwise it is
+/// the sum of the entries divided by their number. If the entries are not
+/// real, the result is the first entry, because such entries have no
+/// mean.
+fn default_entry(embed: &Embed) -> Node {
+    let count = embed.entries().len() as f64;
+    let values: Option<Vec<f64>> = embed
+        .entries()
+        .map(|(_, entry)| entry.as_const()?.value().to_f64())
+        .collect();
+    let mean = values
+        .map(|values| values.iter().map(|value| value / count).sum::<f64>())
+        .filter(|mean| mean.is_finite());
+    let mut entries = embed.entries().map(|(_, entry)| entry.clone());
+    match mean {
+        Some(mean) => constant(mean),
+        None => {
+            let first = entries.next().expect("an enumeration type has a variant");
+            if is_real(&first) {
+                entries.fold(first, |sum, entry| sum + entry) / constant(count)
+            } else {
+                first
+            }
+        }
+    }
+}
+
+/// Returns the embedding in the type of its selector in the table (see
+/// [`Model::for_table`]). Returns `None` if the selector is not a
+/// category column or a category stem of the table, or if the embedding
+/// has that type.
+fn retyped(embed: &Embed, table: &Table) -> Option<Node> {
+    let name = embed.selector().ident();
+    let ty = category_ty(table, name).filter(|ty| *ty != embed.ty())?;
+    let default = default_entry(embed);
+    let entries: Vec<Node> = ty
+        .names()
+        .map(|category| {
+            embed
+                .ty()
+                .variant(category)
+                .and_then(|variant| embed.entry(&variant))
+                .cloned()
+                .unwrap_or_else(|| default.clone())
+        })
+        .collect();
+    let embed = Embed::new(name, ty.clone(), entries)
+        .expect("there is one entry for each variant, and each has the type of the old entries");
+    Some(embed.into())
+}
+
+/// Returns the expression with each embedding in the type of its selector
+/// in the table (see [`Model::for_table`]).
+fn with_table_categories(node: &Node, table: &Table) -> Node {
+    let mut node = node.clone();
+    // Visit an embedding after its entries, so that the default entry has
+    // the new entries of the embeddings inside it.
+    node.walk_mut(Order::Post, &mut |n| {
+        if let Some(new) = n.as_embed().and_then(|embed| retyped(embed, table)) {
+            *n = new;
+        }
+    });
+    node
 }
 
 /// The variables that an expression of a model can use, with the input
@@ -285,6 +430,10 @@ impl Candidate {
     /// Returns the candidate of a model for the table. The order of the
     /// outputs in the model can differ from the order in the table.
     ///
+    /// The categories of an embedding can also differ from the categories
+    /// of its column: the candidate has the embeddings of
+    /// [`Model::for_table`].
+    ///
     /// # Errors
     ///
     /// Returns [`ModelError::MissingOutput`] if the model has no
@@ -293,6 +442,7 @@ impl Candidate {
     /// column that is not an output of the table, and the errors of
     /// [`Model::check_variables`].
     pub fn new(model: Model, table: &Table) -> Result<Self, ModelError> {
+        let model = model.for_table(table);
         model.check_variables(table)?;
         if let Some((name, _)) = model
             .outputs
@@ -607,10 +757,72 @@ mod tests {
         ));
     }
 
+    /// Returns a table with the real input `x`, the category input `c`
+    /// with the categories of `cells` in that order, and the output `y`.
+    fn category_table(cells: &[&str]) -> Table {
+        let body: String = cells.iter().map(|cell| format!("1,{cell},1\n")).collect();
+        let options = crate::CsvOptions {
+            outputs: vec!["y".to_string()],
+            ..crate::CsvOptions::default()
+        };
+        crate::read_csv(format!("x,c,y\n{body}").as_bytes(), &options).unwrap()
+    }
+
     #[test]
-    fn embedding_with_other_variants_is_an_error() {
+    fn candidate_has_the_entries_in_the_order_of_the_table() {
+        let table = category_table(&["Mg", "Cl", "K"]);
+        let candidate = Candidate::parse("y = c[Cl: 1, K: 2, Mg: 3] * x", &table).unwrap();
+        assert_eq!(
+            candidate,
+            Candidate::parse("y = c[Mg: 3, Cl: 1, K: 2] * x", &table).unwrap()
+        );
+    }
+
+    #[test]
+    fn category_that_the_model_does_not_have_gets_the_mean_of_the_entries() {
+        let table = category_table(&["Mg", "Cl", "K"]);
+        let model: Model = "y = c[Cl: 1, K: 4] * x".parse().unwrap();
+        assert_eq!(
+            model.missing_categories(&table),
+            vec![MissingCategory {
+                column: "c".to_string(),
+                category: "Mg".to_string()
+            }]
+        );
+        assert_eq!(
+            Candidate::new(model, &table).unwrap(),
+            Candidate::parse("y = c[Mg: 2.5, Cl: 1, K: 4] * x", &table).unwrap()
+        );
+    }
+
+    #[test]
+    fn default_entry_of_entries_with_a_variable_is_their_mean() {
+        let table = category_table(&["Cl", "Mg"]);
+        let model: Model = "y = c[Cl: 2 * x] + c[Cl: c[Cl: 3]]".parse().unwrap();
+        let expected: Model =
+            "y = c[Cl: 2 * x, Mg: 2 * x / 1] + c[Cl: c[Cl: 3, Mg: 3], Mg: c[Cl: 3, Mg: 3] / 1]"
+                .parse()
+                .unwrap();
+        assert_eq!(model.for_table(&table), expected);
+    }
+
+    #[test]
+    fn candidate_has_no_entry_for_a_category_that_the_table_does_not_have() {
+        let table = category_table(&["Cl", "K"]);
+        let candidate = Candidate::parse("y = c[Mg: 3, Cl: 1, K: 2] * x", &table).unwrap();
+        assert_eq!(
+            candidate,
+            Candidate::parse("y = c[Cl: 1, K: 2] * x", &table).unwrap()
+        );
+        let model: Model = "y = c[Mg: 3, Cl: 1, K: 2] * x".parse().unwrap();
+        assert!(model.missing_categories(&table).is_empty());
+    }
+
+    #[test]
+    fn check_of_an_embedding_with_other_variants_is_an_error() {
+        let model: Model = "y1 = c[No: 1, Yes: 2]\ny2 = x\n".parse().unwrap();
         assert!(matches!(
-            Candidate::parse("y1 = c[No: 1, Yes: 2]\ny2 = x\n", &table()),
+            model.check_variables(&table()),
             Err(ModelError::WrongVariants { variable, .. }) if variable == "c"
         ));
     }

@@ -34,7 +34,7 @@ mod strategy;
 mod table;
 mod terms;
 
-pub use candidate::{Candidate, Model, Scored};
+pub use candidate::{Candidate, MissingCategory, Model, Scored};
 pub use checkpoint::{Checkpoint, CheckpointError, write_checkpoint};
 pub use csv::{CsvOptions, MissingOutput, read_csv};
 pub use error::{CsvError, ModelError, TableError};

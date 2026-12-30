@@ -865,20 +865,20 @@ pub struct Prediction {
 /// If a trunk expression has no real value for a row, no output has a
 /// value for that row.
 ///
-/// The categories of a column can be in a different order in the table and
-/// in the embeddings of the model. The table can also have only some of
-/// the categories of an embedding.
+/// The categories of a column can differ between the table and the
+/// embeddings of the model. The prediction uses the embeddings of
+/// [`Model::for_table`]: a category of the table that an embedding does
+/// not have gets the mean of the entries of the embedding.
+/// [`Model::missing_categories`] lists these categories.
 ///
 /// # Errors
 ///
-/// Returns the errors of [`Model::check_variables`]. A category of the
-/// table that an embedding does not have gives
-/// [`ModelError::WrongVariants`].
+/// Returns the errors of [`Model::check_variables`].
 pub fn predict(model: &Model, table: &Table) -> Result<Vec<Prediction>, ModelError> {
     // The type of a category column has the categories in the order of
     // their first row, so two tables with the same categories can have
-    // different types. Use the types of the model.
-    let table = &table.with_category_types(|name| model.embedding_ty(name));
+    // different types. Change the embeddings to the types of the table.
+    let model = &model.for_table(table);
     model.check_variables(table)?;
     let inputs = table
         .batch_for(None, &[])
@@ -1235,13 +1235,11 @@ mod tests {
     }
 
     #[test]
-    fn prediction_with_a_category_that_the_model_does_not_have_is_an_error() {
+    fn prediction_uses_the_mean_entry_for_a_category_that_the_model_does_not_have() {
         let table = table("x,c\n1,Yes\n1,Maybe\n", &[]);
         let model: Model = "y = c[No: 1, Yes: 2] * x".parse().unwrap();
-        assert!(matches!(
-            predict(&model, &table),
-            Err(ModelError::WrongVariants { variable, .. }) if variable == "c"
-        ));
+        let predictions = predict(&model, &table).unwrap();
+        assert_eq!(predictions[0].values, vec![Some(2.0), Some(1.5)]);
     }
 
     /// Reads the text with the output `y` and the weight column `w`.
