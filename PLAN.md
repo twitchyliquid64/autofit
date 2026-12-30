@@ -972,9 +972,6 @@ outputs of the model.
   errors if the proposals from the unweighted fits make the search slow.
   Weights in `fit_constants` and in the statistics need a change in
   minicas.
-- An objective that charges for the digits of a constant would let `Snap`
-  win more often. With `NodeCountPenalty`, a snapped model wins only if
-  its loss is lower.
 - `Hoist` needs two subexpressions with the same structure key. On
   `y1 = (ab + 0.7c)^2`, `y2 = 3(ab + 0.7c) - 1`, the two copies get
   different forms, so the full shared part does not become a trunk
@@ -998,18 +995,7 @@ outputs of the model.
   detect a regression. To compare versions of the search, use the problems
   that do not always recover and the ladders: the largest size that
   recovers, and the number of rounds for the sizes below it.
-- The choice of the site by the curvature gain does not apply yet to the
-  trunk expressions, `Ratio`, `Pieces`, `Dependence` or `Linearize`.
-- After the cancellation step and the subsample, the largest costs are the
-  fit and the exact arithmetic of the simplification.
 - Slot sums (sections 4 and 6), the next steps:
-  - A round is about two times slower with shared expressions on the
-    table of molecular forces. The joint fit has most of the time
-    (`EXPERIMENTS.md`). Each trunk expression of the slot level has one
-    sample for each slot, and the models with shared expressions have
-    more of them. The fit of a large table on a subsample (section 6)
-    gives more rounds. Not tested: a penalty for each trunk expression of
-    the slot level.
   - A model for the table of molecular forces can have a very large error
     for a few rows that are outside the range of the rows of the search
     (`EXPERIMENTS.md`). The search has no check for this.
