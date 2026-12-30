@@ -456,7 +456,12 @@ impl Search {
             });
         let mut rng = initial_rng(self.options.seed);
         self.fill(&seeds, &mut rng);
-        let scanned = strategy::scan(&self.evaluation, SCANNED_SHAPES, &mut rng);
+        // The scan makes the expressions of the shapes on the threads of
+        // the search.
+        let scanned = {
+            let (pool, evaluation) = (&self.pool, &self.evaluation);
+            pool.install(|| strategy::scan(evaluation, SCANNED_SHAPES, &mut rng))
+        };
         self.finish_all(&scanned)
             .into_iter()
             .flatten()

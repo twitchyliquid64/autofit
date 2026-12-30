@@ -751,7 +751,17 @@ product or quotient with a column). It
 accepts only a loss of at most 1e-6 on the 25% of the rows that the fit
 does not use. For a table with more than 16 384 rows, the scan uses 16 384
 rows at equal distances in the table, because its time is in proportion
-to the number of rows and it runs on one thread.
+to the number of rows.
+
+The post-processing of the seeds, of the mutations and of the scanned
+candidates runs on the threads of the search. A batch of mutations has
+one candidate for each free place up to `capacity / 2`, so the generator
+gives the same numbers as with one candidate after the other. The scan
+has one unit of work for each shape and each outer operation of an
+output. Each unit has its own generator, with a seed from the generator
+of the start in the order of the units, and the threads of the search run
+the units. The initial population does not depend on the number of
+threads.
 
 ### The terms of an output
 

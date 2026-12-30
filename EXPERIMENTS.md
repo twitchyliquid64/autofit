@@ -1889,3 +1889,41 @@ loss is the loss on the test frames, so 1 is the loss of the mean.
   to 31 and `soft_pair_potential` from 10 to 4. The time did not change.
   Only the rule for a factor stays (`ConstantRole`), because `PLAN.md`
   states it: 120 of 224 with seeds from 1.
+- **The cost of a round and of the start on a large table**
+  (`md_all_k5.small.train.csv`, 29 749 rows, 148 745 samples, and
+  `md_all_k16.small.train.csv`, 118 635 rows, 1.9 million samples). The
+  three outputs, the weight column, `-n 50`, seed 0.
+  - The subsample for the last stage of the fit already has at least 16
+    rows for each unit of the width. The k16 table has the width 274, so
+    a subsample has 4384 rows (70 144 samples), not 8192 / 16 = 512 rows.
+    No change.
+  - The score on a subsample before the score on all rows
+    (`Population::score_limit`, margin 1.25), the comparison of the
+    tuning on the subsample, and the probability of the longer fit on
+    all rows in inverse proportion to the samples above 65 536. k5, 8
+    threads, 180 s, the two versions at the same time: 346 rounds
+    before and 356 after, the same loss (2.9949) and score, peak memory
+    1.01 GB and 0.93 GB. The gain is not clear on this table. The limit
+    is the worst crowded score of the population, and few candidates
+    are above 1.25 times that. The number of discarded candidates
+    (`Events::screened`) is not printed and was not counted. Not
+    measured: a table and a population where the joint fit on all rows
+    gives the peak of the memory.
+  - The post-processing of the initial candidates on several threads
+    gives the same population as before for the same seed. It does not
+    change the time of the start: k16, 16 threads, round 1 ends after
+    125 s before and 123 s after.
+  - A profile of the start shows one thread in the scan of the shapes
+    (`scan`, `Rows::best_shapes`, `Shape::expressions`) from 6 s to more
+    than 80 s. The scan now has one unit of work for each shape and each
+    outer operation, each with its own generator, on the threads of the
+    search. The seeds of the generators come from the generator of the
+    start in the order of the units, so the result does not depend on
+    the number of threads. The random numbers of the scan differ from
+    those before the change. k16, 16 threads: round 1 ends after 57 s
+    (123 s before), and 3 rounds take 99 s (164 s before). Peak memory
+    8.0 GB (7.2 GB before).
+  - The start still has about 35 s before the first round. Its parts are
+    not measured.
+  - Both tables stay at a loss of 3.0 for the three outputs in these
+    short runs with `-n 50`: no model is better than a constant.

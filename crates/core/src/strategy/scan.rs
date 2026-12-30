@@ -13,7 +13,8 @@ use std::sync::Arc;
 
 use minicas::core::ast::{Binary, Node};
 use minicas::stats::Batch;
-use rand::RngExt;
+use rand::{RngExt, SeedableRng};
+use rayon::prelude::*;
 
 use super::power::Exponent;
 use super::ratio;
@@ -28,7 +29,7 @@ use crate::table::Table;
 /// rows, the scan uses rows at equal distances in the table.
 ///
 /// The time of the scan increases in proportion to the number of rows, and
-/// the scan runs on one thread before the first round. An expression that
+/// the scan runs before the first round. An expression that
 /// the scan accepts has almost no error (see [`MAX_LOSS`]), so its constants
 /// do not need more rows than this.
 const MAX_ROWS: usize = 16384;
@@ -151,6 +152,9 @@ struct Rows<'a> {
 impl Rows<'_> {
     /// Returns the best expression of each shape for the output at `index`,
     /// the best shape first.
+    ///
+    /// The threads of the current rayon pool make the expressions of the
+    /// shapes at the same time.
     fn best_shapes(&self, index: usize, rng: &mut SearchRng) -> Vec<Found> {
         let (Ok(fit), Ok(test)) = (
             self.fit.batch_for(Some(index), &[]),
@@ -163,29 +167,52 @@ impl Rows<'_> {
             .into_iter()
             .filter_map(|outer| Some((outer.clone(), outer.inner(&fit)?)))
             .collect();
-        let mut found: Vec<Found> = Shape::ALL
+        if inner.is_empty() {
+            return Vec::new();
+        }
+        // One unit of work for each shape and each outer operation, with
+        // the seed of its own generator. The seeds come from `rng` in the
+        // order of the units, and `collect` keeps that order, so the
+        // result does not depend on the number of threads.
+        let units: Vec<(Shape, &Outer, &Batch, u64)> = Shape::ALL
             .iter()
-            .filter_map(|shape| {
+            .flat_map(|shape| {
                 inner
                     .iter()
-                    .flat_map(|(outer, batch)| {
-                        let draws = match outer {
-                            Outer::Nothing => DRAWS,
-                            _ => OUTER_DRAWS,
-                        };
-                        (0..draws)
-                            .flat_map(|_| shape.expressions(batch, rng))
-                            .filter_map(|inner| {
-                                let node = outer.apply(inner.clone());
-                                Some(Found {
-                                    outer: outer.clone(),
-                                    inner,
-                                    score: score(&node, &test, variance)?,
-                                })
-                            })
-                            .collect::<Vec<_>>()
+                    .map(move |(outer, batch)| (*shape, outer, batch))
+            })
+            .map(|(shape, outer, batch)| (shape, outer, batch, rng.random()))
+            .collect();
+        let best: Vec<Option<Found>> = units
+            .par_iter()
+            .map(|(shape, outer, batch, seed)| {
+                let mut rng = SearchRng::seed_from_u64(*seed);
+                let draws = match outer {
+                    Outer::Nothing => DRAWS,
+                    _ => OUTER_DRAWS,
+                };
+                (0..draws)
+                    .flat_map(|_| shape.expressions(batch, &mut rng))
+                    .filter_map(|inner| {
+                        let node = outer.apply(inner.clone());
+                        Some(Found {
+                            outer: (*outer).clone(),
+                            inner,
+                            score: score(&node, &test, variance)?,
+                        })
                     })
                     .min_by(|a, b| a.score.total_cmp(&b.score))
+            })
+            .collect();
+        // The units of one shape are next to each other.
+        let mut found: Vec<Found> = best
+            .chunks(inner.len())
+            .filter_map(|shape| {
+                shape
+                    .iter()
+                    .flatten()
+                    .min_by(|a, b| a.score.total_cmp(&b.score))
+                    .cloned()
             })
             .collect();
         found.sort_by(|a, b| a.score.total_cmp(&b.score));
