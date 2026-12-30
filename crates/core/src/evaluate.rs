@@ -877,11 +877,80 @@ pub struct Prediction {
 ///
 /// Returns the errors of [`Model::check_variables`].
 pub fn predict(model: &Model, table: &Table) -> Result<Vec<Prediction>, ModelError> {
+    predict_in_chunks(model, table, PREDICT_CHUNK_ROWS)
+}
+
+/// The number of rows that [`predict`] calculates as one unit of work.
+const PREDICT_CHUNK_ROWS: usize = 8192;
+
+/// Returns the result of [`predict`]. A table with more than `chunk_rows`
+/// rows is divided into ranges of `chunk_rows` rows, and the threads of
+/// the current rayon pool calculate the ranges. The value of a row does
+/// not depend on the other rows, and the values are joined in the order
+/// of the rows, so the result does not depend on the number of threads
+/// or on `chunk_rows`.
+fn predict_in_chunks(
+    model: &Model,
+    table: &Table,
+    chunk_rows: usize,
+) -> Result<Vec<Prediction>, ModelError> {
     // The type of a category column has the categories in the order of
     // their first row, so two tables with the same categories can have
     // different types. Change the embeddings to the types of the table.
     let model = &model.for_table(table);
     model.check_variables(table)?;
+    let values: Vec<Vec<Option<f64>>> = if table.rows() > chunk_rows {
+        let starts: Vec<usize> = (0..table.rows()).step_by(chunk_rows).collect();
+        let chunks: Vec<Vec<Vec<Option<f64>>>> = starts
+            .par_iter()
+            .map(|start| {
+                let end = (start + chunk_rows).min(table.rows());
+                output_values(model, &table.rows_in(*start..end))
+            })
+            .collect();
+        (0..model.outputs().len())
+            .map(|output| {
+                chunks
+                    .iter()
+                    .flat_map(|chunk| chunk[output].iter().copied())
+                    .collect()
+            })
+            .collect()
+    } else {
+        output_values(model, table)
+    };
+    Ok(model
+        .outputs()
+        .iter()
+        .zip(values)
+        .map(|((name, _), values)| {
+            let loss = table
+                .outputs()
+                .iter()
+                .position(|output| output.name() == name)
+                .and_then(|i| {
+                    let residuals = values
+                        .iter()
+                        .zip(table.outputs()[i].values())
+                        .map(|(value, target)| value.map(|v| target - v));
+                    let weights = table.relative_weights();
+                    // A row with no real value gives no loss, and the
+                    // prediction has `None` for the loss.
+                    relative_loss(residuals, weights.as_deref(), table.output_variance(i)).ok()
+                });
+            Prediction {
+                name: name.clone(),
+                values,
+                loss,
+            }
+        })
+        .collect())
+}
+
+/// Returns the value of each output of the model for each row of the
+/// table, or `None` for a row with no real value. The model has the
+/// embeddings of [`Model::for_table`] and is valid for the table.
+fn output_values(model: &Model, table: &Table) -> Vec<Vec<Option<f64>>> {
     let inputs = table
         .batch_for(None, &[])
         .expect("the table checked its columns");
@@ -914,34 +983,17 @@ pub fn predict(model: &Model, table: &Table) -> Result<Vec<Prediction>, ModelErr
     let batch = table
         .batch_for(None, &extra)
         .expect("the trunk values are finite and the trunk names are reserved");
-    Ok(model
+    model
         .outputs()
         .iter()
-        .map(|(name, node)| {
-            let values: Vec<Option<f64>> = values(node, &batch)
+        .map(|(_, node)| {
+            values(node, &batch)
                 .into_iter()
                 .zip(&complete)
                 .map(|(value, complete)| value.filter(|_| *complete))
-                .collect();
-            let loss = table
-                .outputs()
-                .iter()
-                .position(|output| output.name() == name)
-                .and_then(|i| {
-                    let residuals = values
-                        .iter()
-                        .zip(table.outputs()[i].values())
-                        .map(|(value, target)| value.map(|v| target - v));
-                    let weights = table.relative_weights();
-                    relative_loss(residuals, weights.as_deref(), table.output_variance(i)).ok()
-                });
-            Prediction {
-                name: name.clone(),
-                values,
-                loss,
-            }
+                .collect()
         })
-        .collect())
+        .collect()
 }
 
 #[cfg(test)]
@@ -1226,6 +1278,19 @@ mod tests {
         let model: Model = "y = c[No: 1, Yes: 2] * x".parse().unwrap();
         let predictions = predict(&model, &table).unwrap();
         assert_eq!(predictions[0].values, vec![Some(2.0), Some(1.0)]);
+    }
+
+    #[test]
+    fn prediction_in_chunks_is_the_prediction_of_all_rows() {
+        let table = crate::table::slot_table(50);
+        let model: Model = "t0 = el[A: 2, B: 3] * (r - 1) * u\ny = t0 + 1/2 * x / (x - 1/2)"
+            .parse()
+            .unwrap();
+        let whole = predict_in_chunks(&model, &table, 50).unwrap();
+        // The last of the 8 chunks has 1 row.
+        let chunked = predict_in_chunks(&model, &table, 7).unwrap();
+        assert_eq!(chunked, whole);
+        assert_eq!(whole[0].values.len(), 50);
     }
 
     #[test]

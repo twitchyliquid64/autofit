@@ -60,11 +60,19 @@ struct CompletionsArgs {
     shell: Shell,
 }
 
-/// Prints the error and each error of its `source()` chain to stderr.
+/// Prints the error and each error of its `source()` chain to stderr, on
+/// one line: `error: message: cause: cause of the cause`. A command that
+/// keeps only the first line or the last line of the output, such as
+/// `head -1` or `tail -1`, then shows the cause.
 fn report(error: &CliError) {
-    eprintln!("error: {error}");
-    std::iter::successors(error.source(), |e| (*e).source())
-        .for_each(|cause| eprintln!("  caused by: {cause}"));
+    let causes: Vec<String> = std::iter::successors(error.source(), |e| (*e).source())
+        .map(|cause| cause.to_string())
+        .collect();
+    let chain = std::iter::once(error.to_string())
+        .chain(causes)
+        .collect::<Vec<_>>()
+        .join(": ");
+    eprintln!("error: {chain}");
 }
 
 fn main() -> ExitCode {

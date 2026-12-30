@@ -32,6 +32,9 @@ pub struct EvalArgs {
     /// commas
     #[arg(long, value_name = "STEMS", value_delimiter = ',')]
     slots: Vec<String>,
+    /// The number of threads (default: one for each core)
+    #[arg(short = 'j', long)]
+    threads: Option<usize>,
 }
 
 /// Returns the text of a file.
@@ -58,7 +61,9 @@ fn write_predictions(out: &mut impl Write, predictions: &[Prediction]) -> io::Re
 }
 
 /// Runs the `eval` command. It writes the values to the standard output
-/// and the loss of each output to the standard error.
+/// and the loss of each output to the standard error. An output with no
+/// real value for a row has no loss, and the command prints a warning
+/// with the number of such rows.
 pub fn run(args: EvalArgs) -> Result<(), CliError> {
     let model: Model = read_file(&args.model)?
         .parse()
@@ -94,14 +99,29 @@ pub fn run(args: EvalArgs) -> Result<(), CliError> {
                 missing.category, missing.column
             );
         });
-    let predictions = predict(&model, &table).map_err(|source| CliError::Model {
-        path: args.model.clone(),
-        source,
-    })?;
+    // With 0 threads, rayon uses one thread for each core.
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(args.threads.unwrap_or(0))
+        .build()
+        .map_err(CliError::Threads)?;
+    let predictions =
+        pool.install(|| predict(&model, &table))
+            .map_err(|source| CliError::Model {
+                path: args.model.clone(),
+                source,
+            })?;
     write_predictions(&mut io::stdout().lock(), &predictions).map_err(CliError::Write)?;
-    predictions
-        .iter()
-        .filter_map(|p| p.loss.map(|loss| (&p.name, loss)))
-        .for_each(|(name, loss)| eprintln!("loss of {name}: {loss:.6e}"));
+    predictions.iter().for_each(|p| {
+        let missing = p.values.iter().filter(|value| value.is_none()).count();
+        match p.loss {
+            Some(loss) => eprintln!("loss of {}: {loss:.6e}", p.name),
+            None if missing > 0 => eprintln!(
+                "warning: no loss of {}: the model has no real value for {missing} rows",
+                p.name
+            ),
+            // The table does not have the output column.
+            None => {}
+        }
+    });
     Ok(())
 }

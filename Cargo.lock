@@ -90,6 +90,7 @@ dependencies = [
  "clap",
  "clap_complete",
  "mimalloc",
+ "rayon",
  "thiserror",
 ]
 

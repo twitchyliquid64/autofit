@@ -841,6 +841,7 @@ autofit fit <table.csv> -o <column>... [options]
         --resume <file>         start from a checkpoint
         --top <n>               print the best n models, default 1
 autofit eval <model.txt> <table.csv> [-o <column>...] [--slots <stem,...>]
+             [-j <threads>]
 autofit completions <shell>
 ```
 
@@ -864,7 +865,11 @@ autofit completions <shell>
   search from one model can only double its population in each round. The file
   is written to a temporary file and renamed. A checkpoint does not have
   the stems, so `--resume` needs the same `--slots`.
-- Errors print the `source()` chain to stderr and give a failure exit code.
+- Errors print the `source()` chain to stderr on one line
+  (`error: message: cause`) and give a failure exit code.
+- `eval` calculates ranges of 8192 rows on the threads of `-j`. It prints
+  a warning for an output that has no loss because the model has no real
+  value for a row.
 
 ### `autofit refine`
 

@@ -57,6 +57,9 @@ pub enum CliError {
     /// The search cannot start.
     #[error("cannot start the search")]
     Search(#[source] SearchError),
+    /// The threads of a command cannot start.
+    #[error("cannot start the threads")]
+    Threads(#[source] rayon::ThreadPoolBuildError),
     /// The result cannot be written to the standard output.
     #[error("cannot write the result")]
     Write(#[source] io::Error),

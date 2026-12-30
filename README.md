@@ -24,6 +24,9 @@ autofit fit data.csv -o y1 -o y2 --resume run.txt --rounds 200
 # the table has the output columns.
 autofit eval model.txt data.csv
 
+# The same with 4 threads.
+autofit eval model.txt data.csv -j 4
+
 # Improve one model with only the strategies `prune`, `fit` and `rescale`,
 # and print the best result.
 autofit refine model.txt data.csv -s prune -s fit -s rescale --rounds 20
