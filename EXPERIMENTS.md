@@ -1586,6 +1586,57 @@ loss is the loss on the test frames, so 1 is the loss of the mean.
   - Not measured here: the musl build, which is the reason for the
     change. The examples `recovery_report` and `profile` still use the
     allocator of the system.
+- **More neighbours and more biomolecules** (`md_all_k16` tables).
+  `scripts/md_local.py` now reads four more formats, and
+  `scripts/md_fetch.py` downloads the files from Zenodo (8.9 GB).
+  `scripts/md_tables.sh` writes the tables.
+  - PBE0+MBD, all from the same group and the same settings: QCell
+    (record 18385612: 16 000 lipid structures of 125 to 402 atoms,
+    sugars, nucleic acids, and 30 000 structures of water with the ions
+    Na, K, Mg, Ca and Cl), the GEMS data (record 10720941: 2.7 million
+    general protein fragments of 2 to 120 atoms, 5624 fragments of
+    crambin of 230 to 321 atoms, and the peptides AcAla15NMe and
+    AcAla15LysH+), and the SPICE dipeptides and the DES15k dimers of the
+    SO3LR data (record 14779793).
+  - revPBE-D3(BJ): the solvated protein fragments (record 2605372, 2.7
+    million structures). The general protein fragments of GEMS have
+    about the same number of structures and atoms, so the two files
+    probably have many geometries in common.
+  - The forces of these files are in eV/Å. The tables have kcal/mol/Å.
+    The new elements are P, S, F, Cl, Na, K, Mg and Ca.
+  - No file with forces from a quantum method for a lipid bilayer was
+    found. The lipid structures of QCell are fragments.
+  - The tables have 16 neighbours and each unit vector column, 89
+    columns. `md_all_k16.train.csv` has 1 174 413 rows,
+    `md_all_k16.small.train.csv` has 118 635 and `md_all_k16.test.csv`
+    has 1 143 928. The table for the search has 150 000 rows for the
+    lipids and the protein fragments, 100 000 for the sugars, the nucleic
+    acids, crambin, the dipeptides and the solvated fragments, 50 000 for
+    the ions in water and the dimers, 20 000 for each AcAla15 file, and
+    the rows of the `md_all_k5` table for the sGDML files.
+  - The tables divide the frames, not the rows: each atom of a frame is
+    in the same table, and no frame is in a table for the search and in
+    the test table (checked). The test frames of a file are between the
+    frames for the search, so the test has the same molecules in other
+    geometries. A test with molecules that the search did not see is not
+    done.
+  - A frame with fewer than 17 atoms has padded neighbours (`--small
+    pad`: the element `X`, the distance 100, the unit vector 0). 14% of
+    the rows of the table for the search have padding: 39 204 rows have
+    8 real neighbours, 124 026 have 10 to 15, and 2145 have 2 to 7.
+  - The weight column `w`: 1 for coupled cluster, 0.9 for PBE0+MBD and
+    0.75 for PBE+TS, PBE+MBD and revPBE-D3(BJ). The value 0.9 is an
+    estimate. No file compares PBE0+MBD with coupled cluster.
+  - The columns `mol`, `src`, `frame` and `i` are not inputs. Use
+    `--ignore mol --ignore src --ignore frame --ignore i`. This replaces
+    the note above that lets the source be an input.
+  - `md_local.py` calculates each atom of a frame in one step. The same
+    arguments give the same bytes as the version before for the sGDML
+    files. The three tables take 157 s.
+  - A search reads a table with 16 slots and padding: 140 000 rows of
+    the new files, `--relative-complexity 0.005`, 8 threads, 3 rounds in
+    260 s, with constants as the result. No search on the new tables is
+    measured yet.
 
 ## Did not help
 

@@ -946,7 +946,11 @@ outputs of the model.
     uses the other slots of the row (the least squares solution for the
     row) is not tested.
   - A weight column for each slot (0 or 1), for a table where the number
-    of neighbours changes from row to row.
+    of neighbours changes from row to row. Until then,
+    `scripts/md_local.py --small pad` fills the slots that a small
+    molecule does not have with the element `X`, the distance 100 and a
+    unit vector of 0. A slot sum with no factor `ux`, `uy` or `uz` is not
+    0 for such a slot.
   - A sum over pairs of slots, for the terms that depend on the angle
     between two neighbours.
   - The identity inlines a slot sum into the outputs, as it inlines each
