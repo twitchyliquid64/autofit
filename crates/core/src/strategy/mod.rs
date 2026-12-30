@@ -1675,6 +1675,43 @@ mod tests {
     }
 
     #[test]
+    fn mutation_edits_a_trunk_expression_of_the_row_level() {
+        let table = table_of(|x, z| x * z);
+        let text = "t0 = x + z\ny = 2 * t0";
+        let member = Candidate::parse(text, &table).unwrap();
+        let options = StrategyOptions::default();
+        let results = proposals(StrategyKind::Mutation, &table, text, &[], &options, 0..40);
+        let on_trunk: Vec<&Candidate> = results
+            .iter()
+            .filter(|r| r.trunk() != member.trunk())
+            .collect();
+        assert!(!on_trunk.is_empty());
+        on_trunk.iter().for_each(|r| {
+            assert_eq!(r.outputs(), member.outputs(), "{r}");
+            // An expression of the row level uses no trunk expression.
+            assert!(!crate::expr::uses_variable(&r.trunk()[0], "t0"), "{r}");
+            assert!(Candidate::parse(&r.to_string(), &table).is_ok(), "{r}");
+        });
+        // The other results change the output only.
+        assert!(results.iter().any(|r| r.outputs() != member.outputs()));
+    }
+
+    #[test]
+    fn crossover_takes_a_part_of_a_trunk_expression_of_another_member() {
+        let table = table_of(|x, z| x * z);
+        let (member, results) = run_where(
+            StrategyKind::Crossover,
+            &table,
+            "t0 = x + 5/4\ny = t0",
+            &["t0 = x * z\ny = t0 + 1"],
+            0..40,
+            |before, after| before.trunk() != after.trunk() && before.outputs() == after.outputs(),
+        );
+        assert!(member.loss().total() > 0.1);
+        assert!(best_loss(&results) < 1e-9, "{}", best_loss(&results));
+    }
+
+    #[test]
     fn crossover_does_not_take_a_part_that_uses_a_missing_trunk_expression() {
         // The only part of the donor output is `t0`.
         let table = table_of(|x, z| x * z);

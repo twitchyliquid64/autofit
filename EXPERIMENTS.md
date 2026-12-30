@@ -2231,3 +2231,17 @@ loss is the loss on the test frames, so 1 is the loss of the mean.
   to each digit, in the three runs. In the first 10 rounds, no change
   of a trunk expression of the slot level from such targets gives the
   best model. No information, so the version before stays.
+- **`Mutation` and `Crossover` on each trunk expression.** `Mutation`
+  edited an output, or a trunk expression of the slot level in half of
+  its uses, and `Crossover` changed only an output. Now, for a candidate
+  with a trunk, half of the uses of each strategy change a random trunk
+  expression of either level. The synthetic problems, 3 seeds, 40
+  rounds, each problem: 552 of 606 runs, 547 before. 8 problems recover
+  with more seeds (`two_outputs_with_a_shared_ratio` 2 to 3,
+  `two_outputs_with_a_shared_root_of_a_ratio` 0 to 1,
+  `shape_and_scale_for_each_variant` 1 to 3, `sawtooth_in_a_ratio` 1 to
+  3) and 5 with one seed fewer (`nesting_of_depth_3`,
+  `rectangles_in_a_grid`, `root_plus_ratio`, `soft_pair_potential`,
+  `wave_with_a_decreasing_amplitude`). The difference is in the range
+  of the noise for 3 seeds. The slow recovery tests pass (139 of 139).
+  Not measured: a table with slots.
