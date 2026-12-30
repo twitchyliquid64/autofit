@@ -2244,4 +2244,16 @@ loss is the loss on the test frames, so 1 is the loss of the mean.
   `rectangles_in_a_grid`, `root_plus_ratio`, `soft_pair_potential`,
   `wave_with_a_decreasing_amplitude`). The difference is in the range
   of the noise for 3 seeds. The slow recovery tests pass (139 of 139).
-  Not measured: a table with slots.
+  - `md_all_k16.small.train.csv`, a small test, seeds 0, 1 and 2. The
+    search with `-n 20` and 6 rounds: the same best loss before and
+    after for each seed (2.871, 2.846, 2.937). The models have almost no
+    trunk after 6 rounds. `refine -s mutation=4 -s crossover=1 -s fit=1`
+    from a model with 5 slot sums and 2 products (loss 2.590, score
+    3.740), `-n 12`, 6 rounds: the same best model for the seeds 0 and 2
+    (scores 3.642 and 3.626), and for seed 1 the score 3.233 before and
+    3.667 after. Each trunk expression of these models is of the slot
+    level, which `Mutation` edited before, so only `Crossover` changes
+    for this table. No gain is shown on this table.
+  - Result: the change stays. The user keeps it because each strategy
+    then applies to each expression of a candidate. Not tested: a
+    smaller part of the uses of `Crossover` for the trunk.
