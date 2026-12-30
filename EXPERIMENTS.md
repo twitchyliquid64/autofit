@@ -2135,3 +2135,34 @@ loss is the loss on the test frames, so 1 is the loss of the mean.
     measured: a fit on all rows of the full table, a long run on a
     computer with many threads, and a model of some thousand constants
     with a dense `J^T J`.
+- **The joint fit on all rows of a large table, before and after the
+  change above.** Each fourth row of `md_all_k16.train.csv` (293 604
+  rows, 36 chunks), `refine -s fit`, seed 0, 1 round, 8 threads, with a
+  temporary setting that makes each longer fit of `Fit` a fit on all
+  rows. The models are B and A of the note above.
+
+  | Model | Version | One fit on all rows | Iterations | Peak memory | System time |
+  |---|---|---|---|---|---|
+  | B, 318 constants, `-n 2` | Before | 34.5 s | 30 | 13.7 GB | 100 s |
+  | B, 318 constants, `-n 2` | After | 7.2 s | 30 | 10.4 GB | 1 s |
+  | A, 940 constants, `-n 4` | After | 34.4 s | 104 | 10.1 GB | 1 s |
+
+  - A run with no fit on all rows has a peak of 9.6 GB to 9.8 GB on this
+    table, so the two fits of model B at the same time add 4 GB before
+    and 0.7 GB after. The system time before is the time to get and
+    return the memory of the derivatives.
+  - Model A takes 0.33 s for each iteration on 8 threads. The fit of
+    `Fit` on all rows stops when an iteration decreases the loss by
+    less than 1e-12 of its value, so it uses 104 of its 200 iterations.
+    The loss goes from 3.136 to 2.443.
+  - Result: the fit on all rows is not a limit of time or memory at
+    this size. The full table has 4 times the rows, and such a fit is
+    rare (`0.25 * 65 536 / samples` of the uses of `Fit`). Not measured:
+    the full table on a computer with many threads.
+  - A model of the search gets some thousand constants only from
+    embeddings over a category of the row and a category of the slot:
+    an expression has at most the node limit, and an embedding over one
+    category has one entry for each variant. `J^T J` of such a model has
+    one group for each variant of the category of the row. So a dense
+    matrix with some thousand constants is not expected, and the fit of
+    the first order has no use now.

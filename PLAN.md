@@ -1027,33 +1027,24 @@ outputs of the model.
   of 3744 constants in embeddings over `el0` and `el` takes 2 s on a
   subsample of 4384 rows, and took 87 s. On the `md_all_k16.small` table,
   the joint fit has 1% of the time of the first 12 rounds, before and
-  after. The steps that remain, with the reasons from these numbers:
-  1. Not measured: a long run on the full `md_all_k16` table with many
-     threads, where the peaks of 250 GB were seen. The derivatives of
-     the samples of a shared expression of the slot level were the
-     largest buffers of the fit (the number of samples of a chunk times
-     `P`, for each thread). They are now small. If the peak stays, the
-     next cause to check is the evaluators of a fit on all rows: each
-     has a copy of the columns of its chunk that the expression uses,
-     for each chunk, because a minicas `BlockEvaluator` owns its
-     columns. An evaluator that borrows the columns needs a change in
-     minicas. A run on the small table also has about 4 GB before
-     the first fit.
-  2. Not done: the derivatives of the trunk expressions still stay in
-     memory until the outputs of the chunk are calculated. A sum for
-     each sample at the time of its calculation needs the trunk
-     expressions and the outputs for the same block of rows, and a
-     `BlockEvaluator` runs all rows of its batch. With the short lists,
-     this memory is not a limit.
-  3. Not done: the exact solution of the linear constants (variable
-     projection). The fits of the search stop after 2 iterations in the
-     median and 15 at most with the usual limits, and the solution of
-     the normal equations is now 14% of the time of an iteration with
-     3744 constants. No measurement shows a gain to expect.
-  4. Not done: a fit of the first order (for example Adam) for a model
-     with very many constants. Its use is a matrix that is too large or
-     has too few zeros. `J^T J` has `P^2 / 2` values for each thread of
-     a group (56 MB for 3744 constants), and an embedding over a
-     category of the slot, or constants in each term, give a dense
-     matrix with a solution in proportion to `P^3`. Measure a model of
-     some thousand constants with a dense matrix before this step.
+  after. A fit on all rows of 293 604 rows with a shared expression of
+  the slot level takes 7 s and adds 0.7 GB for two fits at the same
+  time; it took 34 s and added 4 GB. What remains:
+  1. Not measured: a long run on the full `md_all_k16` table on a
+     computer with many threads, where the peaks of 250 GB were seen.
+     If the peak stays, the next causes to check are outside the fit.
+     A run on a quarter of the full table has 9.7 GB with no fit on all
+     rows, so the full table has about 40 GB for its batches, chunks and
+     subsamples. The evaluators of a fit on all rows also copy the
+     columns that the expression uses, for each chunk, because a minicas
+     `BlockEvaluator` owns its columns. An evaluator that borrows the
+     columns needs a change in minicas.
+  2. Not planned, because no measurement shows a use: the sum of each
+     sample into `J^T J` at the time of its calculation (a
+     `BlockEvaluator` runs all rows of its batch, and the lists of the
+     derivatives are short), the exact solution of the linear constants
+     (the fits of the search stop after 2 iterations in the median, and
+     the solution of the equations is 14% of an iteration with 3744
+     constants), and a fit of the first order (a model of the search
+     gets some thousand constants only from embeddings over a category
+     of the row, and their `J^T J` has separate groups).
