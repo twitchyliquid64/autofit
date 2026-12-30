@@ -1000,3 +1000,38 @@ outputs of the model.
   - The identity inlines a slot sum into the outputs, as it inlines each
     trunk expression. The key and the signature do not show that the part
     is a sum over the slots.
+- The fit of a model with many constants (not started, not measured).
+  The fit is Levenberg-Marquardt with a dense `J^T J`. With `P` constants
+  and `N` samples, one iteration has a time in proportion to `N * P^2`
+  and a solution in proportion to `P^3`. The joint fit also keeps the
+  derivatives of each trunk expression for each row, and for each sample
+  of an expression of the slot level, so its memory is in proportion to
+  `N * P`. An embedding over `el0` and `el` on the `md_all_k16` table has
+  about 160 entries for each coefficient, so a model reaches some hundred
+  to a thousand constants. This is the probable cause of the peaks of
+  250 GB on the large tables. For a model with tens to a few hundred
+  constants, Levenberg-Marquardt needs fewer steps than a gradient
+  descent and accepts constants of very different magnitudes, so it
+  stays the fit for these models. The steps, in order:
+  1. Measure first, on a run of the `md_all_k16` table: the number of
+     constants of each candidate, and the part of the time of a round
+     and of the peak of the memory that the joint fit has. The next
+     steps depend on these numbers.
+  2. Do not keep the derivatives of each sample. Add each sample to
+     `J^T J` and `J^T r` when it is calculated, also through the chain
+     rule of the trunk expressions. The memory is then in proportion to
+     `P^2`, and the result does not change.
+  3. Solve the linear constants exactly. Most entries of an embedding
+     are linear coefficients of the model. A linear least squares fit
+     gives them for fixed values of the other constants (variable
+     projection), and Levenberg-Marquardt fits only the other constants.
+     The system of the entries of an embedding is sparse, because one
+     sample uses one entry.
+  4. A fit of the first order on small batches of rows (for example
+     Adam) for a model with more constants than a limit, about 500 to
+     1000, or when `P^2` is too large. Its cost for one step is in
+     proportion to `N * P`. Choose it by the number of constants, not
+     with a probability: for a small model it is worse than
+     Levenberg-Marquardt. The last stage of the fit of a large table
+     already uses up to 8 subsamples with no row in common and 10
+     iterations on each, so this fit can replace that stage.
