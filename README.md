@@ -23,7 +23,21 @@ autofit fit data.csv -o y1 -o y2 --resume run.txt --rounds 200
 # Print the value of each output of a model for each row, and the loss if
 # the table has the output columns.
 autofit eval model.txt data.csv
+
+# Improve one model with only the strategies `prune`, `fit` and `rescale`,
+# and print the best result.
+autofit refine model.txt data.csv -s prune -s fit -s rescale --rounds 20
 ```
+
+`refine` starts a search from one model. Only the strategies of
+`-s`/`--strategy` run (`-s fit=3` gives a strategy the weight 3), and a
+new model stays only if its score is better. The output columns are the
+outputs of the model. Give the table options of the search that made the
+model (`--slots`, `--ignore`, `--weight-column`) and its score options
+(`--relative-complexity`, `--complexity`, `--constant-complexity`). The
+model is not fitted or simplified at the start: select `fit` for that. A
+strategy changes a random expression of the model in each use, so one
+round does not try each expression.
 
 ### The table
 

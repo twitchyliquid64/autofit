@@ -3,6 +3,7 @@
 mod error;
 mod eval;
 mod fit;
+mod refine;
 
 use std::error::Error;
 use std::process::ExitCode;
@@ -41,6 +42,11 @@ enum Command {
         long_about = "Evaluate a model over a table.\n\nPrints the value of each output of the model for each row as CSV. If the table has the output columns, prints the loss of each output to stderr."
     )]
     Eval(eval::EvalArgs),
+    /// Improve one model with the strategies that you select
+    #[command(
+        long_about = "Improve one model with the strategies that you select.\n\nStarts a search from the model, with only the strategies of `--strategy`. Each round, each member of the population gets one of these strategies, and a new model stays only if its score is better. Prints the progress to stderr and the best models to stdout. The model is not fitted or simplified at the start: select `fit` for that."
+    )]
+    Refine(Box<refine::RefineArgs>),
     /// Generate shell completion script
     #[command(
         long_about = "Generate a shell tab-completion script for autofit.\nSupported shells include bash, zsh, elvish and fish.\n\n   source <(autofit completions bash)"
@@ -65,6 +71,7 @@ fn main() -> ExitCode {
     let result = match Cli::parse().command {
         Command::Fit(args) => fit::run(*args),
         Command::Eval(args) => eval::run(args),
+        Command::Refine(args) => refine::run(*args),
         Command::Completions(args) => {
             clap_complete::generate(
                 args.shell,

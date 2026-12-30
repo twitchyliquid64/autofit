@@ -115,11 +115,11 @@ pub struct FitArgs {
 const CHECKPOINT_INTERVAL: u64 = 10;
 
 /// The shortest time between two progress lines.
-const PROGRESS_INTERVAL: Duration = Duration::from_secs(1);
+pub(crate) const PROGRESS_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Parses a duration: a number with the unit `s`, `m` or `h`. A number with
 /// no unit is a number of seconds.
-fn parse_duration(text: &str) -> Result<Duration, String> {
+pub(crate) fn parse_duration(text: &str) -> Result<Duration, String> {
     let text = text.trim();
     let (number, unit) = match text.char_indices().last() {
         Some((i, 's')) => (&text[..i], 1.0),
@@ -196,7 +196,7 @@ impl FitArgs {
 }
 
 /// Writes the progress line of one round to stderr.
-fn print_progress(report: &RoundReport) {
+pub(crate) fn print_progress(report: &RoundReport) {
     let inserted: Vec<String> = report
         .strategies
         .iter()
@@ -215,7 +215,7 @@ fn print_progress(report: &RoundReport) {
 
 /// Writes one model with a comment line that has its loss, score and node
 /// count, and the loss and score on the holdout rows if there are any.
-fn write_model(
+pub(crate) fn write_model(
     out: &mut impl Write,
     scored: &Scored,
     holdout: Option<&HoldoutResult<'_>>,
@@ -240,7 +240,7 @@ fn write_model(
 }
 
 /// Returns the text of a file.
-fn read_file(path: &Path) -> Result<String, CliError> {
+pub(crate) fn read_file(path: &Path) -> Result<String, CliError> {
     fs::read_to_string(path).map_err(|source| CliError::ReadFile {
         path: path.to_path_buf(),
         source,

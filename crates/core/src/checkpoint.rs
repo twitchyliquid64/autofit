@@ -98,6 +98,15 @@ impl Checkpoint {
         Ok(Self { round, candidates })
     }
 
+    /// Returns a checkpoint with one candidate and no rounds, to start a
+    /// search from one model.
+    pub fn of_candidate(candidate: Candidate) -> Self {
+        Self {
+            round: 0,
+            candidates: vec![candidate],
+        }
+    }
+
     /// Returns the number of rounds that ran before the checkpoint.
     pub fn round(&self) -> u64 {
         self.round

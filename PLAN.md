@@ -845,6 +845,29 @@ autofit completions <shell>
   the stems, so `--resume` needs the same `--slots`.
 - Errors print the `source()` chain to stderr and give a failure exit code.
 
+### `autofit refine`
+
+```
+autofit refine <model.txt> <table.csv> -s <kind>[=<w>]... [options]
+    -s, --strategy <kind>[=<w>] a strategy to use (repeat); no other
+                                strategy runs
+        --rounds <n>            default 20
+        --time <duration>       stop after e.g. 30s
+        --ignore, --weight-column, --slots, --complexity,
+        --relative-complexity, --constant-complexity, --seed, --threads,
+        --top                   as for `fit`
+    -n, --population <n>        default 50
+        --max-nodes <n>         default: the nodes of the model, at least 60
+```
+
+The command starts a search from one model (`Checkpoint::of_candidate`,
+`Search::resume`), so the model gets no fit and no simplification at the
+start. The weights of the strategies that are not selected are 0. The
+limit of the nodes is constant (`NodeGrowth::Constant`) and not below the
+size of the model, and `max_trunk` is not below its trunk, so a change of
+a large model is not discarded. The output columns of the table are the
+outputs of the model.
+
 ## 9. Tests and tools
 
 - Unit tests in each module. Each strategy has a test on a table where it
