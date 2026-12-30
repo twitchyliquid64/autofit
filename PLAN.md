@@ -666,10 +666,12 @@ proposes only the first 3 expressions.
    so the constants of the population get a few iterations on each
    subsample, as in a gradient descent with batches. An exact fit of one
    subsample is not useful, so the longer fit of `Fit` has the usual
-   limits on a subsample. With the probability 0.25, `Fit` runs the
-   longer fit on all rows (`FitEffort::LongAllRows`). The loss of a
-   candidate always uses all rows. A table that is not large gets no
-   random number for these choices.
+   limits on a subsample. `Fit` runs the longer fit on all rows
+   (`FitEffort::LongAllRows`) with the probability 0.25 for a table with
+   at most 65 536 samples, and with `0.25 * 65 536 / samples` for a
+   larger table, so the mean cost of these fits in a round does not
+   increase with the table. The loss of a member always uses all rows. A
+   table that is not large gets no random number for these choices.
    The strategies `Slots` and `Shapes` make their candidates from at
    most 16 384 rows at equal distances (`MAX_FIT_ROWS`). One job runs on
    one thread, so on a large table these two strategies set the time of
@@ -688,7 +690,13 @@ proposes only the first 3 expressions.
    if the loss is lower.
 5. Simplify again with the probability `simplify_probability`, with exact
    constants. A fitted 0 or 1 can remove a term.
-6. Evaluate. Discard the candidate if it is invalid. Score it, compute the
+6. For a large table and a full population, score the candidate on the
+   subsample of step 3 first. Discard it if that score is above 1.25
+   times the largest crowded score of a member at the start of the round
+   (`Population::score_limit`): the population accepts no candidate
+   above that limit. `Events::screened` counts these candidates. The
+   comparison of the losses in step 4 also uses the subsample.
+   Evaluate on all rows. Discard the candidate if it is invalid. Score it, compute the
    signature and the `Analysis` (residuals and node statistics), and
    return a `Scored`.
 

@@ -76,6 +76,10 @@ pub(crate) struct FinishOptions<'a> {
     /// The index of the subsample for the last stage of the fit of a large
     /// table. See [`Evaluation::polish_sample`].
     pub(crate) polish_sample: usize,
+    /// The largest score on the subsample for which a candidate gets a
+    /// score on all rows, or `None` to score each candidate on all rows.
+    /// See [`screen`].
+    pub(crate) screen: Option<f64>,
 }
 
 /// Whether a step of the post-processing simplifies the expressions.
@@ -161,6 +165,9 @@ pub struct Events {
     /// Candidates discarded because they have no real value for a row or
     /// their loss is not finite.
     pub invalid: usize,
+    /// Candidates of a large table discarded because their score on a
+    /// subsample of the rows is too high for the population.
+    pub screened: usize,
     /// The time of each step of the post-processing. The time does not
     /// change the result of the search.
     pub times: FinishTimes,
@@ -172,6 +179,7 @@ impl AddAssign for Events {
         self.too_large += other.too_large;
         self.fit_failed += other.fit_failed;
         self.invalid += other.invalid;
+        self.screened += other.screened;
         self.times += other.times;
     }
 }
@@ -517,6 +525,10 @@ fn fit_rows(
 ///
 /// The derivative of the loss with respect to the constant of a comparison
 /// is zero, so the fit cannot change it.
+///
+/// The comparison of the two losses uses the rows of the last stage of the
+/// fit: the subsample of a large table, except for
+/// [`FitEffort::LongAllRows`].
 fn tune(
     fitted: Candidate,
     effort: FitEffort,
@@ -524,9 +536,14 @@ fn tune(
     polish_sample: usize,
     events: &mut Events,
 ) -> Candidate {
+    let rows = match effort {
+        FitEffort::LongAllRows => evaluation,
+        FitEffort::Normal | FitEffort::Long => evaluation
+            .polish_sample(polish_sample)
+            .unwrap_or(evaluation),
+    };
     let total = |candidate: &Candidate| {
-        evaluation
-            .loss(candidate)
+        rows.loss(candidate)
             .map_or(f64::INFINITY, |loss| loss.total())
     };
     tune_all(&fitted, evaluation)
@@ -553,8 +570,10 @@ fn tune(
 /// 6. Simplify each expression again if `options.simplifications` has the step
 ///    after the fit, and remove the trunk expressions that no output uses.
 ///    Discard on failure.
-/// 7. Evaluate. Discard if the candidate is not valid.
-/// 8. Score the candidate.
+/// 7. For a large table with `options.screen`: discard if the score on
+///    the subsample is above the limit (see [`screen`]).
+/// 8. Evaluate on all rows. Discard if the candidate is not valid.
+/// 9. Score the candidate.
 pub(crate) fn finish(
     candidate: &Candidate,
     options: &FinishOptions<'_>,
@@ -610,6 +629,31 @@ pub(crate) fn finish(
     scored
 }
 
+/// Returns false if the score of the candidate on the subsample of a large
+/// table is above `options.screen`. Such a candidate gets no score on all
+/// rows, because the population would reject it.
+///
+/// The score on all rows of a large table is the largest cost of a
+/// candidate after the fit, and the population rejects most candidates.
+/// The subsample is the subsample of the last stage of the fit
+/// ([`Evaluation::polish_sample`]), so its loss is not larger than the
+/// loss on all rows in most cases.
+///
+/// Returns true if there is no limit, if the table is not large, or if
+/// the candidate is not valid on the subsample. The evaluation on all
+/// rows then decides.
+fn screen(candidate: &Candidate, options: &FinishOptions<'_>) -> bool {
+    let subsample = options.evaluation.polish_sample(options.polish_sample);
+    options
+        .screen
+        .zip(subsample)
+        .and_then(|(limit, subsample)| {
+            let loss = subsample.loss(candidate).ok()?;
+            Some(options.objective.score(loss.total(), candidate) <= limit)
+        })
+        .unwrap_or(true)
+}
+
 /// Simplifies the fitted candidate, evaluates it and scores it. Returns
 /// `None` and counts the event if a step fails.
 fn evaluate(
@@ -627,6 +671,10 @@ fn evaluate(
         return None;
     };
     let simplified = drop_unused_trunk(&simplified);
+    if !screen(&simplified, options) {
+        events.screened += 1;
+        return None;
+    }
     match options.evaluation.evaluate(&simplified) {
         Ok(evaluated) => Some(Scored::new(simplified, evaluated, options.objective)),
         Err(_) => {
@@ -764,8 +812,59 @@ mod tests {
             objective: &NodeCountPenalty::default(),
             strategy: &StrategyOptions::default(),
             polish_sample: 0,
+            screen: None,
         };
         finish(candidate, &options, events)
+    }
+
+    #[test]
+    fn a_large_table_gives_no_score_on_all_rows_above_the_screen_limit() {
+        // 12 000 rows with 3 slots: a large table.
+        let table = crate::table::slot_table(12_000);
+        let evaluation = Evaluation::new(&table);
+        assert!(evaluation.polish_sample_count() > 0);
+        let candidate = Candidate::parse("y = 1/2 * x", &table).unwrap();
+        let finish_with = |screen: Option<f64>| {
+            let options = FinishOptions {
+                effort: FitEffort::Normal,
+                simplifications: Simplifications::ALL,
+                evaluation: &evaluation,
+                objective: &NodeCountPenalty::default(),
+                strategy: &StrategyOptions::default(),
+                polish_sample: 0,
+                screen,
+            };
+            let mut events = Events::default();
+            (finish(&candidate, &options, &mut events), events)
+        };
+        let (scored, events) = finish_with(None);
+        let score = scored.unwrap().score();
+        assert_eq!(events.screened, 0);
+        // The score on the subsample is near the score on all rows.
+        let (kept, events) = finish_with(Some(2.0 * score));
+        assert_eq!(kept.unwrap().score(), score);
+        assert_eq!(events.screened, 0);
+        let (discarded, events) = finish_with(Some(0.5 * score));
+        assert!(discarded.is_none());
+        assert_eq!(events.screened, 1);
+    }
+
+    #[test]
+    fn a_table_that_is_not_large_has_no_screen() {
+        let table = table();
+        let candidate = Candidate::parse("y = x", &table).unwrap();
+        let options = FinishOptions {
+            effort: FitEffort::Normal,
+            simplifications: Simplifications::ALL,
+            evaluation: &Evaluation::new(&table),
+            objective: &NodeCountPenalty::default(),
+            strategy: &StrategyOptions::default(),
+            polish_sample: 0,
+            screen: Some(0.0),
+        };
+        let mut events = Events::default();
+        assert!(finish(&candidate, &options, &mut events).is_some());
+        assert_eq!(events.screened, 0);
     }
 
     #[test]
@@ -789,6 +888,7 @@ mod tests {
             objective: &NodeCountPenalty::default(),
             strategy: &StrategyOptions::default(),
             polish_sample: 0,
+            screen: None,
         };
         let scored = finish(&candidate, &options, &mut Events::default()).unwrap();
         let output = &scored.candidate().outputs()[0];

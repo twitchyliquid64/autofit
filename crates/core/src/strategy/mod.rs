@@ -699,6 +699,7 @@ mod tests {
                     objective: &objective,
                     strategy: &options,
                     polish_sample: 0,
+                    screen: None,
                 };
                 finish(&o.candidate, &finish_options, &mut events)
             })

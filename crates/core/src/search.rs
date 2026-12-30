@@ -202,6 +202,15 @@ pub struct Search {
 /// from the scan of the shapes.
 const SCANNED_SHAPES: usize = 6;
 
+/// The factor between the score limit of the population and the largest
+/// score on a subsample of a large table for which a candidate gets a
+/// score on all rows (see [`Population::score_limit`]).
+///
+/// The loss on a subsample is an estimate of the loss on all rows. With
+/// the margin, an estimate that is too high by less than a quarter does
+/// not discard a candidate that the population accepts.
+const SCREEN_MARGIN: f64 = 1.25;
+
 impl Search {
     /// Returns a search with its initial population.
     ///
@@ -374,6 +383,7 @@ impl Search {
             objective: self.objective.as_ref(),
             strategy: &self.options.strategy,
             polish_sample: 0,
+            screen: None,
         }
     }
 
@@ -456,6 +466,13 @@ impl Search {
         self.round += 1;
         let start = Instant::now();
         let snapshot: Vec<Scored> = self.population.members().to_vec();
+        // The limit is that of the start of the round. An insertion of
+        // the round can change the crowded scores, and the margin allows
+        // for a small change.
+        let screen = self
+            .population
+            .score_limit()
+            .map(|limit| SCREEN_MARGIN * limit);
         let snapshot_time = start.elapsed();
         let ctx = Context {
             evaluation: &self.evaluation,
@@ -484,7 +501,12 @@ impl Search {
                         .par_iter()
                         .enumerate()
                         .map(|(i, &member)| {
-                            run_job(&snapshot[member], &ctx, &mut member_rng(seed, round, i))
+                            run_job(
+                                &snapshot[member],
+                                &ctx,
+                                screen,
+                                &mut member_rng(seed, round, i),
+                            )
                         })
                         .collect();
                     (jobs, start.elapsed())
@@ -676,7 +698,10 @@ fn allocate(
 
 /// Runs the job of one member: selects a strategy that applies to the
 /// member, makes new candidates and runs the post-processing on them.
-fn run_job(member: &Scored, ctx: &Context<'_>, rng: &mut SearchRng) -> Job {
+///
+/// `screen` is the largest score on a subsample of a large table for which
+/// a candidate gets a score on all rows, or `None` for no such limit.
+fn run_job(member: &Scored, ctx: &Context<'_>, screen: Option<f64>, rng: &mut SearchRng) -> Job {
     let start = Instant::now();
     let (kind, proposed) = strategy::propose_any(member, ctx, rng);
     let propose = start.elapsed();
@@ -696,6 +721,7 @@ fn run_job(member: &Scored, ctx: &Context<'_>, rng: &mut SearchRng) -> Job {
                     0 => 0,
                     count => rng.random_range(0..count),
                 },
+                screen,
             };
             finish(&o.candidate, &options, &mut events)
         })

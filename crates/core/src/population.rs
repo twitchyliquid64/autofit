@@ -153,6 +153,25 @@ impl Population {
         score * (1.0 + self.options.crowding * max_similarity)
     }
 
+    /// Returns a score that each candidate that [`Population::insert`]
+    /// accepts is below: the largest crowded score of a member. Returns
+    /// `None` if the population has room, because it then accepts each
+    /// candidate with a new structure.
+    ///
+    /// The candidate replaces a member only if its score is below the
+    /// score of that member, or if its crowded score is below the crowded
+    /// score of that member. The crowded score of a candidate or a member
+    /// is not below its score.
+    pub fn score_limit(&self) -> Option<f64> {
+        (self.members.len() >= self.options.capacity)
+            .then(|| {
+                (0..self.members.len())
+                    .map(|slot| self.crowded(self.members[slot].score, self.max_similarity(slot)))
+                    .reduce(f64::max)
+            })
+            .flatten()
+    }
+
     /// Adds the candidate in a new slot. `similarities` has its
     /// similarity to each member.
     fn push(&mut self, new: Scored, mut similarities: Vec<f64>) {
@@ -402,6 +421,19 @@ mod tests {
         assert_eq!(p.insert(scored("a = y", 0.5)), Inserted::ReplacedCrowded);
         assert_eq!(texts(&p), vec!["a = x + y\n", "a = x * y\n", "a = y\n"]);
         assert_consistent(&p);
+    }
+
+    #[test]
+    fn score_limit_is_above_each_candidate_that_a_full_population_accepts() {
+        let mut population = population(2, 0.0, 0.9);
+        population.insert(scored("a = x", 1.0));
+        assert_eq!(population.score_limit(), None);
+        population.insert(scored("a = |z|", 2.0));
+        let limit = population.score_limit().unwrap();
+        assert!(limit >= 2.0);
+        // A candidate with a new structure and a score above the limit.
+        let rejected = scored("a = x * y", limit + 0.1);
+        assert_eq!(population.insert(rejected), Inserted::Rejected);
     }
 
     #[test]
