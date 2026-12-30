@@ -807,6 +807,23 @@ mod tests {
     }
 
     #[test]
+    fn embedding_over_a_stem_can_have_the_categories_in_any_order() {
+        // The stem `el` has the categories of its slot columns, in the
+        // order of the first column that has each.
+        let table = crate::table::slot_table(30);
+        let a_first = "t0 = el[A: 2, B: 3] * (r - 1) * u\ny = t0 + 1/2 * x";
+        let b_first = "t0 = el[B: 3, A: 2] * (r - 1) * u\ny = t0 + 1/2 * x";
+        assert_eq!(
+            Candidate::parse(a_first, &table).unwrap(),
+            Candidate::parse(b_first, &table).unwrap()
+        );
+        // A category that the model does not have gets the mean.
+        let one = Candidate::parse("t0 = el[B: 3] * u\ny = t0", &table).unwrap();
+        let both = Candidate::parse("t0 = el[B: 3, A: 3] * u\ny = t0", &table).unwrap();
+        assert_eq!(one, both);
+    }
+
+    #[test]
     fn candidate_has_no_entry_for_a_category_that_the_table_does_not_have() {
         let table = category_table(&["Cl", "K"]);
         let candidate = Candidate::parse("y = c[Mg: 3, Cl: 1, K: 2] * x", &table).unwrap();

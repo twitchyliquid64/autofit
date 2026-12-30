@@ -127,6 +127,9 @@ impl RefineArgs {
                 ),
                 node_growth: NodeGrowth::Constant,
                 max_trunk: candidate.trunk().len().max(MIN_MAX_TRUNK),
+                // The population starts small. One job for each place of
+                // the population uses the threads from the first round.
+                min_jobs: self.population,
                 ..StrategyOptions::default()
             },
             seed: self.seed,

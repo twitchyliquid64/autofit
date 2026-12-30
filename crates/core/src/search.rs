@@ -530,7 +530,9 @@ impl Search {
     /// Runs one round and returns its report.
     ///
     /// Each member of the population at the start of the round is one
-    /// job. The jobs run in parallel. A job selects a strategy with its own
+    /// job. With `min_jobs` of the options above the number of members,
+    /// the round has `min_jobs` jobs and a member gets several of them.
+    /// The jobs run in parallel. A job selects a strategy with its own
     /// random number generator, makes new candidates and runs the
     /// post-processing on them. The results are inserted in the order of
     /// the members, so the result does not depend on the number of threads
@@ -568,6 +570,7 @@ impl Search {
             &snapshot,
             self.population.elite_count(),
             strategy_options.allocation,
+            strategy_options.min_jobs,
             &mut allocation_rng(seed, round),
         );
         let terms = &mut self.terms;
@@ -735,15 +738,19 @@ struct Job {
 }
 
 /// Returns the slot of the member of each job of a round. The number of
-/// jobs is the number of members.
+/// jobs is the number of members, or `min_jobs` if that is larger. With
+/// more jobs than members, a member gets several jobs, each with its own
+/// random numbers.
 fn allocate(
     members: &[Scored],
     elite_count: usize,
     allocation: JobAllocation,
+    min_jobs: usize,
     rng: &mut SearchRng,
 ) -> Vec<usize> {
+    let count = members.len().max(min_jobs);
     let JobAllocation::Elite { jobs, pressure } = allocation else {
-        return (0..members.len()).collect();
+        return (0..members.len()).cycle().take(count).collect();
     };
     let mut order: Vec<usize> = (0..members.len()).collect();
     order.sort_by(|&a, &b| {
@@ -759,22 +766,21 @@ fn allocate(
         .map(|&slot| (lowest / members[slot].score()).powf(pressure));
     match WeightedIndex::new(weights) {
         Ok(choice) => {
-            let elite_jobs = (jobs * elites.len()).min(members.len());
+            let elite_jobs = (jobs * elites.len()).min(count);
             elites
                 .iter()
                 .cycle()
                 .take(elite_jobs)
                 .copied()
                 .chain(
-                    std::iter::repeat_with(|| others[choice.sample(rng)])
-                        .take(members.len() - elite_jobs),
+                    std::iter::repeat_with(|| others[choice.sample(rng)]).take(count - elite_jobs),
                 )
                 .collect()
         }
         // No other member has a valid weight, so the elite members get all
         // the jobs. Without elite members, each member gets one job.
-        Err(_) if elites.is_empty() => order,
-        Err(_) => elites.iter().cycle().take(members.len()).copied().collect(),
+        Err(_) if elites.is_empty() => order.iter().cycle().take(count).copied().collect(),
+        Err(_) => elites.iter().cycle().take(count).copied().collect(),
     }
 }
 
@@ -983,7 +989,13 @@ mod tests {
             jobs: 3,
             pressure: 1.0,
         };
-        let jobs = allocate(members, elite_count, allocation, &mut allocation_rng(1, 1));
+        let jobs = allocate(
+            members,
+            elite_count,
+            allocation,
+            0,
+            &mut allocation_rng(1, 1),
+        );
         assert_eq!(jobs.len(), members.len());
         let mut counts: Vec<(f64, usize)> = members
             .iter()
@@ -992,6 +1004,29 @@ mod tests {
             .collect();
         counts.sort_by(|a, b| a.0.total_cmp(&b.0));
         assert!(counts[..elite_count].iter().all(|&(_, count)| count == 3));
+    }
+
+    #[test]
+    fn min_jobs_gives_a_small_population_more_jobs_than_members() {
+        let table = table("x,y", (0..10).map(|i| vec![f64::from(i), f64::from(i)]));
+        let search = search(&table, 4);
+        let members = search.population();
+        let count = members.len();
+        let jobs = |allocation: JobAllocation, min_jobs: usize| {
+            allocate(members, 1, allocation, min_jobs, &mut allocation_rng(1, 1))
+        };
+        let elite = JobAllocation::Elite {
+            jobs: 2,
+            pressure: 1.0,
+        };
+        // A minimum below the number of members has no effect.
+        assert_eq!(jobs(JobAllocation::OneForEachMember, 1).len(), count);
+        assert_eq!(jobs(elite, 1).len(), count);
+        // Each member gets a job before a member gets a second job.
+        let more = jobs(JobAllocation::OneForEachMember, 3 * count + 1);
+        assert_eq!(more.len(), 3 * count + 1);
+        assert!((0..count).all(|slot| more.iter().filter(|&&job| job == slot).count() >= 3));
+        assert_eq!(jobs(elite, 3 * count + 1).len(), 3 * count + 1);
     }
 
     #[test]

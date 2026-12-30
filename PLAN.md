@@ -899,7 +899,9 @@ autofit refine <model.txt> <table.csv> -s <kind>[=<w>]... [options]
 The command starts a search from one model (`Checkpoint::of_candidate`,
 `Search::resume`), so the model gets no fit and no simplification at the
 start. Random edits of the model fill the population to half its
-capacity before the first round (see `--resume`). The weights of the strategies that are not selected are 0. The
+capacity before the first round (see `--resume`). A round has at least one job for each place of the
+population (`StrategyOptions::min_jobs`), so a small population gives
+several jobs to each member and the first rounds use each thread. The weights of the strategies that are not selected are 0. The
 limit of the nodes is constant (`NodeGrowth::Constant`) and not below the
 size of the model, and `max_trunk` is not below its trunk, so a change of
 a large model is not discarded. The output columns of the table are the

@@ -443,10 +443,19 @@ pub struct StrategyOptions {
     pub focus: SiteFocus,
     /// How a round divides its jobs between the members.
     pub allocation: JobAllocation,
+    /// The smallest number of jobs of a round. A round has one job for
+    /// each member. If the population has fewer members than this number,
+    /// the round has this number of jobs, and a member gets several jobs.
+    /// With the default of 0, the number of jobs is the number of members.
+    ///
+    /// A search that starts from one model has a small population at
+    /// first. With a minimum, its first rounds use each thread.
+    pub min_jobs: usize,
 }
 
 /// How a round divides its jobs between the members. The number of jobs
-/// of a round is the number of members in each case.
+/// of a round is the number of members in each case, or
+/// [`StrategyOptions::min_jobs`] if that is larger.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum JobAllocation {
     /// One job for each member.
@@ -476,6 +485,7 @@ impl Default for StrategyOptions {
             simplify_probability: 0.35,
             focus: SiteFocus::default(),
             allocation: JobAllocation::default(),
+            min_jobs: 0,
         }
     }
 }
