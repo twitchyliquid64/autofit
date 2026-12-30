@@ -31,9 +31,16 @@ pub trait Objective: Send + Sync {
 /// constants has the better score.
 ///
 /// The loss of an output is relative to the variance of its targets. With
-/// the defaults, a node must decrease the loss by about 10% of the loss,
+/// the defaults, a node must decrease the loss by about 0.1% of the loss,
 /// and by at least 0.001% of the variance of an output, to improve the
 /// score.
+///
+/// The default of `relative` comes from the large tables. A first term of
+/// a model for a table with many columns or several outputs has tens of
+/// nodes and removes a few percent of the total loss. With a penalty of
+/// 1% or more for each node, the search returns constants for such a
+/// table. The synthetic problems recover a little less often with the
+/// small penalty than with 10% (`EXPERIMENTS.md`).
 ///
 /// The relative penalty adapts to the noise in the targets. The loss of
 /// the best model is about the variance of the noise. A node that fits the
@@ -60,7 +67,7 @@ impl Default for NodeCountPenalty {
     fn default() -> Self {
         Self {
             per_node: 1e-5,
-            relative: 0.1,
+            relative: 0.001,
             per_decade: 1.0,
             large_constant: LARGE_CONSTANT,
         }
@@ -119,7 +126,11 @@ mod tests {
         let table = category_table();
         let short = Candidate::parse("y = x", &table).unwrap();
         let long = Candidate::parse("y = x + 1", &table).unwrap();
-        let objective = NodeCountPenalty::default();
+        // Each node costs 10% of the loss.
+        let objective = NodeCountPenalty {
+            relative: 0.1,
+            ..NodeCountPenalty::default()
+        };
         // 2 more nodes decrease the loss by 5%.
         assert!(objective.score(0.0095, &long) > objective.score(0.01, &short));
         // 2 more nodes decrease the loss by 50%.

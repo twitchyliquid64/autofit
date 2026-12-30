@@ -265,7 +265,7 @@ for `eval`, `refine` and `--resume`.
 `NodeCountPenalty`:
 `score = loss * (1 + relative * size) + per_node * size`, with
 `size = nodes + per_decade * decades`. The defaults
-are `relative` 0.1 (`--relative-complexity`), `per_node` 1e-5
+are `relative` 0.001 (`--relative-complexity`), `per_node` 1e-5
 (`--complexity`) and `per_decade` 1 (`--constant-complexity`). `nodes` is the node count of the outputs plus the trunk,
 with each trunk expression counted once. An embedding counts as 4 nodes,
 and an entry of an embedding with no variable counts as 0, so a table of
@@ -275,8 +275,13 @@ size of an expression (`--max-nodes`), its default from the number of
 columns, the limit of a mutation and of a crossover, the cost of a node
 in the scan and in `Shapes`, the smallest size for `Reuse` and `Hoist`,
 and the `nodes` of a printed model. The default
-means "a node must decrease the loss by about 10%, and by at least
-0.001% of the variance of an output".
+means "a node must decrease the loss by about 0.1%, and by at least
+0.001% of the variance of an output". The value of `relative` comes from
+the large tables: with 0.005 or more, the search returns constants for
+the `md_all_k16` table, because a first slot sum has tens of nodes and
+removes a few percent of the total loss of three outputs. The synthetic
+problems recover a little less often than with 0.1 (547 and 564 of 606
+runs).
 
 `decades` is the size of the large constants
 (`Candidate::large_constant_decades`): each constant with a magnitude

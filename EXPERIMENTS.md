@@ -2027,3 +2027,16 @@ loss is the loss on the test frames, so 1 is the loss of the mean.
     rounds with 1 to 4 slot jobs each do not show the change.
   - Result: both changes stay. Not tested: a larger weight of `Slots`
     for a table with slots, and more than 6 rounds of the search.
+- **The default of the penalty for each node as a part of the loss:
+  0.001, before 0.1.** The value comes from the large tables. The
+  synthetic problems are only a check that the search still works.
+  - k16: constants with 0.005 and with 0.02. With 0.0005 the search
+    starts in round 1. The best first slot sum of the slot strategies
+    (loss 2.753, 24 nodes) has a better score than the constants (loss
+    3.000, 3 nodes) with 0.002 or less, and a worse score with 0.005.
+    k5: constants with 0.02, a start with 0.005 and 0.001.
+  - The synthetic problems, 3 seeds, 40 rounds, each problem,
+    `relative=P`: 564 of 606 runs with 0.1, 550 with 0.01, 547 with
+    0.001. The small penalty loses 3% of the runs.
+  - Not tested: the size and the test loss of the models of a long run
+    on a large table with 0.001 against 0.0005 and 0.002.
