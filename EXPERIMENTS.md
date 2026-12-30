@@ -1996,3 +1996,34 @@ loss is the loss on the test frames, so 1 is the loss of the mean.
     only the slots 1 to 5 (`--ignore` for the columns of the slots 6 to
     16): constants after 15 rounds. 15 rounds do not decide this case.
   - Not tested: `Slots` with a form that decreases with the distance.
+- **`Slots`: forms that decrease fast, and a choice of the shapes with a
+  large gain.** k16, `-n 50`, seed 0, a fixed number of rounds, the
+  versions at the same time. The cost is the number of instructions
+  (`/usr/bin/time -l`), because the computer was on battery.
+  - The cause of the second change: only `Slots` and `SharedSlots`
+    (`refine -s slots -s shared-slots`) from a model of constants reach
+    the loss 2.81 in 2 rounds, and the search with each strategy needs
+    14 rounds for 2.73 and inserts almost no slot sum. Its model uses
+    the columns `r1` and `el1` of the nearest atom. The table has some
+    hundred shapes, each removes a few percent, and the weight was
+    almost in proportion to the gain, so the shapes with almost no gain
+    got most of the choices. A round of the search also gives `Slots`
+    and `SharedSlots` only 1 to 4 of 50 jobs.
+  - The change: `a / s^2` and `a / s^2 + b / s^6` as forms, and the
+    weight 0 for a shape with a gain below a quarter of the largest
+    gain or with more nodes than the limit.
+  - Only the slot strategies, from constants, `-n 16`, 4 rounds,
+    `--relative-complexity 0.0005`:
+
+    | Version | Loss | Inserted of 12 `Slots` jobs in round 1 | Instructions |
+    |---|---|---|---|
+    | Before | 2.992 | 5 | 4.85e12 |
+    | The two forms | 2.813 | 5 | 5.69e12 |
+    | The two forms and the choice | 2.753 | 11 | 5.75e12 |
+
+  - The search with each strategy, 6 rounds: the same best model in the
+    three versions (loss 2.7958 and 28 nodes with 0.0005, constants with
+    0.005). Instructions with 0.0005: 3.96e12, 4.29e12 and 4.32e12. 6
+    rounds with 1 to 4 slot jobs each do not show the change.
+  - Result: both changes stay. Not tested: a larger weight of `Slots`
+    for a table with slots, and more than 6 rounds of the search.

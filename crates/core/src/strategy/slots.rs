@@ -6,6 +6,9 @@
 //! value for a row is the sum of its values for each slot of the row. The
 //! strategy fits slot sums of a few simple forms to the residuals of an
 //! output by linear least squares, and adds one of them to the output.
+//! Two of the forms decrease fast with a stem (`a / s^2` and
+//! `a / s^2 + b / s^6`), for a table where the slots with a large value
+//! of the stem add almost nothing.
 //!
 //! The outputs of a table often use one function of a slot with different
 //! factors, as the components of a force use one function of the distance
@@ -22,7 +25,7 @@ use rand::seq::SliceRandom;
 use super::sample::{MAX_FIT_ROWS, select, spaced_rows};
 use super::{Context, pick_index};
 use crate::candidate::{Candidate, Scored, trunk_name};
-use crate::expr::constant;
+use crate::expr::{constant, node_count};
 use crate::linalg::{dot, solve_cholesky};
 use crate::rng::SearchRng;
 use crate::table::{Stem, Table, Values};
@@ -50,15 +53,27 @@ enum Form {
     Affine,
     /// `a + b / s`.
     AffineInverse,
+    /// `a / s^2`.
+    InverseSquare,
+    /// `a / s^2 + b / s^6`.
+    InversePowers,
 }
 
 impl Form {
     /// Every form that uses a stem.
-    const WITH_STEM: [Form; 4] = [
+    ///
+    /// [`Form::InverseSquare`] and [`Form::InversePowers`] decrease to
+    /// zero faster than `1 / s`. With many slots for each row, a slot with
+    /// a large `s` often adds almost nothing to the output, as a distant
+    /// atom adds almost no force. The other forms cannot be near zero for
+    /// these slots and fit the slots with a small `s`.
+    const WITH_STEM: [Form; 6] = [
         Form::Linear,
         Form::Inverse,
         Form::Affine,
         Form::AffineInverse,
+        Form::InverseSquare,
+        Form::InversePowers,
     ];
 
     /// Returns the functions of `s` that the coefficients multiply.
@@ -66,24 +81,32 @@ impl Form {
         const ONE: fn(f64) -> f64 = |_| 1.0;
         const SAME: fn(f64) -> f64 = |s| s;
         const INVERSE: fn(f64) -> f64 = |s| 1.0 / s;
+        const INVERSE_SQUARE: fn(f64) -> f64 = |s| 1.0 / (s * s);
+        const INVERSE_SIXTH: fn(f64) -> f64 = |s| 1.0 / (s * s).powi(3);
         match self {
             Self::Constant => &[ONE],
             Self::Linear => &[SAME],
             Self::Inverse => &[INVERSE],
             Self::Affine => &[ONE, SAME],
             Self::AffineInverse => &[ONE, INVERSE],
+            Self::InverseSquare => &[INVERSE_SQUARE],
+            Self::InversePowers => &[INVERSE_SQUARE, INVERSE_SIXTH],
         }
     }
 
     /// Returns true if the form divides by the stem.
     fn divides(self) -> bool {
-        matches!(self, Self::Inverse | Self::AffineInverse)
+        matches!(
+            self,
+            Self::Inverse | Self::AffineInverse | Self::InverseSquare | Self::InversePowers
+        )
     }
 
     /// Returns the expression of the form with the coefficients. Each
     /// coefficient is an expression with no stem of the form.
     fn node(self, coefficients: Vec<Node>, stem: Option<&str>) -> Node {
         let s = || Node::var(stem.expect("a form with a stem has the name of the stem"));
+        let power = |exponent: i64| -> Node { Binary::pow(s(), Node::constant(exponent)).into() };
         let mut coefficients = coefficients.into_iter();
         let mut next = || {
             coefficients
@@ -101,6 +124,11 @@ impl Form {
             Self::AffineInverse => {
                 let offset = next();
                 Binary::add(offset, Binary::div(next(), s())).into()
+            }
+            Self::InverseSquare => Binary::div(next(), power(2)).into(),
+            Self::InversePowers => {
+                let square = Binary::div(next(), power(2));
+                Binary::add(square, Binary::div(next(), power(6))).into()
             }
         }
     }
@@ -395,6 +423,31 @@ fn choice_weight(gain: f64) -> f64 {
     }
 }
 
+/// The part of the largest gain below which a fit gets no weight.
+const MIN_GAIN_FRACTION: f64 = 0.25;
+
+/// Returns the weight of each fit for the random choice, from the part of
+/// the squared residuals that each fit removes. A fit that removes less
+/// than [`MIN_GAIN_FRACTION`] of the largest part gets the weight 0.
+///
+/// A table with many stems has several hundred shapes. If each shape
+/// removes only a small part, the weights of [`choice_weight`] are almost
+/// in proportion to the parts, and the many shapes that remove almost
+/// nothing get most of the choices together.
+fn choice_weights(gains: &[f64]) -> Vec<f64> {
+    let largest = gains.iter().copied().fold(0.0, f64::max);
+    gains
+        .iter()
+        .map(|gain| {
+            if *gain >= MIN_GAIN_FRACTION * largest {
+                choice_weight(*gain)
+            } else {
+                0.0
+            }
+        })
+        .collect()
+}
+
 /// The largest number of rows that the fit of a shared expression uses.
 const SHARED_ROWS: usize = 1000;
 
@@ -557,14 +610,15 @@ pub(super) fn propose_shared(
         .enumerate()
         .flat_map(|(position, fit)| (0..fit.assignments()).map(move |code| (position, code)))
         .collect();
-    let weights: Vec<f64> = choices
+    let gains: Vec<f64> = choices
         .iter()
         .map(|(position, code)| {
             fits[*position]
                 .solve(*code, &scales, squares)
-                .map_or(0.0, |(_, gain)| choice_weight(gain))
+                .map_or(0.0, |(_, gain)| gain)
         })
         .collect();
+    let weights = choice_weights(&gains);
     if !weights.iter().any(|weight| *weight > 0.0) {
         return None;
     }
@@ -608,9 +662,11 @@ pub(super) fn propose_shared(
 /// decreases the residuals of the output.
 ///
 /// The strategy fits each shape of slot sum to the residuals, on at most
-/// [`MAX_FIT_ROWS`] rows. It chooses one shape at random. The weight of a shape is the part of the squared
-/// residuals that the shape removes, divided by the part that stays plus
-/// [`REMAINDER_FLOOR`].
+/// [`MAX_FIT_ROWS`] rows. It chooses one shape at random. The weight of a
+/// shape is the part of the squared residuals that the shape removes,
+/// divided by the part that stays plus [`REMAINDER_FLOOR`]. A shape with
+/// more nodes than the limit, or that removes less than
+/// [`MIN_GAIN_FRACTION`] of the largest part, has the weight 0.
 pub(super) fn propose(
     member: &Scored,
     output: usize,
@@ -645,7 +701,21 @@ pub(super) fn propose(
             fit(&shape.features(&rows, slots), &residuals, squares).unwrap_or((Vec::new(), 0.0))
         })
         .collect();
-    let weights: Vec<f64> = fits.iter().map(|(_, gain)| choice_weight(*gain)).collect();
+    // A slot sum with more nodes than the limit is discarded after the
+    // fit, so it gets no weight. A shape with more categories has a
+    // larger gain and more nodes.
+    let limit = ctx.options.node_limit();
+    let gains: Vec<f64> = shapes
+        .iter()
+        .zip(&fits)
+        .map(|(shape, (coefficients, gain))| {
+            let fits_limit = shape
+                .node(coefficients)
+                .is_some_and(|node| node_count(&node) <= limit);
+            if fits_limit { *gain } else { 0.0 }
+        })
+        .collect();
+    let weights = choice_weights(&gains);
     // With no positive weight, `pick_index` gives each index the same
     // probability. No shape decreases the residuals, so the strategy does
     // not apply.
@@ -716,6 +786,44 @@ mod tests {
         // The shape of the formula, with the constants of the fit, has no
         // error.
         let best = results
+            .iter()
+            .map(|result| evaluation.loss(result).unwrap().total())
+            .fold(f64::INFINITY, f64::min);
+        assert!(best < 1e-12, "the best loss is {best}");
+    }
+
+    #[test]
+    fn finds_a_slot_sum_that_decreases_fast_with_the_stem() {
+        use crate::csv::{CsvOptions, read_csv};
+
+        // 4 slots with `r` from 0.8 to 4 and `u` from -1 to 1. The output
+        // is the sum over the slots of (2 / r^2 - 1 / r^6) * u.
+        let value = |i: usize| (i * 37 % 101) as f64 / 101.0;
+        let lines: Vec<String> = (0..120)
+            .map(|row| {
+                let slots: Vec<(f64, f64)> = (0..4)
+                    .map(|slot| {
+                        let i = 4 * row + slot;
+                        (0.8 + 3.2 * value(i), 2.0 * value(i + 50) - 1.0)
+                    })
+                    .collect();
+                let y: f64 = slots
+                    .iter()
+                    .map(|(r, u)| (2.0 / r.powi(2) - 1.0 / r.powi(6)) * u)
+                    .sum();
+                let cells: Vec<String> = slots.iter().map(|(r, u)| format!("{r},{u}")).collect();
+                format!("{},{y}", cells.join(","))
+            })
+            .collect();
+        let options = CsvOptions {
+            outputs: vec!["y".to_string()],
+            slots: vec!["r".to_string(), "u".to_string()],
+            ..CsvOptions::default()
+        };
+        let text = format!("r1,u1,r2,u2,r3,u3,r4,u4,y\n{}", lines.join("\n"));
+        let table = read_csv(text.as_bytes(), &options).unwrap();
+        let evaluation = Evaluation::new(&table);
+        let best = propose_all(&table, "y = 0")
             .iter()
             .map(|result| evaluation.loss(result).unwrap().total())
             .fold(f64::INFINITY, f64::min);
