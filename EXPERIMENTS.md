@@ -2166,3 +2166,68 @@ loss is the loss on the test frames, so 1 is the loss of the mean.
     one group for each variant of the category of the row. So a dense
     matrix with some thousand constants is not expected, and the fit of
     the first order has no use now.
+- **`SlotProducts`: the product of two slot sums, for a term with the
+  angle between two slots.** `md_all_k16.small.train.csv`, the three
+  outputs, the weight column.
+  - The estimate outside autofit. Each fourth row, half of them for the
+    fit and half for the test, the weights of the table. The two-body
+    fit is the sum over the slots of `(a / r^2 + b / r^6) * u`, with `a`
+    and `b` for each pair of `el0` and `el` (312 constants). It removes
+    0.341, 0.156 and 0.125 of the squared targets of `f1`, `f2` and
+    `f3` on the rows of the fit, and 0.214, 0.091 and 0.061 on the test
+    rows. The products are the sum over the slots of `g(r) * u * ux`,
+    `g(r) * u * uy` and `g(r) * u * uz` times the sum of `h(r) * ux`,
+    `h(r) * uy` and `h(r) * uz`, added, for `g` and `h` of `1 / r^2` and
+    `1 / r^6`. The number is the part of the residuals of the two-body
+    fit that the products remove, on the rows of the fit and on the test
+    rows.
+
+    | Coefficients of the 4 products | Constants | `f1` | `f2` | `f3` |
+    |---|---|---|---|---|
+    | One for each product | 4 | 0.114, 0.065 | 0.010, 0.005 | 0.008, 0.007 |
+    | For each `el0` | 48 | 0.222, 0.175 | 0.028, 0.018 | 0.016, 0.016 |
+    | For each `el0` and each `el` of the first sum | 624 | 0.412, -0.354 | 0.094, 0.050 | 0.102, 0.090 |
+
+    The products with a coefficient for each `el0` remove 17% of the
+    residuals of `f1` on the test rows and almost nothing of `f2` and
+    `f3`. With 624 constants, the test rows of `f1` have a larger error
+    than with no products: a few rows have a very large error.
+  - The model text has the product already: an output can multiply two
+    slot sums. So the change is a strategy, not a new level of trunk
+    expression. A function of the distance between two slots is not a
+    product of two slot sums and is not possible.
+  - The search, `-n 50`, 10 rounds, 6 threads, seeds 0, 1 and 2, three
+    runs at the same time. The test loss is that of each tenth row of
+    `md_all_k16.test.csv`.
+
+    | Version | Loss | Test loss of `f1` | Instructions |
+    |---|---|---|---|
+    | Weight 0 | 2.451, 2.853, 2.879 | 0.524, 0.848, 0.895 | 1.58e13, 1.58e13, 1.64e13 |
+    | Weight 2 | 2.520, 2.843, 2.839 | 0.524, 0.844, 0.843 | 1.58e13, 1.43e13, 1.45e13 |
+
+    No best model has a product. 4 of 126 jobs of the strategy give a
+    member of the population. After 10 rounds a model has one or two
+    slot sums, and the difference between two seeds is larger than the
+    difference between the versions. No information.
+  - From a model with a fitted two-body part (3 slot sums with 2
+    embeddings over `el0` and `el` each, loss 2.766), `refine`, `-n 8`,
+    seed 0, 8 rounds. `-s fit`: loss 2.653, test losses 0.733, 1.228 and
+    0.935. `-s fit -s slot-products=4`: loss 2.590, test losses 0.691,
+    1.343 and 0.986, and the best model has 2 products. 11 of 43 jobs of
+    the strategy give a member of the population. The test loss of `f2`
+    is above 1 in both runs: the two-body part of the start has too many
+    constants for `f2`.
+  - Result: the strategy stays with the weight 2. It decreases the loss
+    after the two-body part exists. The gain on the test rows is not
+    shown: one seed, and the test loss of `f1` is lower and that of `f2`
+    is higher. Tune the weight from a long run on the large table.
+- **A target of a slot that shares the error of the row** (not kept).
+  The target of a sample of a trunk expression of the slot level gives
+  the whole error of the row to each slot. The test version divides the
+  error between the slots of the row in proportion to their derivatives
+  (the curvature of a sample is the sum of the curvatures of the slots
+  of its row). The search as above, weight 0 of `SlotProducts`, seeds 0,
+  1 and 2: the same loss and the same test losses as the version before,
+  to each digit, in the three runs. In the first 10 rounds, no change
+  of a trunk expression of the slot level from such targets gives the
+  best model. No information, so the version before stays.

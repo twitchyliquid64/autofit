@@ -1000,20 +1000,37 @@ outputs of the model.
 - Slot sums (sections 4 and 6), the next steps:
   - A model for the table of molecular forces can have a very large error
     for a few rows that are outside the range of the rows of the search
-    (`EXPERIMENTS.md`). The search has no check for this.
+    (`EXPERIMENTS.md`). The search has no check for this. `--holdout`
+    selects the answer from the elite members by their score on rows
+    that the search does not use. This is the only protection. Not
+    decided: a check during the search.
   - `Hoist` and `Share` do not move a common factor of two slot sums into
-    one shared expression.
+    one shared expression. `SharedSlots` makes a shared expression from
+    the start. The gain of a later change is small in the score: an
+    entry of an embedding counts as 0 nodes.
   - The target of a slot has the whole error of the row. A target that
-    uses the other slots of the row (the least squares solution for the
-    row) is not tested.
+    divides the error between the slots of the row gave the same models
+    in 10 rounds on the `md_all_k16.small` table (`EXPERIMENTS.md`).
+    Not tested: a long run, where more members have a trunk expression
+    of the slot level.
   - A weight column for each slot (0 or 1), for a table where the number
     of neighbours changes from row to row. Until then,
     `scripts/md_local.py --small pad` fills the slots that a small
     molecule does not have with the element `X`, the distance 100 and a
     unit vector of 0. A slot sum with no factor `ux`, `uy` or `uz` is not
-    0 for such a slot.
-  - A sum over pairs of slots, for the terms that depend on the angle
-    between two neighbours.
+    0 for such a slot. The forms that decrease with the distance are
+    almost 0 there, and an embedding over `el` has an entry for `X`, so
+    the padding is sufficient for these tables. The change has a cost:
+    each place that adds over the slots must use the weight (the
+    evaluation, the joint fit, the targets of a slot, `Slots`,
+    `SharedSlots`, `SlotProducts` and `Rescale`).
+  - `SlotProducts` gives a term with the angle between two slots as a
+    product of two slot sums. Its weight (2) is not tuned, and its gain
+    on test rows is not shown (`EXPERIMENTS.md`). A coefficient of a
+    product for each `el0` and each `el` has too many constants: test
+    rows get a very large error. A function of the distance between two
+    slots needs a sum over pairs of slots, which the model text does not
+    have.
   - The identity inlines a slot sum into the outputs, as it inlines each
     trunk expression. The key and the signature do not show that the part
     is a sum over the slots.
