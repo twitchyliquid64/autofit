@@ -1956,3 +1956,43 @@ loss is the loss on the test frames, so 1 is the loss of the mean.
   - Result: no measurement shows a gain or a loss. A test needs a search
     that makes progress on the k16 table, or a synthetic problem with a
     rare category.
+- **Why the search returns constants on the k16 table.** A least-squares
+  fit outside autofit, 16 000 rows at equal distances, output `f1`, the
+  weights of the table. The number is the part of the squared targets
+  that the sum over the slots of `c * g(r) * ux` removes, with its own
+  coefficients of `g` for each category of `c`. The slot sums of
+  `Slots` share the coefficients of `g` between the categories, so
+  their parts are not larger.
+
+  | `g(r)`, `c` | k5 | k16 | k16, slots 1 to 5 | k16, slots 1 and 2 |
+  |---|---|---|---|---|
+  | `a + b / r`, no category | 0.022 | 0.010 | 0.033 | 0.075 |
+  | `a + b / r`, `el` | 0.076 | 0.026 | 0.054 | 0.104 |
+  | `a + b / r`, `el0` and `el` | 0.236 | 0.059 | 0.115 | 0.287 |
+  | `a + b * r`, `el0` and `el` | 0.083 | 0.047 | 0.070 | 0.255 |
+  | `a / r^2 + b / r^6`, `el` | 0.296 | 0.164 | 0.274 | 0.305 |
+  | `a / r^2 + b / r^6`, `el0` and `el` | 0.599 | 0.319 | 0.452 | 0.600 |
+  | `(a + b * r) * exp(-2 * r)`, `el0` and `el` | 0.488 | 0.198 | 0.263 | 0.420 |
+
+  - The forms of `Slots` (`a`, `a * s`, `a / s`, `a + b * s`,
+    `a + b / s`) do not decrease to zero at a large distance. The
+    median distance of the slots of k16 goes from 1.1 to 4.2. One such
+    function for each slot must also fit the distant atoms, which add
+    almost no force, so the best first slot sum removes 6% on k16 and
+    24% on k5.
+  - A slot sum with an embedding over `el` has about 12 nodes, and one
+    over `el0` and `el` has many more. With `--relative-complexity
+    0.005`, 12 nodes need a decrease of the total loss by 6%. The best
+    slot sum of one output decreases the total loss of the three outputs
+    by 2% at most.
+  - A padded neighbour has the unit vector 0 and adds nothing to these
+    sums. The padding is not the cause.
+  - A form that decreases with the distance removes 32% on the 16 slots
+    (`a / r^2 + b / r^6` with `el0` and `el`).
+  - The search, k16, `-n 50`, seed 0, 8 threads, 300 s, two runs at the
+    same time. `--relative-complexity 0.0005`: the loss is 2.80 after
+    round 1 and 2.73 after 14 rounds, 34 nodes. So the penalty rejects
+    the first slot sums at 0.005. `--relative-complexity 0.005` with
+    only the slots 1 to 5 (`--ignore` for the columns of the slots 6 to
+    16): constants after 15 rounds. 15 rounds do not decide this case.
+  - Not tested: `Slots` with a form that decreases with the distance.
