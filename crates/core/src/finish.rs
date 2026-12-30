@@ -16,7 +16,7 @@ use rand::RngExt;
 use crate::candidate::{Candidate, Scored, trunk_name};
 use crate::evaluate::{Evaluation, trunk_uses};
 use crate::expr::{constant, node_count, substitute, uses_variable};
-use crate::joint_fit::{FitLimits, JointFitError, joint_fit};
+use crate::joint_fit::{FitLimits, FitMethod, JointFitError, gradient_fit, joint_fit};
 use crate::objective::Objective;
 use crate::rng::SearchRng;
 use crate::strategy::{StrategyOptions, tune_all};
@@ -40,14 +40,17 @@ pub enum FitEffort {
 }
 
 impl FitEffort {
-    /// Returns the limits of the fit.
+    /// Returns the limits of the fit with the method.
     ///
     /// Most iterations of a strict fit decrease the loss by less than
     /// 1e-4 of its value, and most new candidates do not enter the
     /// population. The `Fit` strategy fits the members with the strict
     /// limit.
-    fn limits(self) -> FitLimits {
-        match self {
+    ///
+    /// A gradient descent has the same tolerances, and the numbers of
+    /// steps of its options.
+    fn limits(self, method: &FitMethod) -> FitLimits {
+        let limits = match self {
             Self::Normal => FitLimits {
                 iterations: 50,
                 tolerance: 1e-4,
@@ -55,6 +58,17 @@ impl FitEffort {
             Self::Long | Self::LongAllRows => FitLimits {
                 iterations: 200,
                 tolerance: 1e-12,
+            },
+        };
+        match (method, self) {
+            (FitMethod::LevenbergMarquardt, _) => limits,
+            (FitMethod::GradientDescent(options), Self::Normal) => FitLimits {
+                iterations: options.steps,
+                ..limits
+            },
+            (FitMethod::GradientDescent(options), Self::Long | Self::LongAllRows) => FitLimits {
+                iterations: options.long_steps,
+                ..limits
             },
         }
     }
@@ -454,11 +468,12 @@ pub(crate) fn drop_unused_trunk(candidate: &Candidate) -> Candidate {
 fn fit(
     candidate: &Candidate,
     effort: FitEffort,
+    method: &FitMethod,
     evaluation: &Evaluation,
     polish_sample: usize,
     events: &mut Events,
 ) -> Option<Candidate> {
-    let limits = effort.limits();
+    let limits = effort.limits(method);
     // The stage on all rows uses a subsample of a large table. If the
     // candidate has no value for a row of that subsample, the stage has
     // no result and the caller keeps the constants of the candidate.
@@ -469,21 +484,27 @@ fn fit(
             // The first stage fits on the subsample. If the candidate has
             // no value for a row of the subsample, the second stage starts
             // from the constants of the candidate.
-            let rough =
-                fit_rows(candidate, limits, sample, events).unwrap_or_else(|| candidate.clone());
+            let rough = fit_rows(candidate, limits, method, sample, events)
+                .unwrap_or_else(|| candidate.clone());
             let polish = FitLimits {
-                iterations: POLISH_ITERATIONS,
+                iterations: POLISH_ITERATIONS.min(limits.iterations),
                 ..limits
             };
-            fit_rows(&rough, polish, all, events)
+            fit_rows(&rough, polish, method, all, events)
         }
-        (FitEffort::LongAllRows, _) => fit_rows(candidate, limits, evaluation, events),
+        (FitEffort::LongAllRows, _) => fit_rows(candidate, limits, method, evaluation, events),
         // An exact fit of a subsample is not an exact fit of the table, so
         // the longer fit of a large table has the usual limits.
-        (FitEffort::Long, _) if subsample.is_some() => {
-            fit_rows(candidate, FitEffort::Normal.limits(), all, events)
+        (FitEffort::Long, _) if subsample.is_some() => fit_rows(
+            candidate,
+            FitEffort::Normal.limits(method),
+            method,
+            all,
+            events,
+        ),
+        (FitEffort::Normal | FitEffort::Long, _) => {
+            fit_rows(candidate, limits, method, all, events)
         }
-        (FitEffort::Normal | FitEffort::Long, _) => fit_rows(candidate, limits, all, events),
     }
 }
 
@@ -493,17 +514,29 @@ const POLISH_ITERATIONS: usize = 10;
 
 /// Returns the candidate with its constants fitted on the rows of the
 /// evaluation, within the limits, or `None` if the candidate has no real
-/// value for a row. A candidate with no trunk gets a
-/// fit of each output. A candidate with a trunk gets the joint fit of all
-/// constants.
+/// value for a row. With [`FitMethod::LevenbergMarquardt`], a candidate
+/// with no trunk gets a fit of each output, and a candidate with a trunk
+/// gets the joint fit of all constants. With
+/// [`FitMethod::GradientDescent`], each candidate gets the gradient
+/// descent on all constants.
 fn fit_rows(
     candidate: &Candidate,
     limits: FitLimits,
+    method: &FitMethod,
     evaluation: &Evaluation,
     events: &mut Events,
 ) -> Option<Candidate> {
-    if !candidate.trunk().is_empty() {
-        return match joint_fit(candidate, evaluation, limits) {
+    let joint = match method {
+        FitMethod::GradientDescent(options) => {
+            Some(gradient_fit(candidate, evaluation, options, limits))
+        }
+        FitMethod::LevenbergMarquardt if !candidate.trunk().is_empty() => {
+            Some(joint_fit(candidate, evaluation, limits))
+        }
+        FitMethod::LevenbergMarquardt => None,
+    };
+    if let Some(result) = joint {
+        return match result {
             Ok(fitted) => Some(fitted),
             Err(JointFitError::NoParameters) => Some(candidate.clone()),
             Err(JointFitError::NoValue) => None,
@@ -532,6 +565,7 @@ fn fit_rows(
 fn tune(
     fitted: Candidate,
     effort: FitEffort,
+    method: &FitMethod,
     evaluation: &Evaluation,
     polish_sample: usize,
     events: &mut Events,
@@ -547,7 +581,7 @@ fn tune(
             .map_or(f64::INFINITY, |loss| loss.total())
     };
     tune_all(&fitted, evaluation)
-        .and_then(|tuned| fit(&tuned, effort, evaluation, polish_sample, events))
+        .and_then(|tuned| fit(&tuned, effort, method, evaluation, polish_sample, events))
         .filter(|tuned| total(tuned) < total(&fitted))
         .unwrap_or(fitted)
 }
@@ -564,8 +598,9 @@ fn tune(
 /// 3. Discard if an expression has more nodes than the node limit of
 ///    `options.strategy`, or if there are more than `max_trunk` trunk
 ///    expressions.
-/// 4. Fit the constants: each output alone, or all together if there is
-///    a trunk.
+/// 4. Fit the constants with the method of `options.strategy`: each
+///    output alone, or all together if there is a trunk or the method is
+///    the gradient descent.
 /// 5. Tune the constants of the comparisons, and fit again if one changes.
 /// 6. Simplify each expression again if `options.simplifications` has the step
 ///    after the fit, and remove the trunk expressions that no output uses.
@@ -614,14 +649,15 @@ pub(crate) fn finish(
         return None;
     }
     let start = Instant::now();
-    let fitted = fit(&prepared, effort, evaluation, polish_sample, events);
+    let method = &strategy.fit_method;
+    let fitted = fit(&prepared, effort, method, evaluation, polish_sample, events);
     events.times.fit += start.elapsed();
     let Some(fitted) = fitted else {
         events.invalid += 1;
         return None;
     };
     let start = Instant::now();
-    let fitted = tune(fitted, effort, evaluation, polish_sample, events);
+    let fitted = tune(fitted, effort, method, evaluation, polish_sample, events);
     events.times.tune += start.elapsed();
     let start = Instant::now();
     let scored = evaluate(&fitted, options, events);
@@ -762,6 +798,30 @@ mod tests {
             scored.candidate(),
             scored.loss().total()
         );
+    }
+
+    #[test]
+    fn the_gradient_descent_fits_the_constants() {
+        let table = table();
+        let candidate = Candidate::parse("y = 3/4 * x + 1/4", &table).unwrap();
+        let strategy = StrategyOptions {
+            fit_method: FitMethod::GradientDescent(crate::GradientOptions::default()),
+            ..StrategyOptions::default()
+        };
+        let evaluation = Evaluation::new(&table);
+        let options = FinishOptions {
+            effort: FitEffort::Long,
+            simplifications: Simplifications::ALL,
+            evaluation: &evaluation,
+            objective: &NodeCountPenalty::default(),
+            strategy: &strategy,
+            polish_sample: 0,
+            screen: None,
+        };
+        let before = evaluation.loss(&candidate).unwrap().total();
+        let scored = finish(&candidate, &options, &mut Events::default()).unwrap();
+        let after = scored.loss().total();
+        assert!(after < 1e-3 * before, "{} {after}", scored.candidate());
     }
 
     #[test]

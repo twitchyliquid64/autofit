@@ -43,6 +43,7 @@ use crate::candidate::{Candidate, Scored};
 use crate::evaluate::Evaluation;
 use crate::finish::FitEffort;
 use crate::focus::SiteFocus;
+use crate::joint_fit::FitMethod;
 use crate::mutate::Variables;
 use crate::objective::Objective;
 use crate::rng::SearchRng;
@@ -449,6 +450,8 @@ pub struct StrategyOptions {
     /// simplifies it after the fit. The two choices are independent. The
     /// initial candidates always get both simplifications.
     pub simplify_probability: f64,
+    /// The method of the fit of the constants of a new candidate.
+    pub fit_method: FitMethod,
     /// How `Mutation` and `Shapes` choose the subexpression that they
     /// change.
     pub focus: SiteFocus,
@@ -494,6 +497,7 @@ impl Default for StrategyOptions {
             node_growth: NodeGrowth::default(),
             max_trunk: 16,
             simplify_probability: 0.35,
+            fit_method: FitMethod::default(),
             focus: SiteFocus::default(),
             allocation: JobAllocation::default(),
             min_jobs: 0,

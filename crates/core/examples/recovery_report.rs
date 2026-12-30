@@ -16,6 +16,10 @@
 //! each factor of 10 above 10000, `max-trunk=N` sets the largest number of trunk expressions,
 //! `jobs=one` or `jobs=N:P` selects how a round divides its jobs
 //! (`JobAllocation`, `N` jobs for each elite member and the pressure `P`),
+//! `method=lm` or `method=gradient` selects the method of the fit of the
+//! constants (`FitMethod`), and after `method=gradient`, `steps=N`,
+//! `long-steps=N` and `rates=A,B,...` set the options of the gradient
+//! descent (`GradientOptions`),
 //! `rows=N` gives each problem a table of `N` rows, and
 //! `first-seed=N` makes the seeds `N` to `N + SEEDS - 1`
 //! instead of 1 to `SEEDS`. `models=failed` also prints the loss and the
@@ -37,7 +41,10 @@ use std::time::Instant;
 #[path = "../tests/problems/mod.rs"]
 mod problems;
 
-use autofit_core::{JobAllocation, NodeCountPenalty, SiteFocus, StrategyKind, StrategyOptions};
+use autofit_core::{
+    FitMethod, GradientOptions, JobAllocation, NodeCountPenalty, SiteFocus, StrategyKind,
+    StrategyOptions,
+};
 use problems::{Outcome, Problem};
 
 /// Returns the middle value of a list that is not empty.
@@ -134,6 +141,29 @@ fn apply(mut settings: Settings, setting: &str) -> Result<Settings, String> {
         "models" if value == "failed" => settings.failed_models = true,
         "models" => return Err(invalid(&"use failed")),
         "max-trunk" => settings.strategy.max_trunk = value.parse().map_err(|e| invalid(&e))?,
+        "method" => {
+            settings.strategy.fit_method = match value {
+                "lm" => FitMethod::LevenbergMarquardt,
+                "gradient" => FitMethod::GradientDescent(GradientOptions::default()),
+                _ => return Err(invalid(&"use lm or gradient")),
+            };
+        }
+        "steps" | "long-steps" | "rates" => {
+            let FitMethod::GradientDescent(gradient) = &mut settings.strategy.fit_method else {
+                return Err(invalid(&"give method=gradient first"));
+            };
+            match key {
+                "steps" => gradient.steps = value.parse().map_err(|e| invalid(&e))?,
+                "long-steps" => gradient.long_steps = value.parse().map_err(|e| invalid(&e))?,
+                _ => {
+                    gradient.rates = value
+                        .split(',')
+                        .map(str::parse)
+                        .collect::<Result<_, _>>()
+                        .map_err(|e| invalid(&e))?;
+                }
+            }
+        }
         "simplify" => {
             settings.strategy.simplify_probability = value.parse().map_err(|e| invalid(&e))?;
         }

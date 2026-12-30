@@ -13,6 +13,7 @@ use clap::Args;
 
 use crate::error::CliError;
 use crate::fit::{PROGRESS_INTERVAL, parse_duration, print_progress, read_file, write_model};
+use crate::method::MethodArgs;
 
 /// The arguments of the `refine` command.
 #[derive(Args)]
@@ -63,6 +64,8 @@ pub struct RefineArgs {
     /// number of nodes of the model, or 60 if that is more)
     #[arg(long)]
     max_nodes: Option<usize>,
+    #[command(flatten)]
+    method: MethodArgs,
     /// The seed of the random number generators
     #[arg(long, default_value_t = 0)]
     seed: u64,
@@ -126,6 +129,7 @@ impl RefineArgs {
                         .unwrap_or_else(|| candidate.node_count().max(MIN_MAX_NODES)),
                 ),
                 node_growth: NodeGrowth::Constant,
+                fit_method: self.method.fit_method(),
                 max_trunk: candidate.trunk().len().max(MIN_MAX_TRUNK),
                 // The population starts small. One job for each place of
                 // the population uses the threads from the first round.

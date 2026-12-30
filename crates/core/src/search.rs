@@ -16,6 +16,7 @@ use crate::checkpoint::Checkpoint;
 use crate::evaluate::{Evaluation, Loss};
 use crate::expr::constant;
 use crate::finish::{Events, FinishOptions, FinishTimes, FitEffort, Simplifications, finish};
+use crate::joint_fit::FitMethod;
 use crate::mutate::{Variables, mutate};
 use crate::objective::Objective;
 use crate::population::{Inserted, Population, PopulationOptions};
@@ -56,6 +57,12 @@ pub enum SearchError {
     /// The probability of the simplification is not from 0 to 1.
     #[error("the probability of the simplification must be from 0 to 1")]
     InvalidSimplifyProbability,
+    /// The options of the gradient descent have no step, no learning
+    /// rate, or a learning rate that is not finite and larger than 0.
+    #[error(
+        "the gradient descent must have at least 1 step and 1 learning rate, and each learning rate must be finite and larger than 0"
+    )]
+    InvalidGradientOptions,
     /// The allocation of the jobs gives no job to an elite member, or its
     /// pressure is negative or not finite.
     #[error(
@@ -370,6 +377,11 @@ impl Search {
         }
         if !(0.0..=1.0).contains(&options.strategy.simplify_probability) {
             return Err(SearchError::InvalidSimplifyProbability);
+        }
+        if let FitMethod::GradientDescent(gradient) = &options.strategy.fit_method
+            && !gradient.is_valid()
+        {
+            return Err(SearchError::InvalidGradientOptions);
         }
         if let JobAllocation::Elite { jobs, pressure } = options.strategy.allocation
             && (jobs == 0 || !pressure.is_finite() || pressure < 0.0)
@@ -1030,6 +1042,23 @@ mod tests {
         assert_eq!(more.len(), 3 * count + 1);
         assert!((0..count).all(|slot| more.iter().filter(|&&job| job == slot).count() >= 3));
         assert_eq!(jobs(elite, 3 * count + 1).len(), 3 * count + 1);
+    }
+
+    #[test]
+    fn a_gradient_descent_without_a_learning_rate_is_an_error() {
+        let table = table("x,y", (0..10).map(|i| vec![f64::from(i), f64::from(i)]));
+        let options = SearchOptions {
+            strategy: StrategyOptions {
+                fit_method: FitMethod::GradientDescent(crate::GradientOptions {
+                    rates: Vec::new(),
+                    ..crate::GradientOptions::default()
+                }),
+                ..StrategyOptions::default()
+            },
+            ..SearchOptions::default()
+        };
+        let result = Search::new(&table, Box::new(NodeCountPenalty::default()), options);
+        assert!(matches!(result, Err(SearchError::InvalidGradientOptions)));
     }
 
     #[test]

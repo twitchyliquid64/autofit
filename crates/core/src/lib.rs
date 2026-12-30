@@ -42,6 +42,7 @@ pub use evaluate::{Evaluated, Evaluation, Invalid, Loss, Prediction, predict};
 pub use finish::{Events, FinishTimes, FitEffort};
 pub use focus::SiteFocus;
 pub use identity::{CandidateKey, CandidateSignature};
+pub use joint_fit::{FitMethod, GradientOptions};
 pub use objective::{NodeCountPenalty, Objective};
 pub use population::{Inserted, Population, PopulationOptions};
 pub use rng::{SearchRng, derive};

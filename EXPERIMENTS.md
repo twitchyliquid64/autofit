@@ -1637,6 +1637,41 @@ loss is the loss on the test frames, so 1 is the loss of the mean.
     the new files, `--relative-complexity 0.005`, 8 threads, 3 rounds in
     260 s, with constants as the result. No search on the new tables is
     measured yet.
+- **A gradient descent for the fit of the constants
+  (`--fit-method gradient`), first test.** The default stays
+  Levenberg-Marquardt. With the option, each fit of a candidate is
+  `gradient_fit` (`joint_fit.rs`): a step calculates `J^T r` and the
+  diagonal of `J^T J`, calculates the loss for each learning rate (1,
+  1/4, 1/16, 1/64 of the gradient divided by the diagonal), and uses the
+  best one. The usual fit has at most 8 steps and the longer fit of
+  `Fit` has at most 32. The rows of each stage are the same as for
+  Levenberg-Marquardt.
+  - `md_all_k5.small.train.csv`, the three outputs, the weight column,
+    `-n 50`, seed 0, 4 threads, 60 rounds, the two runs at the same
+    time, one run of each.
+
+    | Method | Instructions | Time | Peak memory | Best loss | Score | Nodes |
+    |---|---|---|---|---|---|---|
+    | Levenberg-Marquardt | 47.0e12 | 605 s | 0.91 GB | 0.821 | 1.223 | 480 |
+    | Gradient descent | 14.3e12 | 261 s | 0.62 GB | 1.384 | 1.846 | 329 |
+
+    The best loss after 10, 20, 30, 40 and 50 rounds: 1.083, 0.992,
+    0.992, 0.856, 0.856 with Levenberg-Marquardt, and 1.920, 1.778,
+    1.613, 1.518, 1.577 with the gradient descent.
+  - The gradient descent uses 30% of the instructions for the same
+    number of rounds, and its loss is higher. If each round of
+    Levenberg-Marquardt has the same cost, it has 30% of its
+    instructions after about 18 rounds, with a loss near 1.0. So at the
+    same cost the gradient descent is behind on this table (1.38
+    against about 1.0). The models of the gradient descent are also
+    smaller, so a part of the lower cost is not from the fit.
+  - Result: no gain is shown. One seed, and a table where the models
+    have some hundred constants. Not measured: the time of the fit
+    alone, the k16 tables, a model with some thousand constants (where
+    an iteration of Levenberg-Marquardt costs the most), more steps or
+    other learning rates, a step with momentum, and the gradient
+    descent for the stage on the subsample only with
+    Levenberg-Marquardt for the fit on all rows.
 
 ## Did not help
 

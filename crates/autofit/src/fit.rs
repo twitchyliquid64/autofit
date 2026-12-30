@@ -13,6 +13,7 @@ use autofit_core::{
 use clap::{ArgGroup, Args};
 
 use crate::error::CliError;
+use crate::method::MethodArgs;
 
 /// The arguments of the `fit` command.
 #[derive(Args)]
@@ -81,6 +82,8 @@ pub struct FitArgs {
     /// The weight of a strategy, for example `fit=2` (repeat for several)
     #[arg(long = "weight", value_name = "KIND=WEIGHT", value_parser = parse_weight)]
     weights: Vec<(StrategyKind, f64)>,
+    #[command(flatten)]
+    method: MethodArgs,
     /// The seed of the random number generators
     #[arg(long, default_value_t = 0)]
     seed: u64,
@@ -172,6 +175,7 @@ impl FitArgs {
                 weights,
                 max_nodes: self.max_nodes,
                 max_trunk: self.max_trunk,
+                fit_method: self.method.fit_method(),
                 allocation: self
                     .elite_jobs
                     .map_or(JobAllocation::OneForEachMember, |jobs| {

@@ -693,6 +693,15 @@ proposes only the first 3 expressions.
    depend on the number of threads. The values and the residuals are the
    same as with no chunks. The sums of the joint fit have a different
    order, so its constants can differ in the last digits.
+   `StrategyOptions::fit_method` selects the method of each of these
+   fits. The default is Levenberg-Marquardt, as above. With
+   `FitMethod::GradientDescent`, each fit is the gradient descent of
+   `joint_fit.rs` on all constants of the candidate, also for a
+   candidate with no trunk. The stages and their rows are the same. The
+   usual fit has at most `steps` (8) steps, the stage after the fit on
+   the subsample has at most 10 of them, and the longer fit of `Fit`
+   has at most `long_steps` (32). The tolerances are the same. This
+   method is an experiment (`EXPERIMENTS.md`).
 4. Tune the thresholds of the comparisons, fit again, and keep the result
    if the loss is lower.
 5. Simplify again with the probability `simplify_probability`, with exact
@@ -769,6 +778,19 @@ factor of each row then starts at its first value that is not 0
 plus that of the dense rows, and not the cube of the number of
 parameters. A matrix with no zeros has the same cost as before, and a
 matrix with fewer than 64 rows has the same solution to the last bit.
+
+The gradient descent (`gradient_fit`) uses the same problem, evaluators
+and chunks. A step calculates the loss, `J^T r` and the diagonal of
+`J^T J` with one backward pass (`Gradient`), so the cost of a row is in
+proportion to the number of its derivatives, and there is no matrix. The
+direction of the step is `J^T r` with each value divided by its value on
+the diagonal. A learning rate thus has no unit, and the learning rate 1
+is exact for a linear constant that shares no row with a different
+constant. The step calculates the loss for each learning rate of
+`GradientOptions::rates` (1, 1/4, 1/16, 1/64) with one forward pass
+each, and uses the one with the lowest loss. The fit stops if no
+learning rate decreases the loss. There are no log-scale parameters and
+no momentum.
 
 ## 7. The search (`search.rs`)
 
@@ -877,6 +899,10 @@ autofit fit <table.csv> -o <column>... [options]
                                 job for each member)
         --elite-pressure <p>    default 3, with --elite-jobs
         --weight <kind>=<w>     the weight of a strategy (repeat)
+        --fit-method <lm|gradient>  default lm
+        --gradient-steps <n>    default 8
+        --gradient-long-steps <n>  default 32
+        --gradient-rates <r,...>  default 1,0.25,0.0625,0.015625
         --seed <n>              default 0
     -j, --threads <n>           default: all cores
         --rounds <n>            stop after n rounds (n more with --resume)
@@ -926,8 +952,9 @@ autofit refine <model.txt> <table.csv> -s <kind>[=<w>]... [options]
         --rounds <n>            default 20
         --time <duration>       stop after e.g. 30s
         --ignore, --weight-column, --slots, --complexity,
-        --relative-complexity, --constant-complexity, --seed, --threads,
-        --top                   as for `fit`
+        --relative-complexity, --constant-complexity, --fit-method,
+        --gradient-steps, --gradient-long-steps, --gradient-rates,
+        --seed, --threads, --top  as for `fit`
     -n, --population <n>        default 50
         --max-nodes <n>         default: the nodes of the model, at least 60
 ```
@@ -1064,6 +1091,9 @@ outputs of the model.
      derivatives are short), the exact solution of the linear constants
      (the fits of the search stop after 2 iterations in the median, and
      the solution of the equations is 14% of an iteration with 3744
-     constants), and a fit of the first order (a model of the search
-     gets some thousand constants only from embeddings over a category
-     of the row, and their `J^T J` has separate groups).
+     constants).
+  3. A fit of the first order is an option (`--fit-method gradient`,
+     section 6). The first test shows no gain (`EXPERIMENTS.md`): on
+     the k5 table it has 30% of the cost of a round and a higher loss
+     at the same cost. Next: a test on the k16 tables and on a model
+     with some thousand constants, and the time of the fit alone.

@@ -150,6 +150,16 @@ score (`--elite-pressure`, default 3). This option is an experiment. It
 did not help on the small test problems, and it helped in a long run on
 a large table.
 
+`--fit-method gradient` fits the constants with a gradient descent in
+place of Levenberg-Marquardt. A fit then has a few steps
+(`--gradient-steps`, default 8, and `--gradient-long-steps`, default 32,
+for the `fit` strategy). Each step uses the learning rate of
+`--gradient-rates` (default `1,0.25,0.0625,0.015625`) that gives the
+lowest loss. A step has a lower cost than an iteration of
+Levenberg-Marquardt for a model with many constants, and it decreases
+the loss less. This option is an experiment. `autofit refine` has the
+same options.
+
 A model file has one line `name = expression` for each output. Lines
 `t0 = ...`, `t1 = ...` before the outputs are trunk expressions that the
 outputs share. With `--slots`, a trunk expression that uses a stem is a

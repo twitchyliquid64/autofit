@@ -3,6 +3,7 @@
 mod error;
 mod eval;
 mod fit;
+mod method;
 mod refine;
 
 use std::error::Error;
