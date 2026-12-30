@@ -375,6 +375,8 @@ const MIN_FIT_SAMPLE_REDUCTION: usize = 4;
 /// The number of samples of the subsample for the last stage of the fit of
 /// a large table. A sample is a row, or a slot of a row for a table with
 /// slots.
+/// The subsample has at least the rows of [`fit_sample_rows`], so a wide
+/// table with many slots can have more samples.
 const POLISH_SAMPLES: usize = 8192;
 
 /// The last stage of the fit uses the subsample only if the table has at

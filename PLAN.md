@@ -655,7 +655,11 @@ proposes only the first 3 expressions.
 
    A large table has at least 32 768 samples. A sample is a row, or a
    slot of a row for a table with slots. For a large table, the stage on
-   all rows uses a subsample of 8192 samples in place of all rows.
+   all rows uses a subsample of 8192 samples in place of all rows. The
+   subsample has at least the rows of the subsample of the first stage
+   (16 rows for each real input and each variant), so a wide table with
+   16 slots gets more than 512 rows: the `md_all_k16` table has the
+   width 274 and gets 4384 rows (70 144 samples).
    `Evaluation` has at most 8 such subsamples, at equal distances and
    with no row in common, and the search draws one for each new
    candidate. A new candidate starts from the constants of its parent,
