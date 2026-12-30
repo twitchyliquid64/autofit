@@ -1927,3 +1927,32 @@ loss is the loss on the test frames, so 1 is the loss of the mean.
     not measured.
   - Both tables stay at a loss of 3.0 for the three outputs in these
     short runs with `-n 50`: no model is better than a constant.
+- **Subsamples with more rows of a rare category** (not kept yet, not
+  decided). The two subsamples of the fit take rows at equal distances.
+  The test version adds rows of each category with few samples: up to
+  16 samples in the subsample of the first stage and up to 32 in each
+  subsample of the last stage. A category is a variant of a category
+  column that is not a slot column, or of a category stem, counted over
+  the slots. The new rows have no smaller weight. Against the version
+  before, the three outputs, the weight column.
+  - k5, `--relative-complexity 0.02`, seeds 0 and 1, 4 threads, 240 s:
+    each run returns constants (loss 3.0, 3 nodes, 53 to 64 rounds), as
+    in the note above for this table. No information.
+  - k5, `--relative-complexity 0.005`, seeds 0 and 1, 4 threads, 300 s.
+    Seed 1: the same model in the two versions (loss 1.2174, 93 nodes,
+    test losses 0.304, 0.658 and 0.328, 36 rounds). Seed 0: loss 1.989
+    and 49 nodes before (44 rounds, test losses 0.513, 0.914, 0.557),
+    2.044 and 58 nodes with the new rows (43 rounds, 0.527, 0.923,
+    0.624). The table has no rare category, so the subsamples are the
+    same, and the difference of seed 0 comes from the limit of the time.
+    No information.
+  - k16, `--relative-complexity 0.005`, `-n 50`, seed 0, 8 threads,
+    600 s, the two versions at the same time: 27 rounds before and 26
+    with the new rows, peak memory 6.9 GB and 7.0 GB. Each run returns
+    constants (loss 3.0001 and 3.0000, 3 nodes, test losses 1.000 for
+    each output). The new rows do not change the time of a round. The
+    effect on the models is not known, because the search does not
+    leave the constants on this table in 27 rounds.
+  - Result: no measurement shows a gain or a loss. A test needs a search
+    that makes progress on the k16 table, or a synthetic problem with a
+    rare category.
