@@ -58,8 +58,9 @@ pub enum StrategyKind {
     Fit,
     /// Move the constants of comparisons.
     Thresholds,
-    /// Remove the parts of an expression that the data does not use, and
-    /// replace an embedding of almost equal constants with one constant.
+    /// Remove the parts of an expression that the data does not use,
+    /// replace an embedding of almost equal constants with one constant,
+    /// and remove the terms of a sum with very small values.
     Prune,
     /// Remove a constant that can change with other constants without an
     /// effect on the values.
@@ -116,10 +117,10 @@ pub enum StrategyKind {
     /// strategy applies only to a table with slots and two or more
     /// outputs.
     SharedSlots,
-    /// Move a power of 10 between a trunk expression and its uses, to
-    /// make large constants smaller. Or move the constant term of a trunk
-    /// expression to its uses. The strategy applies only to a member
-    /// with a trunk.
+    /// Move a constant factor or a constant term between a trunk
+    /// expression and its uses, to remove a constant or to make large
+    /// constants smaller. The strategy applies only to a member with a
+    /// trunk.
     Rescale,
 }
 
@@ -554,7 +555,7 @@ pub(crate) fn propose(
     let proposed = match kind {
         StrategyKind::Fit => fit::propose(candidate, site(rng), ctx.evaluation, rng),
         StrategyKind::Thresholds => thresholds::tune(candidate, site(rng), ctx.evaluation).map(one),
-        StrategyKind::Prune => prune::propose(member, site(rng), ctx).map(many),
+        StrategyKind::Prune => prune::propose(member, site(rng), ctx, rng).map(many),
         StrategyKind::Redundancy => redundancy::propose(candidate, site(rng), ctx, rng).map(one),
         StrategyKind::Affine => affine::propose(member, site(rng), ctx, rng),
         StrategyKind::Split => split::propose(member, site(rng), ctx, rng),
@@ -573,7 +574,7 @@ pub(crate) fn propose(
         StrategyKind::Geometry => geometry::propose(member, ctx, rng),
         StrategyKind::Slots => slots::propose(member, output(rng), ctx, rng).map(one),
         StrategyKind::SharedSlots => slots::propose_shared(member, ctx, rng).map(one),
-        StrategyKind::Rescale => rescale::propose(member, ctx, rng).map(many),
+        StrategyKind::Rescale => rescale::propose(member, ctx).map(one),
     };
     proposed.unwrap_or_default()
 }
@@ -1368,6 +1369,66 @@ mod tests {
     }
 
     #[test]
+    fn prune_removes_a_term_with_very_small_values() {
+        let table = table_of_vectors(|a, b, _| 2.0 * a[0] + b[0] + 30.0);
+        let text = "y = 2 * ax + bx + 30 + 1/10000000 * (ay * by)";
+        let (member, results) = run(StrategyKind::Prune, &table, text, &[], 0..1);
+        assert!(
+            results.iter().any(|r| {
+                r.candidate().node_count() + 6 <= member.candidate().node_count()
+                    && r.loss().total() < 1e-9
+            }),
+            "{results:?}"
+        );
+    }
+
+    #[test]
+    fn prune_keeps_a_term_with_small_values_that_the_data_needs() {
+        // The term is small next to the offset, but it is the only part
+        // that changes.
+        let table = table_of_vectors(|a, _, _| 10000.0 + a[0]);
+        let text = "y = 10000 + ax";
+        let (member, results) = run(StrategyKind::Prune, &table, text, &[], 0..1);
+        // One result has no term with `ax`, and its loss is 1.
+        assert!(!results.is_empty());
+        assert!(
+            results.iter().all(|r| r.score() > member.score()),
+            "{results:?}"
+        );
+    }
+
+    #[test]
+    fn prune_replaces_an_embedding_of_embeddings_of_almost_equal_constants() {
+        let names = ["H", "C", "O"];
+        let rows: String = (0..36_usize)
+            .map(|i| {
+                let x = (i % 5) as f64 - 2.0;
+                format!(
+                    "{x},{},{},{}\n",
+                    names[i % 3],
+                    names[(i / 3) % 3],
+                    200.0 * x
+                )
+            })
+            .collect();
+        let options = CsvOptions {
+            outputs: vec!["y".to_string()],
+            ..CsvOptions::default()
+        };
+        let table = read_csv(format!("x,type1,type2,y\n{rows}").as_bytes(), &options).unwrap();
+        let text = "y = type1[H: type2[H: 201, C: 199, O: 200], \
+                    C: type2[H: 198, C: 202, O: 200], O: 203] * x";
+        let (member, results) = run(StrategyKind::Prune, &table, text, &[], 0..1);
+        assert!(has_embedding(member.candidate()));
+        assert!(
+            results
+                .iter()
+                .any(|r| !has_embedding(r.candidate()) && r.loss().total() < 1e-9),
+            "{results:?}"
+        );
+    }
+
+    #[test]
     fn prune_keeps_an_embedding_of_different_constants() {
         let table = table_of_vectors(|a, b, kind| [1.0, 2.0, 3.0][kind] * a[0] + b[0]);
         let (_, results) = run(
@@ -1430,6 +1491,61 @@ mod tests {
             results.iter().any(|r| {
                 r.candidate().node_count() < member.candidate().node_count()
                     && r.loss().total() < 1e-9
+            }),
+            "{results:?}"
+        );
+    }
+
+    #[test]
+    fn rescale_removes_a_factor_that_a_trunk_expression_and_its_uses_share() {
+        let table = table_of(|x, z| (8.0 * z + 20.0) * (x + 2.0 * z));
+        [
+            // The two uses have different factors.
+            "t0 = 4 * x + 8 * z\ny = 2 * (t0 * z) + 5 * t0",
+            "t0 = (x + 2 * z) * 4\ny = 2 * (t0 * z) + 5 * t0",
+        ]
+        .into_iter()
+        .for_each(|text| {
+            let (member, results) = run(StrategyKind::Rescale, &table, text, &[], 0..1);
+            assert!(member.loss().total() < 1e-9, "{}", member.loss().total());
+            assert!(
+                results.iter().any(|r| {
+                    r.candidate().node_count() < member.candidate().node_count()
+                        && r.loss().total() < 1e-9
+                }),
+                "{text}: {results:?}"
+            );
+        });
+    }
+
+    #[test]
+    fn rescale_moves_a_constant_term_of_a_piecewise_trunk_expression() {
+        let table = table_of(|x, z| if x < 1.0 { 3.0 * x + 1.0 } else { 2.0 * x } * z);
+        let text = "t0 = {3 * x + 51 if x < 1; otherwise 2 * x + 50}\ny = (t0 - 50) * z";
+        let (member, results) = run(StrategyKind::Rescale, &table, text, &[], 0..1);
+        assert!(member.loss().total() < 1e-9, "{}", member.loss().total());
+        assert!(
+            results.iter().any(|r| {
+                r.candidate().node_count() + 4 <= member.candidate().node_count()
+                    && r.loss().total() < 1e-9
+            }),
+            "{results:?}"
+        );
+    }
+
+    #[test]
+    fn rescale_changes_each_trunk_expression_in_one_use() {
+        let table = table_of(|x, z| (3.0 * x + 1.0) * z + x);
+        let text = "t0 = 3 * x + 51\nt1 = x + 70\ny = (t0 - 50) * z + t1 - 70";
+        let (_, results) = run(StrategyKind::Rescale, &table, text, &[], 0..1);
+        assert!(
+            results.iter().any(|r| {
+                r.candidate().trunk().iter().all(|node| {
+                    node.iter().all(|n| {
+                        n.as_const()
+                            .is_none_or(|c| c.value().to_f64().is_some_and(|v| v.abs() < 10.0))
+                    })
+                }) && r.loss().total() < 1e-9
             }),
             "{results:?}"
         );

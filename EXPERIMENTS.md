@@ -1377,6 +1377,36 @@ loss is the loss on the test frames, so 1 is the loss of the mean.
   (`N: el[C: -1.38e-5 * t0 * t1 + 24.1, ...]`) stays. Each node of such
   an entry already counts in the score, and minicas moves a term out
   only if each entry has it.
+- **More cases for `Prune` and `Rescale`** (with minicas 0.16). A model
+  of a later run on the molecule tables still had embeddings with
+  entries that differ by 1% to 6%, terms with a coefficient near 1e-7, a
+  constant term in a slot sum, and a scale that a slot sum and several
+  uses with different factors shared. The first version of the two
+  strategies missed these cases:
+  - `Rescale` changed one random trunk expression in a use, so the best
+    member got the correct one about one time in 300 rounds. It now goes
+    through each trunk expression.
+  - `Rescale` moved only a power of 10, and only for a constant above
+    10 000. It now also tries the factors that remove one constant
+    (`exact_factors`).
+  - The constant term of a piecewise trunk expression did not move.
+  - `Prune` replaced an embedding only if each entry was a constant, and
+    not an embedding of embeddings. It replaced all such embeddings of
+    an expression in one candidate, so one embedding that the data needs
+    kept the others.
+  - No strategy removed a term with very small values. `Prune` now makes
+    a candidate without each term below 0.001 of its sum.
+
+  Each case has a test on a synthetic model. The limit of 10% for the
+  spread of an embedding did not change: entries that differ by 1% to
+  6% are below it. If such an embedding stays, the score keeps it. A
+  constant has 3 nodes fewer, and for a model with 500 nodes these allow
+  an increase of the loss by about 0.6% only.
+  The problem suite, 8 seeds, 60 rounds: 1498 of 1616 runs before and
+  1508 after, and the sum of the times is 2138 s and 2097 s. 19 problems
+  change by 1 to 5 runs. The largest are `nesting_of_depth_5` 0 to 5,
+  `soft_pair_potential` 2 to 6 and `condition_with_a_limited_ratio` 8 to
+  6. No other seeds were run, so the difference can be noise.
 - **More molecules and two families of methods** (`md_local.py` with
   `MOLECULE,SOURCE=PATH` inputs). The files come from the sGDML site
   (`quantum-machine.org/gdml`), all with forces in kcal/mol/Å and only
