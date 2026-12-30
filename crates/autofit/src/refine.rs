@@ -44,7 +44,8 @@ pub struct RefineArgs {
     #[arg(long, value_name = "STEMS", value_delimiter = ',')]
     slots: Vec<String>,
     /// The number of members of the population. The population starts
-    /// with the model and keeps the new models
+    /// with the model and random edits of it, up to half this number,
+    /// and keeps the new models
     #[arg(short = 'n', long, default_value_t = 50)]
     population: usize,
     /// The score penalty for each node of a model, as a part of the

@@ -857,7 +857,11 @@ autofit completions <shell>
 - A checkpoint has the options that affect the search as `# key = value`
   comment lines, the round number, then each member in the model text
   format. `--resume` folds the constants of each member and evaluates
-  it, and does not run `finish`, so the members do not change. The file
+  it, and does not run `finish`, so the members do not change. If the
+  population then has fewer members than half its capacity, random edits
+  of the members fill it to half its capacity, as at the start of a new
+  search. A round has one job for each member, so without this step a
+  search from one model can only double its population in each round. The file
   is written to a temporary file and renamed. A checkpoint does not have
   the stems, so `--resume` needs the same `--slots`.
 - Errors print the `source()` chain to stderr and give a failure exit code.
@@ -879,7 +883,8 @@ autofit refine <model.txt> <table.csv> -s <kind>[=<w>]... [options]
 
 The command starts a search from one model (`Checkpoint::of_candidate`,
 `Search::resume`), so the model gets no fit and no simplification at the
-start. The weights of the strategies that are not selected are 0. The
+start. Random edits of the model fill the population to half its
+capacity before the first round (see `--resume`). The weights of the strategies that are not selected are 0. The
 limit of the nodes is constant (`NodeGrowth::Constant`) and not below the
 size of the model, and `max_trunk` is not below its trunk, so a change of
 a large model is not discarded. The output columns of the table are the

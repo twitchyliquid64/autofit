@@ -265,8 +265,11 @@ impl Search {
     /// candidate on the table, with the threads of the search. It does not
     /// simplify the candidate or fit its constants again. A candidate that is not valid on the table is not
     /// a member. If the checkpoint has more candidates than the capacity,
-    /// the rules of the insertion select the members. The next round has
-    /// the number after the round of the checkpoint.
+    /// the rules of the insertion select the members. If the population
+    /// then has fewer members than half its capacity, random edits of the
+    /// members fill it to half its capacity, as [`Search::new`] does with
+    /// the seeds. The next round has the number after the round of the
+    /// checkpoint.
     ///
     /// # Errors
     ///
@@ -312,7 +315,29 @@ impl Search {
             search.population.insert(scored);
         });
         search.round = checkpoint.round();
-        search.check_not_empty()
+        let search = search.check_not_empty()?;
+        Ok(search.filled())
+    }
+
+    /// Returns the search with its population filled to half its
+    /// capacity with random edits of the members, as
+    /// [`Search::new`] fills it with random edits of the seeds. A
+    /// population with at least half its capacity does not change and
+    /// uses no random number.
+    ///
+    /// Without this step, a search that continues from one model has one
+    /// job in its first round, and the population can only double in each
+    /// round.
+    fn filled(mut self) -> Self {
+        let starts: Vec<Candidate> = self
+            .population
+            .members()
+            .iter()
+            .map(|member| member.candidate().clone())
+            .collect();
+        let mut rng = initial_rng(self.options.seed);
+        self.fill(&starts, &mut rng);
+        self
     }
 
     /// Returns a search with an empty population.
@@ -430,6 +455,26 @@ impl Search {
                 self.population.insert(scored);
             });
         let mut rng = initial_rng(self.options.seed);
+        self.fill(&seeds, &mut rng);
+        let scanned = strategy::scan(&self.evaluation, SCANNED_SHAPES, &mut rng);
+        self.finish_all(&scanned)
+            .into_iter()
+            .flatten()
+            .for_each(|scored| {
+                self.population.insert(scored);
+            });
+    }
+
+    /// Fills the population to half its capacity with random edits of the
+    /// start candidates, with at most 10 times the capacity attempts.
+    /// Each attempt makes 3 random edits of one random start candidate
+    /// and runs the post-processing on the result.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `starts` is empty and the population is below half its
+    /// capacity.
+    fn fill(&mut self, starts: &[Candidate], rng: &mut SearchRng) {
         let target = self.options.population.capacity.div_ceil(2);
         let mut attempts = 10 * self.options.population.capacity;
         // Side effects dominate: each batch changes the population and
@@ -444,8 +489,10 @@ impl Search {
             attempts -= count;
             let batch: Vec<Candidate> = (0..count)
                 .map(|_| {
-                    let start = seeds.choose(&mut rng).expect("there is at least one seed");
-                    self.mutate_times(&mut rng, start, 3)
+                    let start = starts
+                        .choose(rng)
+                        .expect("there is at least one start candidate");
+                    self.mutate_times(rng, start, 3)
                 })
                 .collect();
             self.finish_all(&batch)
@@ -455,13 +502,6 @@ impl Search {
                     self.population.insert(scored);
                 });
         }
-        let scanned = strategy::scan(&self.evaluation, SCANNED_SHAPES, &mut rng);
-        self.finish_all(&scanned)
-            .into_iter()
-            .flatten()
-            .for_each(|scored| {
-                self.population.insert(scored);
-            });
     }
 
     /// Returns the candidate after `count` random edits, each of a random

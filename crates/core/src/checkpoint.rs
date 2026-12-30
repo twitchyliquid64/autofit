@@ -254,6 +254,28 @@ mod tests {
     }
 
     #[test]
+    fn resume_from_one_model_fills_the_population_with_edits_of_the_model() {
+        let table = table();
+        let objective = || Box::new(NodeCountPenalty::default());
+        let candidate = Candidate::parse("y = x * x + 1", &table).unwrap();
+        let checkpoint = Checkpoint::of_candidate(candidate.clone());
+        let models = || -> Vec<String> {
+            Search::resume(&table, objective(), options(), &checkpoint)
+                .unwrap()
+                .population()
+                .iter()
+                .map(|member| member.candidate().to_string())
+                .collect()
+        };
+        let first = models();
+        assert!(first.len() > 1, "{first:?}");
+        // The model is a member with no change.
+        assert!(first.contains(&candidate.to_string()), "{first:?}");
+        // The same seed gives the same members.
+        assert_eq!(first, models());
+    }
+
+    #[test]
     fn resume_gives_the_same_population_for_any_number_of_threads() {
         let table = table();
         let objective = || Box::new(NodeCountPenalty::default());
