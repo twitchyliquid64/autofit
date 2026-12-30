@@ -719,8 +719,9 @@ constant is the chain rule through the `t{i}` variables. The residuals of
 each output are scaled by `1 / sqrt(variance)`, and the squared residual
 of a row is multiplied by the weight of the row if the table has weights,
 so the objective is the loss of the candidate. Levenberg-Marquardt accumulates `J^T J` and `J^T r`
-row by row with `BlockEvaluator`, solves with a dense Cholesky
-factorization, and accepts a step only if the loss decreases. A parameter
+row by row with `BlockEvaluator`, solves with a Cholesky factorization
+that uses the zeros of the matrix (`solve_sparse_cholesky`, below), and
+accepts a step only if the loss decreases. A parameter
 with no effect gets a small term on the diagonal. There are no log-scale
 parameters.
 
@@ -736,8 +737,36 @@ of each expression that it uses. An expression of the slot level that a
 later expression uses also keeps the derivatives of each sample. The
 evaluator of the later expression gives the derivative with respect to
 each use (`BlockEvaluator::with_sensitivities`), and the chain rule gives
-the derivatives of the sample. A trunk expression that uses no other has
-only its own parameters, as before.
+the derivatives of the sample.
+
+The fit keeps only the derivatives that are not 0 (`Derivatives`): a
+list of the parameter and the derivative for each row or sample. A
+sample selects one entry of an embedding, so a row of a model with
+embeddings has a derivative for few of the parameters. The memory is in
+proportion to the number of these derivatives, and not to the number of
+rows times the number of parameters. The gradient of a residual is a
+list of the same kind (`Sparse`). If it has a value for at most a quarter
+of the parameters, the sums of `J^T J` and `J^T r` go over these
+parameters only, so the cost of a row is in proportion to the square of
+their number. The two loops give the same sums. `J^T J` has only the
+values up to the diagonal. For a table with chunks, the threads
+calculate one group of chunks at a time, with one chunk for each thread,
+and the sum is in the order of the chunks. The memory has the normal
+equations of one group, and the result does not depend on the number of
+threads.
+
+Two entries of an embedding over a category of the row, for two
+different variants, have no row in common, so their value in `J^T J` is
+0. `solve_sparse_cholesky` (`linalg.rs`) uses these zeros. For a matrix
+with 64 rows or more, it puts each group of connected parameters
+together and the dense parameters last (`sparse_order`): two parameters
+are connected if their value in the matrix is not 0, and a parameter
+with a value for more than a quarter of the parameters is dense. The
+factor of each row then starts at its first value that is not 0
+(`envelope_cholesky`), so the cost is the sum of the costs of the groups
+plus that of the dense rows, and not the cube of the number of
+parameters. A matrix with no zeros has the same cost as before, and a
+matrix with fewer than 64 rows has the same solution to the last bit.
 
 ## 7. The search (`search.rs`)
 
@@ -1000,38 +1029,45 @@ outputs of the model.
   - The identity inlines a slot sum into the outputs, as it inlines each
     trunk expression. The key and the signature do not show that the part
     is a sum over the slots.
-- The fit of a model with many constants (not started, not measured).
-  The fit is Levenberg-Marquardt with a dense `J^T J`. With `P` constants
-  and `N` samples, one iteration has a time in proportion to `N * P^2`
-  and a solution in proportion to `P^3`. The joint fit also keeps the
-  derivatives of each trunk expression for each row, and for each sample
-  of an expression of the slot level, so its memory is in proportion to
-  `N * P`. An embedding over `el0` and `el` on the `md_all_k16` table has
-  about 160 entries for each coefficient, so a model reaches some hundred
-  to a thousand constants. This is the probable cause of the peaks of
-  250 GB on the large tables. For a model with tens to a few hundred
-  constants, Levenberg-Marquardt needs fewer steps than a gradient
-  descent and accepts constants of very different magnitudes, so it
-  stays the fit for these models. The steps, in order:
-  1. Measure first, on a run of the `md_all_k16` table: the number of
-     constants of each candidate, and the part of the time of a round
-     and of the peak of the memory that the joint fit has. The next
-     steps depend on these numbers.
-  2. Do not keep the derivatives of each sample. Add each sample to
-     `J^T J` and `J^T r` when it is calculated, also through the chain
-     rule of the trunk expressions. The memory is then in proportion to
-     `P^2`, and the result does not change.
-  3. Solve the linear constants exactly. Most entries of an embedding
-     are linear coefficients of the model. A linear least squares fit
-     gives them for fixed values of the other constants (variable
-     projection), and Levenberg-Marquardt fits only the other constants.
-     The system of the entries of an embedding is sparse, because one
-     sample uses one entry.
-  4. A fit of the first order on small batches of rows (for example
-     Adam) for a model with more constants than a limit, about 500 to
-     1000, or when `P^2` is too large. Its cost for one step is in
-     proportion to `N * P`. Choose it by the number of constants, not
-     with a probability: for a small model it is worse than
-     Levenberg-Marquardt. The last stage of the fit of a large table
-     already uses up to 8 subsamples with no row in common and 10
-     iterations on each, so this fit can replace that stage.
+- The fit of a model with many constants. The fit is Levenberg-Marquardt
+  on the normal equations. Done (section 6, the joint fit, and
+  `EXPERIMENTS.md`): the fit keeps only the derivatives that are not 0,
+  adds a row to `J^T J` over its parameters with a derivative, sums the
+  chunks in groups, and solves with a Cholesky factorization that uses
+  the zeros of the matrix. With `P` constants, `N` samples and `d`
+  constants with a derivative for one row, an iteration now has a time
+  in proportion to `N * d^2`, and the memory of the derivatives is in
+  proportion to `N * d`. Before, they were `N * d * P` and `N * P`. A fit
+  of 3744 constants in embeddings over `el0` and `el` takes 2 s on a
+  subsample of 4384 rows, and took 87 s. On the `md_all_k16.small` table,
+  the joint fit has 1% of the time of the first 12 rounds, before and
+  after. The steps that remain, with the reasons from these numbers:
+  1. Not measured: a long run on the full `md_all_k16` table with many
+     threads, where the peaks of 250 GB were seen. The derivatives of
+     the samples of a shared expression of the slot level were the
+     largest buffers of the fit (the number of samples of a chunk times
+     `P`, for each thread). They are now small. If the peak stays, the
+     next cause to check is the evaluators of a fit on all rows: each
+     has a copy of the columns of its chunk that the expression uses,
+     for each chunk, because a minicas `BlockEvaluator` owns its
+     columns. An evaluator that borrows the columns needs a change in
+     minicas. A run on the small table also has about 4 GB before
+     the first fit.
+  2. Not done: the derivatives of the trunk expressions still stay in
+     memory until the outputs of the chunk are calculated. A sum for
+     each sample at the time of its calculation needs the trunk
+     expressions and the outputs for the same block of rows, and a
+     `BlockEvaluator` runs all rows of its batch. With the short lists,
+     this memory is not a limit.
+  3. Not done: the exact solution of the linear constants (variable
+     projection). The fits of the search stop after 2 iterations in the
+     median and 15 at most with the usual limits, and the solution of
+     the normal equations is now 14% of the time of an iteration with
+     3744 constants. No measurement shows a gain to expect.
+  4. Not done: a fit of the first order (for example Adam) for a model
+     with very many constants. Its use is a matrix that is too large or
+     has too few zeros. `J^T J` has `P^2 / 2` values for each thread of
+     a group (56 MB for 3744 constants), and an embedding over a
+     category of the slot, or constants in each term, give a dense
+     matrix with a solution in proportion to `P^3`. Measure a model of
+     some thousand constants with a dense matrix before this step.

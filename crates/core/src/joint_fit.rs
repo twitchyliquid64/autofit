@@ -13,7 +13,7 @@ use rayon::prelude::*;
 
 use crate::candidate::{Candidate, trunk_name};
 use crate::evaluate::{Chunk, Evaluation, Level, trunk_levels, with_columns};
-use crate::linalg::solve_cholesky;
+use crate::linalg::solve_sparse_cholesky;
 
 /// The damping at the start of the fit.
 const INITIAL_DAMPING: f64 = 1e-3;
@@ -98,21 +98,102 @@ impl Part {
     }
 }
 
+/// A list of values for the parameters, most of which are 0. It gives the
+/// parameters with a value that was added, so the cost of a use is in
+/// proportion to their number and not to the number of parameters.
+struct Sparse {
+    /// The sum of the added values for each parameter.
+    values: Vec<f64>,
+    /// The parameters with an added value, in the order of the first
+    /// addition.
+    touched: Vec<usize>,
+    /// True for each parameter in `touched`.
+    present: Vec<bool>,
+}
+
+impl Sparse {
+    /// Returns the list for `count` parameters, with each value 0.
+    fn new(count: usize) -> Self {
+        Self {
+            values: vec![0.0; count],
+            touched: Vec::new(),
+            present: vec![false; count],
+        }
+    }
+
+    /// Adds the value to the value of the parameter.
+    #[inline]
+    fn add(&mut self, parameter: usize, value: f64) {
+        if !self.present[parameter] {
+            self.present[parameter] = true;
+            self.touched.push(parameter);
+        }
+        self.values[parameter] += value;
+    }
+
+    /// Returns each parameter with an added value, and its value.
+    fn items(&self) -> impl Iterator<Item = (usize, f64)> + '_ {
+        self.touched
+            .iter()
+            .map(|parameter| (*parameter, self.values[*parameter]))
+    }
+
+    /// Sets each value to 0.
+    fn clear(&mut self) {
+        self.touched.iter().for_each(|parameter| {
+            self.values[*parameter] = 0.0;
+            self.present[*parameter] = false;
+        });
+        self.touched.clear();
+    }
+}
+
+/// The derivatives of a list of values with respect to the parameters. A
+/// value depends on few of the parameters of a model with an embedding,
+/// so the list keeps only the derivatives that are not 0. The memory is
+/// in proportion to their number, not to the number of values times the
+/// number of parameters.
+#[derive(Default)]
+struct Derivatives {
+    /// The position in `items` of the first derivative of each value, and
+    /// the length of `items` as the last item.
+    starts: Vec<usize>,
+    /// The parameter and the derivative, value by value.
+    items: Vec<(usize, f64)>,
+}
+
+impl Derivatives {
+    /// Adds the derivatives of the next value.
+    fn push(&mut self, derivatives: &Sparse) {
+        if self.starts.is_empty() {
+            self.starts.push(0);
+        }
+        self.items.extend(derivatives.items());
+        self.starts.push(self.items.len());
+    }
+
+    /// Returns the parameters and the derivatives of the value at
+    /// `position`.
+    fn of(&self, position: usize) -> &[(usize, f64)] {
+        &self.items[self.starts[position]..self.starts[position + 1]]
+    }
+}
+
 /// Adds the derivatives with respect to the parameters of the part for the
-/// sample at `row` of the block to `out`, which has one item for each
-/// parameter of the part. `buffer` is a list that the function overwrites.
+/// sample at `row` of the block to `out`. `buffer` is a list that the
+/// function overwrites.
 fn add_derivatives(
     part: &Part,
     block: &Block<'_, f64>,
     row: usize,
     buffer: &mut Vec<(usize, f64)>,
-    out: &mut [f64],
+    out: &mut Sparse,
 ) {
     buffer.clear();
     block.derivatives(row, buffer);
     buffer.iter().for_each(|(position, derivative)| {
         if let Some(j) = part.parameter_of[*position] {
-            out[j] += derivative;
+            out.add(part.offset + j, *derivative);
         }
     });
 }
@@ -133,9 +214,8 @@ struct Evaluators<'p> {
 struct Linearisation {
     loss: f64,
     /// `J^T J`, row by row, where `J` is the derivative of the scaled
-    /// values with respect to the parameters. The matrix is symmetric. Only
-    /// the diagonal and the values below it are calculated, and the other
-    /// values are 0.
+    /// values with respect to the parameters. The matrix is symmetric, so
+    /// each row has only the values up to the diagonal.
     jtj: Vec<Vec<f64>>,
     /// `J^T r`, where `r` is the scaled residuals.
     jtr: Vec<f64>,
@@ -166,13 +246,12 @@ struct TrunkState {
     /// The value for each row of the table: the sum of the samples of the
     /// row.
     rows: Vec<f64>,
-    /// The derivatives of the value of each row with respect to the
-    /// parameters in the range of the expression, row by row. Empty after
-    /// a forward pass.
-    row_derivatives: Vec<f64>,
-    /// The derivatives of the value of each sample, sample by sample.
-    /// Empty if no later trunk expression uses the value of the sample.
-    sample_derivatives: Vec<f64>,
+    /// The derivatives of the value of each row. Empty after a forward
+    /// pass.
+    row_derivatives: Derivatives,
+    /// The derivatives of the value of each sample. Empty if no later
+    /// trunk expression uses the value of the sample.
+    sample_derivatives: Derivatives,
 }
 
 /// The data of the fit that does not change between iterations, for the
@@ -192,12 +271,6 @@ struct Problem<'a> {
     /// For each trunk expression, the earlier trunk expressions that it
     /// uses.
     trunk_uses: Vec<Vec<TrunkUse>>,
-    /// For each trunk expression, the range of the parameters that change
-    /// its value: its own parameters and the parameters of each trunk
-    /// expression that it uses, directly or through other expressions.
-    /// The trunk expressions are in order in the parameter vector, so the
-    /// range starts at the first parameter of the first such expression.
-    ranges: Vec<std::ops::Range<usize>>,
     /// True for a trunk expression of the slot level that a later trunk
     /// expression uses.
     used_by_trunk: Vec<bool>,
@@ -289,17 +362,6 @@ impl<'a> Problem<'a> {
                     .collect()
             })
             .collect();
-        let ranges = trunk.iter().zip(&trunk_uses).fold(
-            Vec::with_capacity(trunk.len()),
-            |mut ranges: Vec<std::ops::Range<usize>>, (part, used)| {
-                let start = used
-                    .iter()
-                    .map(|u| ranges[u.index].start)
-                    .fold(part.offset, usize::min);
-                ranges.push(start..part.offset + part.fittable.len());
-                ranges
-            },
-        );
         let used_by_trunk = (0..trunk.len())
             .map(|i| {
                 levels[i] == Level::Slot
@@ -315,7 +377,6 @@ impl<'a> Problem<'a> {
             trunk,
             levels,
             trunk_uses,
-            ranges,
             used_by_trunk,
             outputs,
             uses,
@@ -477,20 +538,16 @@ impl<'a> Problem<'a> {
         let rows = self.evaluation.inputs().sample_count();
         let backward = matches!(pass, Pass::Backward);
         let mut buffer = Vec::new();
+        let mut of_sample = Sparse::new(self.count);
+        let mut of_row = Sparse::new(self.count);
         let mut done: Vec<TrunkState> = Vec::with_capacity(self.trunk.len());
         for (i, (part, evaluator)) in self.trunk.iter().zip(evaluators).enumerate() {
             self.set_used(i, evaluator, &done);
-            let range = self.ranges[i].clone();
-            let width = if backward { range.len() } else { 0 };
-            let own = part.offset - range.start;
             let per_row = part.samples_per_row;
+            let keeps_samples = self.used_by_trunk[i];
             let mut samples = Vec::with_capacity(rows * per_row);
-            let mut row_derivatives = vec![0.0; rows * width];
-            let mut sample_derivatives = if self.used_by_trunk[i] {
-                vec![0.0; rows * per_row * width]
-            } else {
-                Vec::new()
-            };
+            let mut row_derivatives = Derivatives::default();
+            let mut sample_derivatives = Derivatives::default();
             evaluator
                 .run(&part.constants_with(parameters), pass, |block| {
                     if backward {
@@ -508,53 +565,49 @@ impl<'a> Problem<'a> {
                         for sample in 0..block.len() {
                             let position = block.first_sample() + sample;
                             let row = position / per_row;
-                            let of_row = &mut row_derivatives[row * width..(row + 1) * width];
                             // The derivatives of a sample go to the list of
                             // the samples if a later expression uses them,
                             // and directly to the sum of the row if not.
-                            let out = if self.used_by_trunk[i] {
-                                &mut sample_derivatives[position * width..(position + 1) * width]
+                            let out = if keeps_samples {
+                                &mut of_sample
                             } else {
-                                &mut *of_row
+                                &mut of_row
                             };
-                            add_derivatives(part, block, sample, &mut buffer, &mut out[own..]);
+                            add_derivatives(part, block, sample, &mut buffer, out);
                             self.trunk_uses[i]
                                 .iter()
                                 .zip(&uses)
                                 .for_each(|(used, columns)| {
                                     let through: f64 =
                                         columns.iter().map(|column| column[sample]).sum();
+                                    if through == 0.0 {
+                                        return;
+                                    }
                                     let state = &done[used.index];
-                                    let used_range = &self.ranges[used.index];
-                                    let used_width = used_range.len();
                                     // The derivatives of the used value for
                                     // this sample. A value of the row level
                                     // has the derivatives of its row.
                                     let derivatives = match self.levels[used.index] {
-                                        Level::Slot => {
-                                            &state.sample_derivatives
-                                                [position * used_width..(position + 1) * used_width]
-                                        }
-                                        Level::Row => {
-                                            &state.row_derivatives
-                                                [row * used_width..(row + 1) * used_width]
-                                        }
+                                        Level::Slot => state.sample_derivatives.of(position),
+                                        Level::Row => state.row_derivatives.of(row),
                                     };
-                                    out[used_range.start - range.start..]
-                                        .iter_mut()
-                                        .zip(derivatives)
-                                        .for_each(|(g, d)| *g += through * d);
+                                    derivatives.iter().for_each(|(parameter, d)| {
+                                        out.add(*parameter, through * d)
+                                    });
                                 });
                             // The derivative of a slot sum is the sum of
                             // the derivatives of the samples of the row.
-                            if self.used_by_trunk[i] {
-                                row_derivatives[row * width..(row + 1) * width]
-                                    .iter_mut()
-                                    .zip(
-                                        &sample_derivatives
-                                            [position * width..(position + 1) * width],
-                                    )
-                                    .for_each(|(sum, g)| *sum += g);
+                            if keeps_samples {
+                                sample_derivatives.push(&of_sample);
+                                of_sample
+                                    .items()
+                                    .for_each(|(parameter, g)| of_row.add(parameter, g));
+                                of_sample.clear();
+                            }
+                            // This sample is the last sample of its row.
+                            if (position + 1) % per_row == 0 {
+                                row_derivatives.push(&of_row);
+                                of_row.clear();
                             }
                         }
                     }
@@ -591,16 +644,11 @@ impl<'a> Problem<'a> {
     ) -> Option<Linearisation> {
         let mut buffer = Vec::new();
         let trunk = self.trunk_states(&mut evaluators.trunk, parameters, Pass::Backward)?;
-        let mut result = Linearisation {
-            loss: 0.0,
-            jtj: vec![vec![0.0; self.count]; self.count],
-            jtr: vec![0.0; self.count],
-        };
-        let mut gradient = vec![0.0; self.count];
+        let mut result = Linearisation::empty(self.count);
+        let mut gradient = Sparse::new(self.count);
         for (k, (part, evaluator)) in self.outputs.iter().zip(&mut evaluators.outputs).enumerate() {
             self.set_trunk(k, evaluator, trunk.iter().map(|state| &state.rows[..]));
             let scale = self.scale(k);
-            let own = part.offset..part.offset + part.fittable.len();
             evaluator
                 .run(&part.constants_with(parameters), Pass::Backward, |block| {
                     // The derivatives with respect to each use of each trunk
@@ -617,33 +665,26 @@ impl<'a> Problem<'a> {
                     for row in 0..block.len() {
                         // The loss is not a number if a row has no value.
                         let residual = block.residual(row).unwrap_or(f64::NAN);
-                        let scale = self.row_scale(scale, block.first_sample() + row);
-                        gradient.fill(0.0);
-                        add_derivatives(part, block, row, &mut buffer, &mut gradient[own.clone()]);
-                        uses.iter().zip(&self.ranges).zip(&trunk).for_each(
-                            |((columns, range), state)| {
-                                if columns.is_empty() {
-                                    return;
-                                }
-                                let through: f64 = columns.iter().map(|column| column[row]).sum();
-                                let width = range.len();
-                                let start = (block.first_sample() + row) * width;
-                                gradient[range.clone()]
-                                    .iter_mut()
-                                    .zip(&state.row_derivatives[start..start + width])
-                                    .for_each(|(g, d)| *g += through * d);
-                            },
-                        );
-                        result.loss += scale * residual * residual;
-                        gradient.iter().enumerate().for_each(|(a, ga)| {
-                            if *ga != 0.0 {
-                                result.jtr[a] += scale * ga * residual;
-                                result.jtj[a]
-                                    .iter_mut()
-                                    .zip(&gradient[..=a])
-                                    .for_each(|(cell, gb)| *cell += scale * ga * gb);
+                        let position = block.first_sample() + row;
+                        let scale = self.row_scale(scale, position);
+                        add_derivatives(part, block, row, &mut buffer, &mut gradient);
+                        uses.iter().zip(&trunk).for_each(|(columns, state)| {
+                            if columns.is_empty() {
+                                return;
                             }
+                            let through: f64 = columns.iter().map(|column| column[row]).sum();
+                            if through == 0.0 {
+                                return;
+                            }
+                            state
+                                .row_derivatives
+                                .of(position)
+                                .iter()
+                                .for_each(|(parameter, d)| gradient.add(*parameter, through * d));
                         });
+                        result.loss += scale * residual * residual;
+                        result.add_row(&mut gradient, scale, residual);
+                        gradient.clear();
                     }
                 })
                 .expect("the part has a value for each constant");
@@ -702,7 +743,63 @@ impl<'a> Problem<'a> {
     }
 }
 
+/// A row whose gradient has a value that is not 0 for at most one
+/// parameter of this number uses the loop over those parameters in
+/// [`Linearisation::add_row`].
+const SPARSE_RATIO: usize = 4;
+
 impl Linearisation {
+    /// Returns the normal equations of no rows for `count` parameters.
+    fn empty(count: usize) -> Self {
+        Self {
+            loss: 0.0,
+            jtj: (1..=count).map(|length| vec![0.0; length]).collect(),
+            jtr: vec![0.0; count],
+        }
+    }
+
+    /// Adds one row of `J` to the normal equations. `gradient` has the
+    /// derivatives of the value of the row with respect to the parameters,
+    /// `scale` is the factor of the squared residual in the loss, and
+    /// `residual` is the residual of the row. The function changes the
+    /// order of `gradient.touched`.
+    ///
+    /// The two loops give the same sums. The loop over the parameters with
+    /// a derivative has a cost in proportion to the square of their
+    /// number. The loop over all parameters has a cost in proportion to
+    /// their number times the number of all parameters, with vector
+    /// instructions.
+    fn add_row(&mut self, gradient: &mut Sparse, scale: f64, residual: f64) {
+        let count = self.jtr.len();
+        if gradient.touched.len() * SPARSE_RATIO <= count {
+            // In increasing order, the parameters before `a` in the list
+            // are the columns of row `a` up to the diagonal.
+            gradient.touched.sort_unstable();
+            let values = &gradient.values;
+            gradient.touched.iter().enumerate().for_each(|(i, a)| {
+                let ga = values[*a];
+                if ga != 0.0 {
+                    self.jtr[*a] += scale * ga * residual;
+                    let cells = &mut self.jtj[*a];
+                    gradient.touched[..=i]
+                        .iter()
+                        .for_each(|b| cells[*b] += scale * ga * values[*b]);
+                }
+            });
+        } else {
+            let values = &gradient.values;
+            values.iter().enumerate().for_each(|(a, ga)| {
+                if *ga != 0.0 {
+                    self.jtr[a] += scale * ga * residual;
+                    self.jtj[a]
+                        .iter_mut()
+                        .zip(&values[..=a])
+                        .for_each(|(cell, gb)| *cell += scale * ga * gb);
+                }
+            });
+        }
+    }
+
     /// Returns the sum of two linearisations of problems with the same
     /// parameters and different rows.
     fn plus(mut self, other: &Self) -> Self {
@@ -735,16 +832,40 @@ fn linearise_all(
     if let ([problem], [evaluators]) = (problems, &mut *evaluators) {
         return problem.linearise(evaluators, parameters);
     }
-    let parts: Vec<Option<Linearisation>> = problems
-        .par_iter()
-        .zip(evaluators.par_iter_mut())
-        .map(|(problem, evaluators)| problem.linearise(evaluators, parameters))
-        .collect();
-    parts
-        .into_iter()
-        .collect::<Option<Vec<_>>>()?
-        .into_iter()
-        .reduce(|sum, part| sum.plus(&part))
+    let group = rayon::current_num_threads().max(1);
+    linearise_groups(problems, evaluators, parameters, group)
+}
+
+/// Returns the result of [`linearise_all`]. The threads calculate `group`
+/// problems at a time, so the memory has the normal equations of one
+/// group and not of each problem. The result does not depend on `group`.
+fn linearise_groups(
+    problems: &[Problem<'_>],
+    evaluators: &mut [Evaluators<'_>],
+    parameters: &[f64],
+    group: usize,
+) -> Option<Linearisation> {
+    problems
+        .chunks(group)
+        .zip(evaluators.chunks_mut(group))
+        .try_fold(
+            None,
+            |sum: Option<Linearisation>, (problems, evaluators)| {
+                let parts: Vec<Option<Linearisation>> = problems
+                    .par_iter()
+                    .zip(evaluators.par_iter_mut())
+                    .map(|(problem, evaluators)| problem.linearise(evaluators, parameters))
+                    .collect();
+                parts.into_iter().try_fold(sum, |sum, part| {
+                    let part = part?;
+                    Some(Some(match sum {
+                        Some(sum) => sum.plus(&part),
+                        None => part,
+                    }))
+                })
+            },
+        )
+        .flatten()
         .filter(|sum| sum.loss.is_finite())
 }
 
@@ -792,7 +913,7 @@ fn step(linearisation: &Linearisation, damping: f64) -> Option<Vec<f64>> {
             row
         })
         .collect();
-    solve_cholesky(&damped, &linearisation.jtr)
+    solve_sparse_cholesky(&damped, &linearisation.jtr)
 }
 
 /// Returns the candidate with all constants of the trunk expressions and
@@ -899,6 +1020,33 @@ mod tests {
                 .linearise(&mut evaluators, &parameters)
                 .map(|l| l.loss)
         );
+    }
+
+    #[test]
+    fn a_row_with_few_or_many_derivatives_gives_the_same_normal_equations() {
+        let count = 12;
+        // 2 parameters use the loop over the parameters with a derivative,
+        // and 8 parameters use the loop over all parameters.
+        for touched in [vec![7, 2], vec![9, 0, 4, 11, 3, 6, 1, 8]] {
+            let mut gradient = Sparse::new(count);
+            touched
+                .iter()
+                .for_each(|parameter| gradient.add(*parameter, 0.5 + *parameter as f64));
+            // A second value for one parameter adds to the first value.
+            gradient.add(touched[0], 0.25);
+            let expected = gradient.values.clone();
+            let mut found = Linearisation::empty(count);
+            found.add_row(&mut gradient, 2.0, 3.0);
+            (0..count).for_each(|a| {
+                assert_eq!(found.jtr[a], 2.0 * expected[a] * 3.0);
+                (0..=a).for_each(|b| {
+                    assert_eq!(found.jtj[a][b], 2.0 * expected[a] * expected[b]);
+                });
+            });
+            gradient.clear();
+            assert!(gradient.values.iter().all(|value| *value == 0.0));
+            assert!(gradient.touched.is_empty());
+        }
     }
 
     #[test]
@@ -1071,6 +1219,11 @@ mod tests {
         let mut evaluators: Vec<Evaluators<'_>> =
             problems.iter().map(Problem::evaluators).collect();
         let found = linearise_all(&problems, &mut evaluators, &parameters).unwrap();
+        // Groups of 3 chunks give the same sums as one group.
+        let grouped = linearise_groups(&problems, &mut evaluators, &parameters, 3).unwrap();
+        assert_eq!(grouped.loss, found.loss);
+        assert_eq!(grouped.jtr, found.jtr);
+        assert_eq!(grouped.jtj, found.jtj);
         let close = |a: f64, b: f64| (a - b).abs() <= 1e-12 * b.abs().max(1.0);
         assert!(close(found.loss, expected.loss));
         assert!(close(

@@ -2067,3 +2067,71 @@ loss is the loss on the test frames, so 1 is the loss of the mean.
     cause: a model can have a very large error for a few test rows (see
     the fit of a large table on a subsample, above). No gain is shown,
     so the change is dropped. The cost of a round does not change.
+- **The joint fit of a model with many constants: only the derivatives
+  that are not 0, and a solver that uses the zeros of `J^T J`.**
+  - The measurement before the change. `md_all_k16.small.train.csv`,
+    the default penalty, `-n 50`, seed 0, 12 rounds, 8 threads, with a
+    temporary counter in the fit. 697 joint fits and 1583 fits of a
+    model with no trunk, each on the subsample of 4384 rows: the 12
+    rounds have no fit on all rows. The joint fits have 222 constants in
+    the median, 318 at the 90th percentile and 554 at most, 2 iterations
+    in the median and 15 at most. The joint fits take 33 s and the other
+    fits 1 s, of 3370 s of CPU time: 1%. The peak of the memory is
+    8.0 GB. The largest buffers of one fit have 216 MB, for 330 constants:
+    most of it is the derivatives of each sample of a shared expression
+    of the slot level (4384 rows times 17 times the constants). `J^T J` has 2.5 MB
+    at most. A chunk of a fit on all rows has 8192 rows, so this buffer
+    has 1.1 GB for 1000 constants, for each thread and each such
+    expression. This is the probable cause of the peaks of 250 GB on a
+    computer with many threads.
+  - The changes. (1) A list of the parameter and the derivative for
+    each row and each sample, in place of one value for each parameter.
+    (2) The sums of `J^T J` and `J^T r` for a row go over the parameters
+    with a derivative, if they are at most a quarter of the parameters.
+    (3) `J^T J` has only the values up to the diagonal, and the chunks
+    of a fit on all rows are summed in groups of one chunk for each
+    thread. (4) The Cholesky factorization puts each group of connected
+    parameters together and does not calculate the values that are 0
+    (`solve_sparse_cholesky`). Changes 1 to 3 give the same models to
+    the last digit. Change 4 changes the last digits of a model with 64
+    constants or more.
+  - Three models with embeddings over `el0` and `el` (156 entries
+    each), `refine -s fit`, `-n 4`, seed 0, 3 rounds, 8 threads, each
+    fourth row of `md_all_k16.train.csv` (293 604 rows). Each fit is on
+    a subsample of 4384 rows. A: 3 slot sums with 2 embeddings each, 936
+    constants. B: one shared expression of the slot level with 2
+    embeddings that 3 slot sums use, 318 constants. C: 12 slot sums with
+    2 embeddings each, 3744 constants, on the small table, `-n 2`, 1
+    round. The time is that of one fit with the most iterations (7 for
+    A, 9 for B, 20 for C).
+
+    | Model | Before | Changes 1 to 3 | Each change | Solution of the equations, before and after change 4 |
+    |---|---|---|---|---|
+    | A, 940 constants | 0.95 s | 0.85 s | 0.22 s | 0.65 s, 0.012 s |
+    | B, 322 constants | 0.40 s | 0.16 s | 0.15 s | 0.03 s, 0.003 s |
+    | C, 3744 constants | 87.3 s | | 2.06 s | not measured, 0.28 s |
+
+    The run of model B has a peak of 11.3 GB before and 9.8 GB after,
+    and 6.3e11 instructions before and 5.0e11 after. The run of model C
+    has 1.95e12 instructions before and 3.05e11 after (276 s and 9 s).
+  - The search on the small table as in the first measurement, after
+    each change: the same loss (2.4514) and score after 12 rounds, and
+    the last digits of the model differ. 1.968e13 instructions against
+    1.989e13 before, peak memory 7.9 GB against 8.0 GB. The 697 joint
+    fits take 20 s against 33 s, with other programs on the computer
+    during the second run.
+  - The synthetic problems, 3 seeds, 40 rounds, each problem: 547 of
+    606 before and after, with the same loss and the same number of
+    rounds for each problem. The models there have fewer than 64
+    constants, and `solve_sparse_cholesky` uses `solve_cholesky` for
+    them. The cost is larger for these small models, because a list
+    costs more than one value for each parameter: `nesting`, 3 seeds,
+    40 rounds, 2.544e12 instructions against 2.494e12 before (2%).
+  - Result: the changes stay. The remaining steps of the plan (the sum
+    for each sample at the time of its calculation, variable
+    projection, a fit of the first order) are not done: with these
+    numbers the fit is not a limit of time or memory for a model of
+    some thousand constants in embeddings over `el0` and `el`. Not
+    measured: a fit on all rows of the full table, a long run on a
+    computer with many threads, and a model of some thousand constants
+    with a dense `J^T J`.
