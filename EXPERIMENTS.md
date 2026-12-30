@@ -2040,3 +2040,30 @@ loss is the loss on the test frames, so 1 is the loss of the mean.
     0.001. The small penalty loses 3% of the runs.
   - Not tested: the size and the test loss of the models of a long run
     on a large table with 0.001 against 0.0005 and 0.002.
+- **The weight of `Slots` and `SharedSlots`, and the subsamples with
+  more rows of a rare category.** k16, the default penalty 0.001,
+  `-n 50`, seed 0, 12 rounds, 6 threads, the three versions at the same
+  time. The test loss is that of `md_all_k16.test.csv`. One seed.
+
+  | Version | Loss | Nodes | Test loss of `f1`, `f2`, `f3` | Instructions | Slot sums inserted |
+  |---|---|---|---|---|---|
+  | Before (weights 1) | 2.734 | 30 | 0.721, 1.001, 1.000 | 8.3e12 | 4 |
+  | Weights 4 (`--weight slots=4 --weight shared-slots=4`) | 2.451 | 40 | 0.528, 0.918, 1.002 | 19.9e12 | 16 |
+  | Weights 1, rows of rare categories in the subsamples | 2.641 | 46 | 1.265, 0.917, 1.001 | 8.4e12 | 5 |
+
+  - Weights 4: the loss is 2.451 after 6 rounds, about 10e12
+    instructions, and the version before has 2.734 after 12 rounds and
+    8.3e12. The test loss agrees with the loss. The 12 rounds cost 2.4
+    times the instructions, because a job of the two strategies fits
+    each shape. Result: the default weights are 4. One seed and 12
+    rounds: confirm on a long run.
+  - A check on the small table of the test
+    `finds_a_slot_expression_that_two_outputs_share`, seeds 1 to 10, 30
+    rounds: 10 of 10 with the weights 1 and 1 (`Slots`, `SharedSlots`),
+    10 with 2 and 2, 9 with 4 and 4, 9 with 2 and 4, 8 with 4 and 1.
+  - The rows of rare categories: the loss is lower by 0.09, and the
+    test loss of `f1` is 1.265, above the loss of a constant. The sum of
+    the test losses is 3.18 against 2.72. One seed does not show the
+    cause: a model can have a very large error for a few test rows (see
+    the fit of a large table on a subsample, above). No gain is shown,
+    so the change is dropped. The cost of a round does not change.

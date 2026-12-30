@@ -929,7 +929,7 @@ mod tests {
         // fa is the sum of g * ux and fb is the sum of g * uy, with
         // g = a[el] * (r - 1).
         let table = crate::table::shared_slot_table(120);
-        let mut options = SearchOptions {
+        let options = SearchOptions {
             population: PopulationOptions {
                 capacity: 40,
                 ..PopulationOptions::default()
@@ -937,7 +937,6 @@ mod tests {
             seed: 1,
             ..SearchOptions::default()
         };
-        options.strategy.weights.set(StrategyKind::SharedSlots, 1.0);
         let mut search =
             Search::new(&table, Box::new(NodeCountPenalty::default()), options).unwrap();
         (0..30).for_each(|_| {

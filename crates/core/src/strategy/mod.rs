@@ -201,10 +201,11 @@ impl StrategyKind {
             Self::Reuse => 0.5,
             // The strategy applies only to a table with points.
             Self::Geometry => 0.5,
-            // The strategy applies only to a table with slots.
-            Self::Slots => 1.0,
-            // The strategy applies only to a table with slots.
-            Self::SharedSlots => 1.0,
+            // The two strategies apply only to a table with slots. A slot
+            // sum is the first term of a model for such a table, and with
+            // the weight 1 a round of 50 jobs has only 1 to 4 jobs of the
+            // two strategies.
+            Self::Slots | Self::SharedSlots => 4.0,
             // With a larger weight, approximations with two pieces can fill
             // the population.
             Self::Pieces => 0.2,
