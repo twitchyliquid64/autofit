@@ -360,6 +360,10 @@ impl Search {
             // same strategies as it did before the strategy existed.
             options.strategy.weights.set(StrategyKind::Slots, 0.0);
             options.strategy.weights.set(StrategyKind::SharedSlots, 0.0);
+            options
+                .strategy
+                .weights
+                .set(StrategyKind::SlotProducts, 0.0);
         }
         if !options.strategy.weights.is_valid() {
             return Err(SearchError::InvalidWeights);

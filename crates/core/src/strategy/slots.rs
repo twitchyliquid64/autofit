@@ -135,18 +135,18 @@ impl Form {
 }
 
 /// The values of a real stem: for each slot, the value of each row.
-struct RealStem<'a> {
-    name: &'a str,
-    slots: Vec<&'a [f64]>,
+pub(super) struct RealStem<'a> {
+    pub(super) name: &'a str,
+    pub(super) slots: Vec<&'a [f64]>,
 }
 
 /// A category selector of the coefficients of a slot sum.
-struct Selector<'a> {
-    name: &'a str,
-    ty: &'a EnumTy,
+pub(super) struct Selector<'a> {
+    pub(super) name: &'a str,
+    pub(super) ty: &'a EnumTy,
     /// For each slot, the index of the variant of each row. A column of
     /// the row has the same indices for each slot.
-    slots: Vec<Vec<usize>>,
+    pub(super) slots: Vec<Vec<usize>>,
 }
 
 /// The form of a slot sum: `coefficients(selectors) applied to form(of) *
@@ -214,7 +214,10 @@ impl Shape<'_> {
 /// Returns an embedding over the selectors, outermost first, with the
 /// entry of `entry` for each group of variants. With no selector, the
 /// result is the entry of group 0.
-fn embedding(selectors: &[&Selector<'_>], entry: &dyn Fn(usize) -> Node) -> Option<Node> {
+pub(super) fn embedding(
+    selectors: &[&Selector<'_>],
+    entry: &dyn Fn(usize) -> Node,
+) -> Option<Node> {
     let Some((first, inner)) = selectors.split_first() else {
         return Some(entry(0));
     };
@@ -269,7 +272,7 @@ fn fit(features: &[Vec<f64>], targets: &[f64], squares: f64) -> Option<(Vec<f64>
 }
 
 /// Returns the real stems of the table.
-fn real_stems(table: &Table) -> Vec<RealStem<'_>> {
+pub(super) fn real_stems(table: &Table) -> Vec<RealStem<'_>> {
     table
         .stems()
         .iter()
@@ -313,7 +316,7 @@ fn stem_selector<'a>(table: &'a Table, stem: &'a Stem) -> Option<Selector<'a>> {
 
 /// Returns the selector of each category column of the table that is not a
 /// slot column.
-fn row_selectors(table: &Table) -> Vec<Selector<'_>> {
+pub(super) fn row_selectors(table: &Table) -> Vec<Selector<'_>> {
     let slots = table.slot_count().unwrap_or(0);
     table
         .inputs()
@@ -332,7 +335,7 @@ fn row_selectors(table: &Table) -> Vec<Selector<'_>> {
 }
 
 /// Returns true if no value of the stem is near zero.
-fn divisible(stem: &RealStem<'_>) -> bool {
+pub(super) fn divisible(stem: &RealStem<'_>) -> bool {
     stem.slots
         .iter()
         .all(|values| values.iter().all(|v| v.abs() > MIN_DIVISOR))
@@ -434,7 +437,7 @@ const MIN_GAIN_FRACTION: f64 = 0.25;
 /// removes only a small part, the weights of [`choice_weight`] are almost
 /// in proportion to the parts, and the many shapes that remove almost
 /// nothing get most of the choices together.
-fn choice_weights(gains: &[f64]) -> Vec<f64> {
+pub(super) fn choice_weights(gains: &[f64]) -> Vec<f64> {
     let largest = gains.iter().copied().fold(0.0, f64::max);
     gains
         .iter()

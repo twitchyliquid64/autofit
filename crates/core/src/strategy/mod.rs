@@ -26,6 +26,7 @@ mod shape;
 mod shapes;
 mod similar;
 mod site;
+mod slot_products;
 mod slots;
 mod snap;
 mod split;
@@ -117,6 +118,10 @@ pub enum StrategyKind {
     /// strategy applies only to a table with slots and two or more
     /// outputs.
     SharedSlots,
+    /// Add the product of two new slot sums to an output: a term that
+    /// depends on two slots of a row together. The strategy applies only
+    /// to a table with slots.
+    SlotProducts,
     /// Move a constant factor or a constant term between a trunk
     /// expression and its uses, to remove a constant or to make large
     /// constants smaller. The strategy applies only to a member with a
@@ -126,7 +131,7 @@ pub enum StrategyKind {
 
 impl StrategyKind {
     /// Every kind, in a fixed order.
-    pub const ALL: [StrategyKind; 22] = [
+    pub const ALL: [StrategyKind; 23] = [
         Self::Fit,
         Self::Thresholds,
         Self::Prune,
@@ -148,6 +153,7 @@ impl StrategyKind {
         Self::Geometry,
         Self::Slots,
         Self::SharedSlots,
+        Self::SlotProducts,
         Self::Rescale,
     ];
 
@@ -175,6 +181,7 @@ impl StrategyKind {
             Self::Geometry => "geometry",
             Self::Slots => "slots",
             Self::SharedSlots => "shared-slots",
+            Self::SlotProducts => "slot-products",
             Self::Rescale => "rescale",
         }
     }
@@ -206,6 +213,9 @@ impl StrategyKind {
             // the weight 1 a round of 50 jobs has only 1 to 4 jobs of the
             // two strategies.
             Self::Slots | Self::SharedSlots => 4.0,
+            // The strategy applies only to a table with slots. The weight
+            // is not tuned yet.
+            Self::SlotProducts => 2.0,
             // With a larger weight, approximations with two pieces can fill
             // the population.
             Self::Pieces => 0.2,
@@ -547,7 +557,7 @@ impl Offspring {
 /// the strategy does not apply to the member. `Mutation` and
 /// `Crossover` change a random output. `Mutation` can also change a
 /// trunk expression of the slot level. `Hoist`, `Share`, `Reuse`,
-/// `Geometry`, `Slots`, `SharedSlots` and `Rescale` change the trunk. Each other
+/// `Geometry`, `Slots`, `SharedSlots`, `SlotProducts` and `Rescale` change the trunk. Each other
 /// strategy changes a random output or a random trunk expression.
 ///
 /// A strategy returns `None` if it does not apply. A strategy that makes one
@@ -585,6 +595,9 @@ pub(crate) fn propose(
         StrategyKind::Geometry => geometry::propose(member, ctx, rng),
         StrategyKind::Slots => slots::propose(member, output(rng), ctx, rng).map(one),
         StrategyKind::SharedSlots => slots::propose_shared(member, ctx, rng).map(one),
+        StrategyKind::SlotProducts => {
+            slot_products::propose(member, output(rng), ctx, rng).map(one)
+        }
         StrategyKind::Rescale => rescale::propose(member, ctx).map(one),
     };
     proposed.unwrap_or_default()
