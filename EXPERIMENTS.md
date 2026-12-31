@@ -1667,9 +1667,9 @@ loss is the loss on the test frames, so 1 is the loss of the mean.
     smaller, so a part of the lower cost is not from the fit.
   - **Runs on the computer with many threads (a report from the user,
     2026-12-30).** Each pair of runs starts from the same checkpoint,
-    with the same build and seed, on the small table. The report gives
-    15 rounds for a pair, and it gives the second pair at round 59 of
-    60 for Levenberg-Marquardt. The values are the best loss.
+    with the same build and seed, for 15 more rounds on the small
+    table. The number of a round continues from the checkpoint, so the
+    second pair ends at round 60. The values are the best loss.
 
     | Start | Gradient descent | Levenberg-Marquardt |
     |---|---|---|
