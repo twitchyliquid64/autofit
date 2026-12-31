@@ -1093,7 +1093,9 @@ outputs of the model.
      the solution of the equations is 14% of an iteration with 3744
      constants).
   3. A fit of the first order is an option (`--fit-method gradient`,
-     section 6). The first test shows no gain (`EXPERIMENTS.md`): on
-     the k5 table it has 30% of the cost of a round and a higher loss
-     at the same cost. Next: a test on the k16 tables and on a model
-     with some thousand constants, and the time of the fit alone.
+     section 6). It does not replace Levenberg-Marquardt
+     (`EXPERIMENTS.md`): on the k5 table it has 30% of the cost of a
+     round and a higher loss at the same cost, and in a run of the user
+     on the computer with many threads its loss stayed at 1.90 while
+     Levenberg-Marquardt reached 1.61. Not tested: the gradient descent
+     as one more fit for a part of the candidates.

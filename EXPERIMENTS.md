@@ -1665,13 +1665,36 @@ loss is the loss on the test frames, so 1 is the loss of the mean.
     same cost the gradient descent is behind on this table (1.38
     against about 1.0). The models of the gradient descent are also
     smaller, so a part of the lower cost is not from the fit.
-  - Result: no gain is shown. One seed, and a table where the models
-    have some hundred constants. Not measured: the time of the fit
-    alone, the k16 tables, a model with some thousand constants (where
-    an iteration of Levenberg-Marquardt costs the most), more steps or
-    other learning rates, a step with momentum, and the gradient
-    descent for the stage on the subsample only with
-    Levenberg-Marquardt for the fit on all rows.
+  - **Runs on the computer with many threads (a report from the user,
+    2026-12-30).** Each pair of runs starts from the same checkpoint,
+    with the same build and seed, on the small table. The report gives
+    15 rounds for a pair, and it gives the second pair at round 59 of
+    60 for Levenberg-Marquardt. The values are the best loss.
+
+    | Start | Gradient descent | Levenberg-Marquardt |
+    |---|---|---|
+    | Seed 3, the population of a search on the small table (2.010) | 1.940 (holdout 1.902) | 1.968 (holdout 1.930) |
+    | `s4`, the population of a search on the full table | 1.897 (holdout 1.943) | 1.612 after round 59 |
+
+    The gain of 1.5% in the first pair is in the range of the
+    difference between two runs that diverge. In the second pair,
+    Levenberg-Marquardt decreased the loss in large steps (1.92, 1.86,
+    1.76, 1.65, 1.61), and the gradient descent stayed at 1.90 to 1.92
+    from round 50. So the non-linear constants are not a problem for
+    Levenberg-Marquardt. A probable cause of the difference: a new
+    structure needs an almost exact fit to get a score that is better
+    with the penalty for its nodes, and a few steps of the gradient
+    descent do not give that fit.
+  - Result: the gradient descent does not replace Levenberg-Marquardt.
+    It has a lower cost for each round and a higher loss, on the k5
+    table at the same cost and on the computer with many threads at the
+    same number of rounds. The default stays Levenberg-Marquardt, and
+    the option stays for tests. Not measured: the time of the fit
+    alone, a model with some thousand constants (where an iteration of
+    Levenberg-Marquardt costs the most), more steps or other learning
+    rates, a step with momentum, and the gradient descent as one more
+    fit for a part of the candidates, with Levenberg-Marquardt for the
+    other candidates.
 
 ## Did not help
 
