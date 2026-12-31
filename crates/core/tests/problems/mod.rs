@@ -228,6 +228,7 @@ impl Problem {
             strategy: strategy.clone(),
             seed,
             threads,
+            ..SearchOptions::default()
         };
         let objective = Box::new(objective);
         let mut search = Search::new(&self.table(), objective, options).expect("the search starts");

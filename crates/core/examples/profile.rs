@@ -89,6 +89,7 @@ fn main() -> ExitCode {
         strategy: StrategyOptions::default(),
         seed,
         threads,
+        ..SearchOptions::default()
     };
     let objective = Box::new(NodeCountPenalty::default());
     let mut search = Search::new(&problem.table(), objective, options).expect("the search starts");

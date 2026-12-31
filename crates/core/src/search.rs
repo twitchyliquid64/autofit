@@ -1,5 +1,6 @@
 //! The search: the initial population and the rounds.
 
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -15,7 +16,9 @@ use crate::candidate::{Candidate, Scored};
 use crate::checkpoint::Checkpoint;
 use crate::evaluate::{Evaluation, Loss};
 use crate::expr::constant;
-use crate::finish::{Events, FinishOptions, FinishTimes, FitEffort, Simplifications, finish};
+use crate::finish::{
+    Events, FinishOptions, FinishTimes, FitEffort, Simplifications, all_rows_fit_bytes, finish,
+};
 use crate::joint_fit::FitMethod;
 use crate::mutate::{Variables, mutate};
 use crate::objective::Objective;
@@ -37,6 +40,71 @@ pub struct SearchOptions {
     pub seed: u64,
     /// The number of threads. 0 means one thread for each core.
     pub threads: usize,
+    /// The limit of the memory of the fits on all rows of a large table
+    /// that run at the same time. The limit does not change the result of
+    /// a search.
+    pub memory: MemoryLimit,
+}
+
+/// The limit of the memory of the fits on all rows of a large table that
+/// run at the same time.
+///
+/// A fit on all rows holds a copy of the columns and several values for
+/// each node and each sample, for all rows at the same time. A round
+/// runs these fits after its other work, in groups. The estimates of the
+/// memory of the fits of one group have a sum of at most the limit, and a
+/// group has at least one fit. Each fit uses the threads of the search
+/// for the chunks of the table.
+///
+/// The limit applies only to these fits. It does not include the memory
+/// of the table and of the other work of a round.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryLimit {
+    /// All the fits on all rows of a round run at the same time.
+    Unlimited,
+    /// The largest sum of the estimates, in bytes.
+    Bytes(u64),
+}
+
+impl MemoryLimit {
+    /// The default limit: 32 GiB.
+    pub const DEFAULT_BYTES: u64 = 32 << 30;
+}
+
+impl Default for MemoryLimit {
+    /// Returns the limit of [`MemoryLimit::DEFAULT_BYTES`]. One fit on
+    /// all rows of a table with a million rows and 16 slots has an
+    /// estimate of some gigabytes, so a few such fits run at the same
+    /// time.
+    fn default() -> Self {
+        Self::Bytes(Self::DEFAULT_BYTES)
+    }
+}
+
+/// Returns the groups of the fits that run at the same time, as ranges of
+/// the indices of `estimates`, in order. `estimates` has the estimate of
+/// the memory of each fit, in bytes. The sum of the estimates of a group
+/// is at most the limit, or the group has one fit.
+fn memory_groups(estimates: &[u64], limit: MemoryLimit) -> Vec<Range<usize>> {
+    let limit = match limit {
+        MemoryLimit::Unlimited => u64::MAX,
+        MemoryLimit::Bytes(bytes) => bytes,
+    };
+    let (mut groups, last, _) = estimates.iter().enumerate().fold(
+        (Vec::new(), 0..0, 0_u64),
+        |(mut groups, open, sum): (Vec<Range<usize>>, Range<usize>, u64), (i, estimate)| {
+            if open.is_empty() || sum.saturating_add(*estimate) <= limit {
+                (groups, open.start..i + 1, sum.saturating_add(*estimate))
+            } else {
+                groups.push(open);
+                (groups, i..i + 1, *estimate)
+            }
+        },
+    );
+    if !last.is_empty() {
+        groups.push(last);
+    }
+    groups
 }
 
 /// An error from the construction of a [`Search`].
@@ -313,6 +381,7 @@ impl Search {
                         // A candidate that is not valid on this table
                         // cannot be a member, so the error is not kept.
                         let evaluated = evaluation.evaluate(&candidate).ok()?;
+                        let evaluated = evaluation.for_statistics(evaluated);
                         Some(Scored::new(candidate, evaluated, objective))
                     })
                     .collect()
@@ -575,13 +644,15 @@ impl Search {
             .map(|limit| SCREEN_MARGIN * limit);
         let snapshot_time = start.elapsed();
         let ctx = Context {
-            evaluation: &self.evaluation,
+            evaluation: self.evaluation.statistics(),
+            whole: &self.evaluation,
             objective: self.objective.as_ref(),
             population: &snapshot,
             options: &strategy_options,
             variables: &self.variables,
         };
         let (seed, round) = (self.options.seed, self.round);
+        let memory = self.options.memory;
         let members = allocate(
             &snapshot,
             self.population.elite_count(),
@@ -598,7 +669,7 @@ impl Search {
             rayon::join(
                 || {
                     let start = Instant::now();
-                    let jobs: Vec<Job> = members
+                    let mut jobs: Vec<Job> = members
                         .par_iter()
                         .enumerate()
                         .map(|(i, &member)| {
@@ -610,6 +681,7 @@ impl Search {
                             )
                         })
                         .collect();
+                    finish_all_rows(&mut jobs, &ctx, screen, memory);
                     (jobs, start.elapsed())
                 },
                 || {
@@ -625,13 +697,18 @@ impl Search {
         for job in jobs {
             let count = &mut counts[job.kind.index()];
             count.jobs += 1;
-            count.candidates += job.offspring.len();
             count.propose += job.propose;
             count.finish += job.events.times;
             events += job.events;
-            for scored in job.offspring {
-                if self.population.insert(scored) != Inserted::Rejected {
-                    count.inserted += 1;
+            for pending in job.offspring {
+                let Pending::Finished(scored) = pending else {
+                    unreachable!("the round ran each post-processing with a fit on all rows");
+                };
+                if let Some(scored) = scored {
+                    count.candidates += 1;
+                    if self.population.insert(scored) != Inserted::Rejected {
+                        count.inserted += 1;
+                    }
                 }
             }
         }
@@ -745,12 +822,101 @@ fn thread_pool(options: &SearchOptions) -> Result<Arc<ThreadPool>, SearchError> 
 struct Job {
     /// The strategy that made the candidates.
     kind: StrategyKind,
-    /// The candidates after the post-processing.
-    offspring: Vec<Scored>,
+    /// The candidates, in the order of the strategy.
+    offspring: Vec<Pending>,
     /// The events of the post-processing.
     events: Events,
     /// The time to choose the strategy and to make the candidates.
     propose: Duration,
+}
+
+/// A candidate of a job.
+enum Pending {
+    /// The result of the post-processing: the scored candidate, or `None`
+    /// if the candidate is discarded.
+    Finished(Option<Scored>),
+    /// A candidate with a fit on all rows. Its post-processing runs after
+    /// the jobs of the round, within the memory limit of the search.
+    AllRows(Deferred),
+}
+
+/// A candidate with a post-processing that runs after the jobs of the
+/// round, and the settings of that post-processing. The job draws the
+/// settings, so the random numbers do not depend on the time of the
+/// post-processing.
+struct Deferred {
+    candidate: Candidate,
+    effort: FitEffort,
+    simplifications: Simplifications,
+    polish_sample: usize,
+}
+
+impl Deferred {
+    /// Returns the options of the post-processing of the candidate.
+    fn options<'a>(&self, ctx: &Context<'a>, screen: Option<f64>) -> FinishOptions<'a> {
+        FinishOptions {
+            effort: self.effort,
+            simplifications: self.simplifications,
+            evaluation: ctx.whole,
+            objective: ctx.objective,
+            strategy: ctx.options,
+            polish_sample: self.polish_sample,
+            screen,
+        }
+    }
+}
+
+/// Runs the post-processing of each candidate of the jobs that has a fit
+/// on all rows, and puts the result in the place of the candidate.
+///
+/// The candidates run in groups, in the order of the jobs. The estimates
+/// of the memory of the fits of one group have a sum of at most `limit`
+/// (see [`memory_groups`]). The candidates of a group run at the same
+/// time on the threads of the current rayon pool, and each fit also
+/// calculates the chunks of the table on these threads. The results do
+/// not depend on the groups.
+fn finish_all_rows(jobs: &mut [Job], ctx: &Context<'_>, screen: Option<f64>, limit: MemoryLimit) {
+    let places: Vec<(usize, usize)> = jobs
+        .iter()
+        .enumerate()
+        .flat_map(|(job, found)| {
+            found
+                .offspring
+                .iter()
+                .enumerate()
+                .filter(|(_, pending)| matches!(pending, Pending::AllRows(_)))
+                .map(move |(place, _)| (job, place))
+        })
+        .collect();
+    let deferred = |(job, place): (usize, usize)| match &jobs[job].offspring[place] {
+        Pending::AllRows(deferred) => deferred,
+        Pending::Finished(_) => unreachable!("the place has a candidate with a fit on all rows"),
+    };
+    let estimates: Vec<u64> = places
+        .iter()
+        .map(|place| all_rows_fit_bytes(&deferred(*place).candidate, ctx.whole, ctx.options))
+        .collect();
+    let results: Vec<(Option<Scored>, Events)> = memory_groups(&estimates, limit)
+        .into_iter()
+        .flat_map(|group| {
+            let group: Vec<(Option<Scored>, Events)> = places[group]
+                .par_iter()
+                .map(|place| {
+                    let deferred = deferred(*place);
+                    let mut events = Events::default();
+                    let options = deferred.options(ctx, screen);
+                    let scored = finish(&deferred.candidate, &options, &mut events);
+                    (scored, events)
+                })
+                .collect();
+            group
+        })
+        .collect();
+    // Side effects dominate: each result changes one place of one job.
+    for ((job, place), (scored, events)) in places.into_iter().zip(results) {
+        jobs[job].offspring[place] = Pending::Finished(scored);
+        jobs[job].events += events;
+    }
 }
 
 /// Returns the slot of the member of each job of a round. The number of
@@ -811,23 +977,26 @@ fn run_job(member: &Scored, ctx: &Context<'_>, screen: Option<f64>, rng: &mut Se
     let propose = start.elapsed();
     let mut events = Events::default();
     let offspring = proposed
-        .iter()
-        .filter_map(|o| {
-            let options = FinishOptions {
+        .into_iter()
+        .map(|o| {
+            let deferred = Deferred {
+                candidate: o.candidate,
                 effort: o.effort,
                 simplifications: Simplifications::choose(ctx.options.simplify_probability, rng),
-                evaluation: ctx.evaluation,
-                objective: ctx.objective,
-                strategy: ctx.options,
                 // A table that is not large gets no random number here,
                 // so its search has the same random numbers as before.
-                polish_sample: match ctx.evaluation.polish_sample_count() {
+                polish_sample: match ctx.whole.polish_sample_count() {
                     0 => 0,
                     count => rng.random_range(0..count),
                 },
-                screen,
             };
-            finish(&o.candidate, &options, &mut events)
+            match deferred.effort {
+                FitEffort::LongAllRows => Pending::AllRows(deferred),
+                FitEffort::Normal | FitEffort::Long => {
+                    let options = deferred.options(ctx, screen);
+                    Pending::Finished(finish(&deferred.candidate, &options, &mut events))
+                }
+            }
         })
         .collect();
     Job {
@@ -843,6 +1012,32 @@ mod tests {
     use super::*;
     use crate::csv::{CsvOptions, read_csv};
     use crate::objective::NodeCountPenalty;
+
+    #[test]
+    fn the_fits_of_a_group_are_within_the_memory_limit() {
+        let estimates = [3, 3, 3, 9, 1, 1];
+        assert_eq!(
+            memory_groups(&estimates, MemoryLimit::Bytes(6)),
+            vec![0..2, 2..3, 3..4, 4..6]
+        );
+    }
+
+    #[test]
+    fn a_fit_above_the_memory_limit_runs_alone() {
+        assert_eq!(
+            memory_groups(&[5, 50, 5], MemoryLimit::Bytes(10)),
+            vec![0..1, 1..2, 2..3]
+        );
+    }
+
+    #[test]
+    fn all_fits_are_one_group_with_no_memory_limit() {
+        assert_eq!(
+            memory_groups(&[u64::MAX, u64::MAX, 1], MemoryLimit::Unlimited),
+            vec![0..3]
+        );
+        assert!(memory_groups(&[], MemoryLimit::Unlimited).is_empty());
+    }
 
     fn table(header: &str, rows: impl Iterator<Item = Vec<f64>>) -> Table {
         let text: String = std::iter::once(header.to_string())
@@ -1107,6 +1302,45 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(texts(1), texts(4));
+    }
+
+    #[test]
+    fn the_memory_limit_does_not_change_the_result() {
+        // 36 000 samples: a large table, so the `Fit` strategy uses all
+        // rows for a quarter of its longer fits.
+        let table = crate::table::slot_table(12_000);
+        let texts = |memory| {
+            let mut weights = crate::strategy::Weights::default();
+            StrategyKind::ALL
+                .iter()
+                .for_each(|kind| weights.set(*kind, 0.0));
+            weights.set(StrategyKind::Fit, 1.0);
+            let options = SearchOptions {
+                population: PopulationOptions {
+                    capacity: 24,
+                    ..PopulationOptions::default()
+                },
+                strategy: StrategyOptions {
+                    weights,
+                    ..StrategyOptions::default()
+                },
+                seed: 3,
+                threads: 4,
+                memory,
+            };
+            let mut search =
+                Search::new(&table, Box::new(NodeCountPenalty::default()), options).unwrap();
+            (0..3).for_each(|_| {
+                search.round();
+            });
+            search
+                .population()
+                .iter()
+                .map(|m| m.candidate().to_string())
+                .collect::<Vec<_>>()
+        };
+        // With a limit of 1 byte, each fit on all rows runs alone.
+        assert_eq!(texts(MemoryLimit::Bytes(1)), texts(MemoryLimit::Unlimited));
     }
 
     #[test]

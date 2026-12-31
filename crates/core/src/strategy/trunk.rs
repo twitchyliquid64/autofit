@@ -140,6 +140,7 @@ mod tests {
         let variables = Variables::of(table);
         f(&Context {
             evaluation: &evaluation,
+            whole: &evaluation,
             objective: &objective,
             population: &[],
             options: &options,

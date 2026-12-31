@@ -349,6 +349,7 @@ mod tests {
         );
         let ctx = Context {
             evaluation: &evaluation,
+            whole: &evaluation,
             objective: &objective,
             population: &[],
             options: &StrategyOptions::default(),

@@ -3,6 +3,7 @@
 mod error;
 mod eval;
 mod fit;
+mod memory;
 mod method;
 mod refine;
 

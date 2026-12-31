@@ -343,6 +343,9 @@ pub struct Evaluation {
     polish_samples: Vec<Evaluation>,
     /// See [`Evaluation::chunks`].
     chunks: Vec<Chunk>,
+    /// The rows that the strategies use, or `None` if they use all rows.
+    /// See [`Evaluation::statistics`].
+    statistics: Option<Box<Statistics>>,
     variances: Vec<f64>,
     /// See [`Evaluation::weights`].
     weights: Option<Vec<f64>>,
@@ -361,6 +364,21 @@ pub(crate) struct Chunk {
     /// The evaluation of the table with only these rows.
     pub(crate) evaluation: Evaluation,
 }
+
+/// The rows of a table that the strategies use. See
+/// [`Evaluation::statistics`].
+#[derive(Debug, Clone)]
+struct Statistics {
+    /// The indices of the rows in the table, in increasing order.
+    rows: Vec<usize>,
+    /// The evaluation of the table with only these rows.
+    evaluation: Evaluation,
+}
+
+/// The largest number of rows that the strategies use. A table with more
+/// rows gives them this number of rows at equal distances. See
+/// [`Evaluation::statistics`].
+const STATISTICS_ROWS: usize = 16_384;
 
 /// The number of rows of a chunk. The last chunk can have fewer rows.
 const CHUNK_ROWS: usize = 8192;
@@ -448,11 +466,24 @@ impl Evaluation {
         } else {
             Vec::new()
         };
+        let whole = Self::without_fit_sample(table);
+        let statistics = (table.rows() > STATISTICS_ROWS).then(|| {
+            Box::new(Statistics {
+                rows: table.subsample_rows(STATISTICS_ROWS),
+                evaluation: Self {
+                    // With the variances of the table, a loss on these
+                    // rows is an estimate of the loss on all rows.
+                    variances: whole.variances.clone(),
+                    ..Self::without_fit_sample(&table.subsample(STATISTICS_ROWS))
+                },
+            })
+        });
         Self {
             fit_sample,
             polish_samples,
             chunks,
-            ..Self::without_fit_sample(table)
+            statistics,
+            ..whole
         }
     }
 
@@ -531,6 +562,7 @@ impl Evaluation {
             fit_sample: None,
             polish_samples: Vec::new(),
             chunks: Vec::new(),
+            statistics: None,
             variances: (0..table.outputs().len())
                 .map(|i| table.output_variance(i))
                 .collect(),
@@ -548,6 +580,40 @@ impl Evaluation {
     /// the number of threads.
     pub(crate) fn chunks(&self) -> &[Chunk] {
         &self.chunks
+    }
+
+    /// Returns the evaluation of the rows that the strategies use to make
+    /// new candidates: this evaluation, or for a table with more than
+    /// [`STATISTICS_ROWS`] rows the evaluation of that number of rows at
+    /// equal distances. Its variances are the variances of all rows.
+    ///
+    /// A job of a strategy holds a copy of each column and one value for
+    /// each node and each row. The time and the memory of a job thus do
+    /// not increase with a table above this number of rows. The
+    /// post-processing of a new candidate does not use this evaluation,
+    /// and the loss of a candidate always uses all rows.
+    pub(crate) fn statistics(&self) -> &Evaluation {
+        self.statistics
+            .as_ref()
+            .map_or(self, |statistics| &statistics.evaluation)
+    }
+
+    /// Returns the result of the evaluation of a candidate on all rows,
+    /// with only the residuals of the rows of
+    /// [`Evaluation::statistics`]. A member of the population keeps these
+    /// residuals for the strategies. The loss does not change.
+    pub(crate) fn for_statistics(&self, evaluated: Evaluated) -> Evaluated {
+        match &self.statistics {
+            None => evaluated,
+            Some(statistics) => Evaluated {
+                residuals: evaluated
+                    .residuals
+                    .iter()
+                    .map(|residuals| statistics.rows.iter().map(|row| residuals[*row]).collect())
+                    .collect(),
+                loss: evaluated.loss,
+            },
+        }
     }
 
     /// Returns the weight of each row in the loss, or `None` if all rows
@@ -1217,6 +1283,36 @@ mod tests {
         );
         assert_eq!(chunked.loss(&outputs), whole.loss(&outputs));
         assert_eq!(chunked.loss(&trunk), whole.loss(&trunk));
+    }
+
+    #[test]
+    fn a_table_with_many_rows_gives_the_strategies_rows_at_equal_distances() {
+        let table = crate::table::slot_table(2 * STATISTICS_ROWS);
+        let evaluation = Evaluation::new(&table);
+        let statistics = evaluation.statistics();
+        assert_eq!(statistics.table().rows(), STATISTICS_ROWS);
+        assert_eq!(statistics.variances(), evaluation.variances());
+        // The strategies get each second row, so each second residual.
+        let candidate = Candidate::parse("y = x", &table).unwrap();
+        let all = evaluation.evaluate(&candidate).unwrap();
+        let kept = evaluation.for_statistics(all.clone());
+        assert_eq!(kept.loss, all.loss);
+        let expected: Vec<f64> = all.residuals[0].iter().step_by(2).copied().collect();
+        assert_eq!(kept.residuals, vec![expected]);
+        assert_eq!(
+            statistics.evaluate(&candidate).unwrap().residuals,
+            kept.residuals
+        );
+    }
+
+    #[test]
+    fn a_table_with_few_rows_gives_the_strategies_all_rows() {
+        let table = crate::table::slot_table(30);
+        let evaluation = Evaluation::new(&table);
+        assert_eq!(evaluation.statistics().table().rows(), 30);
+        let candidate = Candidate::parse("y = x", &table).unwrap();
+        let all = evaluation.evaluate(&candidate).unwrap();
+        assert_eq!(evaluation.for_statistics(all.clone()), all);
     }
 
     #[test]

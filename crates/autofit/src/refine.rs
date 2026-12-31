@@ -13,6 +13,7 @@ use clap::Args;
 
 use crate::error::CliError;
 use crate::fit::{PROGRESS_INTERVAL, parse_duration, print_progress, read_file, write_model};
+use crate::memory::MemoryArgs;
 use crate::method::MethodArgs;
 
 /// The arguments of the `refine` command.
@@ -66,6 +67,8 @@ pub struct RefineArgs {
     max_nodes: Option<usize>,
     #[command(flatten)]
     method: MethodArgs,
+    #[command(flatten)]
+    memory: MemoryArgs,
     /// The seed of the random number generators
     #[arg(long, default_value_t = 0)]
     seed: u64,
@@ -138,6 +141,7 @@ impl RefineArgs {
             },
             seed: self.seed,
             threads: self.threads.unwrap_or(0),
+            memory: self.memory.limit(),
         }
     }
 }

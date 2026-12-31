@@ -526,8 +526,12 @@ impl StrategyOptions {
 
 /// The data that a strategy reads. All of it is read-only during a round.
 pub(crate) struct Context<'a> {
-    /// The table and its batches.
+    /// The rows that the strategies use, and their batches. See
+    /// [`Evaluation::statistics`]. The residuals of each member of the
+    /// population are the residuals of these rows.
     pub(crate) evaluation: &'a Evaluation,
+    /// All rows of the table, for the post-processing of a new candidate.
+    pub(crate) whole: &'a Evaluation,
     /// The objective of the search.
     pub(crate) objective: &'a dyn Objective,
     /// The population at the start of the round.
@@ -578,7 +582,7 @@ pub(crate) fn propose(
     let one = |changed: Candidate| vec![Offspring::normal(changed)];
     let many = |changed: Vec<Candidate>| changed.into_iter().map(Offspring::normal).collect();
     let proposed = match kind {
-        StrategyKind::Fit => fit::propose(candidate, site(rng), ctx.evaluation, rng),
+        StrategyKind::Fit => fit::propose(candidate, site(rng), ctx.whole, rng),
         StrategyKind::Thresholds => thresholds::tune(candidate, site(rng), ctx.evaluation).map(one),
         StrategyKind::Prune => prune::propose(member, site(rng), ctx, rng).map(many),
         StrategyKind::Redundancy => redundancy::propose(candidate, site(rng), ctx, rng).map(one),
@@ -707,6 +711,7 @@ mod tests {
         let variables = Variables::of(table);
         let ctx = Context {
             evaluation: &evaluation,
+            whole: &evaluation,
             objective: &objective,
             population: &population,
             options: &options,
@@ -896,6 +901,7 @@ mod tests {
         let member = Scored::new(candidate, evaluated, &objective);
         let ctx = Context {
             evaluation: &evaluation,
+            whole: &evaluation,
             objective: &objective,
             population: std::slice::from_ref(&member),
             options: &options,
@@ -1638,6 +1644,7 @@ mod tests {
             .collect();
         let ctx = Context {
             evaluation: &evaluation,
+            whole: &evaluation,
             objective: &objective,
             population: &population,
             options,

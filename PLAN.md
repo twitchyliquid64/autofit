@@ -679,12 +679,18 @@ proposes only the first 3 expressions.
    larger table, so the mean cost of these fits in a round does not
    increase with the table. The loss of a member always uses all rows. A
    table that is not large gets no random number for these choices.
-   The strategies `Slots` and `Shapes` make their candidates from at
-   most 16 384 rows at equal distances (`MAX_FIT_ROWS`). One job runs on
-   one thread, so on a large table these two strategies set the time of
-   a round. This step then fits and scores each of their candidates as
-   above. `Shapes` uses each sample of a trunk expression of the slot
-   level, and only its fit of a shape has the limit.
+   Each strategy makes its candidates from at most 16 384 rows. For a
+   table with more rows, `Evaluation::statistics` is the evaluation of
+   16 384 rows at equal distances, with the variances of all rows, and
+   it is the evaluation of the `Context` of the strategies. A member of
+   the population keeps the residuals of these rows only
+   (`Evaluation::for_statistics`). A job of a strategy holds a copy of
+   each column and one value for each node and each row, so the time and
+   the memory of a job do not increase with a table above this number of
+   rows (`EXPERIMENTS.md`). This step then fits and scores each
+   candidate as above, and the loss of a member always uses all rows.
+   The `Fit` strategy does not use these rows: its fits are the fits of
+   this step.
    A table with at least 32 768 rows also has chunks of 8192 rows
    (`Evaluation::chunks`). The joint fit on all rows, the values of the
    trunk expressions and the residuals of a candidate calculate each
@@ -707,7 +713,9 @@ proposes only the first 3 expressions.
    has at most `long_steps` (32). The tolerances are the same. This
    method is an experiment (`EXPERIMENTS.md`).
 4. Tune the thresholds of the comparisons, fit again, and keep the result
-   if the loss is lower.
+   if the loss is lower. The tuning uses the rows of the last stage of
+   the fit of step 3: the subsample of a large table, except for a fit
+   on all rows.
 5. Simplify again with the probability `simplify_probability`, with exact
    constants. A fitted 0 or 1 can remove a term.
 6. For a large table and a full population, score the candidate on the
@@ -857,6 +865,20 @@ terms.
    `derive(seed, round, i)` (SplitMix64), select a strategy, propose, and
    `finish` each result. At the same time, each search for a term runs one
    round. These searches do not read the main population.
+   A candidate with a fit on all rows of a large table
+   (`FitEffort::LongAllRows`) does not get its `finish` in the job. The
+   job draws the settings of the `finish`, so the random numbers are the
+   same. After the jobs, these candidates run in groups, in the order of
+   the jobs. The estimates of the memory of the fits of a group
+   (`all_rows_fit_bytes`) have a sum of at most
+   `SearchOptions::memory` (`--memory-limit`, default 32 GiB), and a
+   group has at least one candidate. The candidates of a group run at
+   the same time, and each fit calculates the chunks of the table on the
+   threads of the search. The limit does not change the result. It does
+   not include the table and the other work of a round. The estimate has
+   one value for each sample and each column that an expression uses,
+   plus 2 values for each sample, and `J^T J` for the current constants,
+   the next constants, the solution and each chunk of a group of chunks.
 3. On the main thread, insert the results in member order, then in the
    order the strategy returned them. Then insert the sum of the terms.
 4. Return the `RoundReport`: the best loss and score, the population size,
@@ -909,6 +931,8 @@ autofit fit <table.csv> -o <column>... [options]
         --gradient-rates <r,...>  default 1,0.25,0.0625,0.015625
         --seed <n>              default 0
     -j, --threads <n>           default: all cores
+        --memory-limit <size>   the memory of the fits on all rows at the
+                                same time, e.g. 500M, 32G, none; default 32G
         --rounds <n>            stop after n rounds (n more with --resume)
         --time <duration>       stop after e.g. 30s, 10m, 2h
         --target-loss <loss>    stop when the best loss is below it
@@ -1081,23 +1105,18 @@ outputs of the model.
   the slot level takes 7 s and adds 0.7 GB for two fits at the same
   time; it took 34 s and added 4 GB. What remains:
   1. A run on the full `md_all_k16` table on a computer with 200
-     threads had peaks above 480 GB (`EXPERIMENTS.md`). One cause is
-     removed: the second evaluation of a candidate with no value for a
-     row. The cause that remains is outside the fit: a job of a strategy
-     that uses the statistics of an expression copies the table and
-     traces all rows, about 7 GB for each job on the full table. The
-     options, not decided: (a) the statistics of a large table use a
-     subsample, as the fit does, which changes the search and needs a
-     test on the large runs; (b) a limit on the number of jobs that hold
-     the rows of the table at the same time, from a memory limit that
-     the user gives; (c) a batch that borrows its columns, which needs a
-     change in minicas and removes the copies but not the traces.
-     A run on a quarter of the full table has 9.7 GB with no fit on all
-     rows, so the full table has about 40 GB for its batches, chunks and
-     subsamples. The evaluators of a fit on all rows also copy the
-     columns that the expression uses, for each chunk, because a minicas
-     `BlockEvaluator` owns its columns. An evaluator that borrows the
-     columns needs a change in minicas.
+     threads had peaks above 480 GB (`EXPERIMENTS.md`). Three causes
+     are removed: the second evaluation of a candidate with no value for
+     a row, the statistics of the strategies on all rows (section 6,
+     step 3), and several fits on all rows at the same time (section 7,
+     the memory limit). Not measured after these changes: a run on the
+     full table on that computer. What remains for each thread: a fit on
+     a subsample holds about 3 copies of `J^T J`, which is in proportion
+     to the square of the number of constants (0.17 GB for 3744
+     constants). A matrix that keeps only the values that are not 0
+     removes most of that. A minicas `Batch` owns its columns, so
+     `Evaluation::batches` copies the table for a candidate with a
+     trunk. A batch that borrows the columns needs a change in minicas.
   2. Not planned, because no measurement shows a use: the sum of each
      sample into `J^T J` at the time of its calculation (a
      `BlockEvaluator` runs all rows of its batch, and the lists of the

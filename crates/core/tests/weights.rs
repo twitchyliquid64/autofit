@@ -76,6 +76,7 @@ fn best(table: &Table) -> Candidate {
         strategy: StrategyOptions::default(),
         seed: 1,
         threads: 1,
+        ..SearchOptions::default()
     };
     let objective = Box::new(NodeCountPenalty::default());
     let mut search = Search::new(table, objective, options).unwrap();

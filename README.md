@@ -143,6 +143,13 @@ model with the smaller constants when two models have the same values.
 The same
 `--seed` and table give the same result for any number of threads.
 
+For a large table, some fits of the constants use all rows, and such a
+fit can need some gigabytes. `--memory-limit` (default `32G`, or a size
+such as `500M` or `1T`, or `none`) limits the memory of these fits that
+run at the same time: the search runs fewer of them at the same time, and
+the result does not change. The limit is an estimate. It does not include
+the memory of the table and of the other work of the search.
+
 A round has one job for each member of the population. `--elite-jobs N`
 gives `N` jobs to each elite member and divides the other jobs between
 the other members at random, with more jobs for a member with a low

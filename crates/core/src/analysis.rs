@@ -19,7 +19,8 @@ const MIN_SIDE: usize = 5;
 /// same time.
 #[derive(Debug, Default)]
 pub(crate) struct Analysis {
-    /// The residuals of each output, one for each row.
+    /// The residuals of each output, one for each row that the strategies
+    /// use. See [`Evaluation::statistics`].
     residuals: Vec<Vec<f64>>,
     /// The result of [`Analysis::step`].
     step: OnceLock<f64>,
@@ -37,14 +38,15 @@ impl Analysis {
         }
     }
 
-    /// Returns the residuals of the output, one for each row: the target
-    /// minus the value.
+    /// Returns the residuals of the output, one for each row that the
+    /// strategies use: the target minus the value.
     pub(crate) fn residuals(&self, output: usize) -> &[f64] {
         &self.residuals[output]
     }
 
     /// Returns the statistics of each node of the output expression over
-    /// all rows. The candidate must be the candidate of the analysis.
+    /// the rows of `evaluation`, which are the rows that the strategies
+    /// use. The candidate must be the candidate of the analysis.
     pub(crate) fn stats(
         &self,
         output: usize,

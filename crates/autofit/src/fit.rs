@@ -13,6 +13,7 @@ use autofit_core::{
 use clap::{ArgGroup, Args};
 
 use crate::error::CliError;
+use crate::memory::MemoryArgs;
 use crate::method::MethodArgs;
 
 /// The arguments of the `fit` command.
@@ -84,6 +85,8 @@ pub struct FitArgs {
     weights: Vec<(StrategyKind, f64)>,
     #[command(flatten)]
     method: MethodArgs,
+    #[command(flatten)]
+    memory: MemoryArgs,
     /// The seed of the random number generators
     #[arg(long, default_value_t = 0)]
     seed: u64,
@@ -188,6 +191,7 @@ impl FitArgs {
             },
             seed: self.seed,
             threads: self.threads.unwrap_or(0),
+            memory: self.memory.limit(),
         }
     }
 

@@ -2263,12 +2263,62 @@ loss is the loss on the test frames, so 1 is the loss of the mean.
     `Evaluation::batches` copies each column of the table for each
     output (a minicas `Batch` owns its columns), and the trace has one
     value for each node and each row. That is about 7 GB for one job on
-    the full table, on each thread. See `PLAN.md` for the options.
+    the full table, on each thread. The next note has the change.
   - Not changed: a fit holds about 3 copies of `J^T J` (0.17 GB for 3744
     constants, on a subsample or on all rows), and a fit on all rows
     holds one more copy for each chunk of a group. These are in
     proportion to the square of the number of constants and do not
     depend on the rows.
+- **The strategies use at most 16 384 rows, and a limit of the memory of
+  the fits on all rows (2026-12-31).** The user selected both changes
+  after the measurements above.
+  - The changes. (1) For a table with more than 16 384 rows, the
+    strategies get 16 384 rows at equal distances
+    (`Evaluation::statistics`), and a member keeps the residuals of
+    these rows only. The tuning of the thresholds in the
+    post-processing uses the rows of the last stage of the fit. (2) A
+    round runs the fits on all rows after its jobs, in groups within
+    `--memory-limit` (default 32 GiB). The result does not depend on
+    the limit (a test checks this).
+  - One job of a strategy, `refine` from the model with 3744 constants
+    on `md_all_k16.small.train.csv`, `-n 2`, 1 thread, 2 rounds, peak
+    memory of the program (4.3 GB after the start). `snap`: 5.10 GB
+    before, 4.67 GB after, and 72 s against 44 s. `dependence`: 5.08 GB
+    and 4.61 GB, 130 s and 122 s. `redundancy`: 5.05 GB and 4.56 GB, 8 s
+    and 3 s. The part that remains is mostly the fit of the candidates
+    on a subsample. It does not increase with the rows of the table.
+  - The search on `md_all_k16.small.train.csv`, `-n 50`, 12 rounds, 8
+    threads, change 1 only. Seed 0: best loss 2.483585 before and after,
+    1.868e13 instructions before and 1.942e13 after, peak 7.7 GB and
+    7.4 GB. Seed 1: best loss 2.843410 before and after, 1.701e13 and
+    1.741e13 instructions, peak 7.3 GB and 7.8 GB. The constants of the
+    best models differ in the last digits. No difference is shown on
+    this table: it has 118 635 rows, and 8 threads hold few jobs at the
+    same time. Not measured: the full table on the computer with 200
+    threads, where one job had about 7 GB.
+  - The memory of one fit on all rows of the small table, with a
+    temporary setting that makes each longer fit of `Fit` a fit on all
+    rows, against the estimate of `all_rows_fit_bytes`. The evaluator of
+    a joint fit copies only the columns that an expression uses and has
+    no value for each node, so a fit on all rows is small. A first
+    estimate with one value for each node gave 25 GB for the first
+    model.
+
+    | Model | Threads | Measured | Estimate |
+    |---|---|---|---|
+    | 3 slot sums, 936 constants | 8 | 0.30 GB | 0.32 GB |
+    | 12 slot sums, 3744 constants | 8 | 1.59 GB | 1.73 GB |
+    | 3 slot sums and 3 outputs of 511 nodes | 1 | 0.35 GB | 0.33 GB |
+    | No trunk, 3 outputs of 511 nodes | 8 | 0.18 GB | 0.55 GB |
+
+    For the model with 3744 constants, 0.6 GB of the 1.59 GB are the
+    copies of `J^T J`: 3 for the fit and one for each of the 8 chunks
+    that the 8 threads calculate at the same time. On the full table
+    with 143 chunks and 200 threads, this part is 8 GB for 3744
+    constants, and it increases with the square of the constants. This
+    is the reason for the limit.
+  - Result: both changes stay. The default of 32 GiB is not from a
+    measurement of a large run.
 - **`SlotProducts`: the product of two slot sums, for a term with the
   angle between two slots.** `md_all_k16.small.train.csv`, the three
   outputs, the weight column.

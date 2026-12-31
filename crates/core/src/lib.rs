@@ -47,7 +47,8 @@ pub use objective::{NodeCountPenalty, Objective};
 pub use population::{Inserted, Population, PopulationOptions};
 pub use rng::{SearchRng, derive};
 pub use search::{
-    HoldoutResult, RoundReport, RoundTimes, Search, SearchError, SearchOptions, StrategyCount,
+    HoldoutResult, MemoryLimit, RoundReport, RoundTimes, Search, SearchError, SearchOptions,
+    StrategyCount,
 };
 pub use strategy::{
     JobAllocation, NodeGrowth, StrategyKind, StrategyOptions, UnknownStrategy, Weights,

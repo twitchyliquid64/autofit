@@ -1,6 +1,7 @@
 //! The post-processing of each new candidate: simplification, the fit of
 //! the constants, the validity checks and the score.
 
+use std::collections::BTreeSet;
 use std::ops::AddAssign;
 use std::time::{Duration, Instant};
 
@@ -508,6 +509,83 @@ fn fit(
     }
 }
 
+/// The number of values that the evaluator of an expression holds for
+/// each sample in a joint fit, in addition to one value for each column
+/// that the expression uses. The number is from measurements of the
+/// memory of a fit on all rows (`EXPERIMENTS.md`).
+const VALUES_PER_SAMPLE: u64 = 2;
+
+/// Returns an estimate of the memory of a fit of the candidate on all
+/// rows of the evaluation ([`FitEffort::LongAllRows`]), in bytes.
+///
+/// In a joint fit, the evaluator of each expression holds a copy of each
+/// column that the expression uses and [`VALUES_PER_SAMPLE`] more values,
+/// for each sample. A sample is a row, or a slot of a row for a trunk
+/// expression. With Levenberg-Marquardt, the fit also holds `J^T J` for
+/// the current constants, for the next constants, for the solution of
+/// the equations, and for each chunk that the threads calculate at the
+/// same time. The fit of a candidate with no trunk with
+/// Levenberg-Marquardt holds, for one output at a time, at most one value
+/// for each node and one derivative for each constant, for each row.
+///
+/// The estimate is for the limit of the memory of a search
+/// ([`crate::MemoryLimit`]). It is not exact.
+pub(crate) fn all_rows_fit_bytes(
+    candidate: &Candidate,
+    evaluation: &Evaluation,
+    strategy: &StrategyOptions,
+) -> u64 {
+    const VALUE: u64 = size_of::<f64>() as u64;
+    let table = evaluation.table();
+    let rows = table.rows() as u64;
+    let slots = table.slot_count().unwrap_or(1) as u64;
+    let constants = |node: &Node| fittable_constants(node).len() as u64;
+    let joint = !candidate.trunk().is_empty();
+    if let (FitMethod::LevenbergMarquardt, false) = (&strategy.fit_method, joint) {
+        return candidate
+            .outputs()
+            .iter()
+            .map(|node| rows * VALUE * (node_count(node) as u64 + constants(node)))
+            .max()
+            .unwrap_or(0);
+    }
+    let values = |node: &Node, samples: u64| {
+        let columns: BTreeSet<&str> = node.variables().map(|variable| variable.ident()).collect();
+        samples * VALUE * (columns.len() as u64 + VALUES_PER_SAMPLE)
+    };
+    // The level of a trunk expression needs the whole trunk. The estimate
+    // uses the larger number of samples for each trunk expression.
+    let trunk: u64 = candidate
+        .trunk()
+        .iter()
+        .map(|node| values(node, rows * slots))
+        .sum();
+    let outputs: u64 = candidate
+        .outputs()
+        .iter()
+        .map(|node| values(node, rows))
+        .sum();
+    let equations = match strategy.fit_method {
+        FitMethod::LevenbergMarquardt => {
+            let count: u64 = candidate
+                .trunk()
+                .iter()
+                .chain(candidate.outputs())
+                .map(constants)
+                .sum();
+            // `J^T J` has the values up to the diagonal.
+            let matrix = count * count / 2 * VALUE;
+            let group = evaluation
+                .chunks()
+                .len()
+                .clamp(1, rayon::current_num_threads()) as u64;
+            (3 + group) * matrix
+        }
+        FitMethod::GradientDescent(_) => 0,
+    };
+    trunk.saturating_add(outputs).saturating_add(equations)
+}
+
 /// The largest number of iterations of the fit on all rows after the fit
 /// on the subsample.
 const POLISH_ITERATIONS: usize = 10;
@@ -559,8 +637,8 @@ fn fit_rows(
 /// The derivative of the loss with respect to the constant of a comparison
 /// is zero, so the fit cannot change it.
 ///
-/// The comparison of the two losses uses the rows of the last stage of the
-/// fit: the subsample of a large table, except for
+/// The tuning and the comparison of the two losses use the rows of the
+/// last stage of the fit: the subsample of a large table, except for
 /// [`FitEffort::LongAllRows`].
 fn tune(
     fitted: Candidate,
@@ -580,7 +658,7 @@ fn tune(
         rows.loss(candidate)
             .map_or(f64::INFINITY, |loss| loss.total())
     };
-    tune_all(&fitted, evaluation)
+    tune_all(&fitted, rows)
         .and_then(|tuned| fit(&tuned, effort, method, evaluation, polish_sample, events))
         .filter(|tuned| total(tuned) < total(&fitted))
         .unwrap_or(fitted)
@@ -712,7 +790,11 @@ fn evaluate(
         return None;
     }
     match options.evaluation.evaluate(&simplified) {
-        Ok(evaluated) => Some(Scored::new(simplified, evaluated, options.objective)),
+        Ok(evaluated) => Some(Scored::new(
+            simplified,
+            options.evaluation.for_statistics(evaluated),
+            options.objective,
+        )),
         Err(_) => {
             events.invalid += 1;
             None

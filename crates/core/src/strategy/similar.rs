@@ -333,6 +333,7 @@ mod tests {
         let candidate = Candidate::parse(text, &table).unwrap();
         let ctx = Context {
             evaluation: &evaluation,
+            whole: &evaluation,
             objective: &NodeCountPenalty::default(),
             population: &[],
             options,
