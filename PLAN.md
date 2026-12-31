@@ -693,6 +693,10 @@ proposes only the first 3 expressions.
    depend on the number of threads. The values and the residuals are the
    same as with no chunks. The sums of the joint fit have a different
    order, so its constants can differ in the last digits.
+   If a row has no value, the error of its chunk gets the row of the
+   table. The evaluation does not calculate all rows in one batch for
+   the error, because that holds one value for each node and each row
+   (`EXPERIMENTS.md`).
    `StrategyOptions::fit_method` selects the method of each of these
    fits. The default is Levenberg-Marquardt, as above. With
    `FitMethod::GradientDescent`, each fit is the gradient descent of
@@ -1076,9 +1080,18 @@ outputs of the model.
   after. A fit on all rows of 293 604 rows with a shared expression of
   the slot level takes 7 s and adds 0.7 GB for two fits at the same
   time; it took 34 s and added 4 GB. What remains:
-  1. Not measured: a long run on the full `md_all_k16` table on a
-     computer with many threads, where the peaks of 250 GB were seen.
-     If the peak stays, the next causes to check are outside the fit.
+  1. A run on the full `md_all_k16` table on a computer with 200
+     threads had peaks above 480 GB (`EXPERIMENTS.md`). One cause is
+     removed: the second evaluation of a candidate with no value for a
+     row. The cause that remains is outside the fit: a job of a strategy
+     that uses the statistics of an expression copies the table and
+     traces all rows, about 7 GB for each job on the full table. The
+     options, not decided: (a) the statistics of a large table use a
+     subsample, as the fit does, which changes the search and needs a
+     test on the large runs; (b) a limit on the number of jobs that hold
+     the rows of the table at the same time, from a memory limit that
+     the user gives; (c) a batch that borrows its columns, which needs a
+     change in minicas and removes the copies but not the traces.
      A run on a quarter of the full table has 9.7 GB with no fit on all
      rows, so the full table has about 40 GB for its batches, chunks and
      subsamples. The evaluators of a fit on all rows also copy the

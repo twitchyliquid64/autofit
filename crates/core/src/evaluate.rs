@@ -39,6 +39,25 @@ pub enum Invalid {
     NonFiniteLoss(String),
 }
 
+impl Invalid {
+    /// Returns the error with its row counted from the start of the
+    /// table, for an error of a chunk that starts after `start` rows of
+    /// the table.
+    fn in_table(self, start: usize) -> Self {
+        match self {
+            Self::TrunkNoValue { trunk, row } => Self::TrunkNoValue {
+                trunk,
+                row: row + start,
+            },
+            Self::NoValue { output, row } => Self::NoValue {
+                output,
+                row: row + start,
+            },
+            other @ (Self::TrunkUse | Self::NonFiniteLoss(_)) => other,
+        }
+    }
+}
+
 /// The loss of a candidate: the loss of each output and their sum.
 ///
 /// The loss of one output is the mean squared error divided by the
@@ -637,31 +656,77 @@ impl Evaluation {
             .map(|batch| with_columns(batch, trunk_sample_columns(0..index, values)))
     }
 
-    /// Returns the value of each trunk expression for each row from the
-    /// chunks, or `None` if the table has no chunks or a chunk has an
-    /// error.
+    /// Returns the position of the error in the order of the checks of
+    /// the values of a table with no chunks: the trunk, then each trunk
+    /// expression, then each output. The error of the table is the error
+    /// of a chunk with the lowest position.
+    fn check_order(&self, invalid: &Invalid) -> (usize, usize) {
+        let output = |name: &str| {
+            self.table
+                .outputs()
+                .iter()
+                .position(|output| output.name() == name)
+                .unwrap_or(usize::MAX)
+        };
+        match invalid {
+            Invalid::TrunkUse => (0, 0),
+            Invalid::TrunkNoValue { trunk, .. } => (1, *trunk),
+            Invalid::NoValue { output: name, .. } => (2, output(name)),
+            Invalid::NonFiniteLoss(name) => (3, output(name)),
+        }
+    }
+
+    /// Returns the result of `of` for each chunk, in the order of the
+    /// chunks, or `None` if the table has no chunks. Each chunk runs on
+    /// its own thread.
     ///
-    /// Each chunk gives the values of its rows on its own thread. The
-    /// value of a row does not depend on the other rows, so the result is
-    /// the same as for the table.
-    fn chunk_trunk_columns(&self, trunk: &[Node]) -> Option<Vec<Vec<f64>>> {
+    /// # Errors
+    ///
+    /// Returns the error that the same calculation on the table gives, if
+    /// each chunk makes the checks in the order of
+    /// [`Evaluation::check_order`]: the error with the lowest position,
+    /// and of these the error with the lowest row. The row of the error is
+    /// the row of the table.
+    ///
+    /// A calculation on the table gives the same error, but it holds the
+    /// values of all rows at the same time. For a table with a million
+    /// rows, that is some gigabytes for each candidate that is not valid.
+    fn for_each_chunk<T: Send>(
+        &self,
+        of: impl Fn(&Evaluation) -> Result<T, Invalid> + Sync,
+    ) -> Option<Result<Vec<T>, Invalid>> {
         if self.chunks.is_empty() {
             return None;
         }
-        let parts: Vec<Vec<(String, Vec<f64>)>> = self
+        // Each chunk runs to its end, also after an error of a different
+        // chunk. The error then does not depend on the order in which the
+        // threads run the chunks.
+        let parts: Vec<Result<T, Invalid>> = self
             .chunks
             .par_iter()
-            .map(|chunk| chunk.evaluation.trunk_columns(trunk).ok())
-            .collect::<Option<_>>()?;
-        Some(
-            (0..trunk.len())
-                .map(|i| parts.iter().flat_map(|part| &part[i].1).copied().collect())
-                .collect(),
-        )
+            .map(|chunk| {
+                of(&chunk.evaluation).map_err(|invalid| invalid.in_table(chunk.rows.start))
+            })
+            .collect();
+        // `min_by_key` returns the first of several errors with the same
+        // position, which is the error of the first chunk.
+        let first = parts
+            .iter()
+            .filter_map(|part| part.as_ref().err())
+            .min_by_key(|invalid| self.check_order(invalid))
+            .cloned();
+        Some(match first {
+            Some(invalid) => Err(invalid),
+            None => parts.into_iter().collect(),
+        })
     }
 
     /// Returns the value of each trunk expression for each row, as the
     /// extra columns of a batch.
+    ///
+    /// For a table with chunks, each chunk gives the values of its rows on
+    /// its own thread. The value of a row does not depend on the other
+    /// rows, so the result is the same as for the table.
     ///
     /// # Errors
     ///
@@ -669,13 +734,13 @@ impl Evaluation {
     /// [`Invalid::TrunkNoValue`] if a trunk expression has no real value
     /// for a row.
     pub(crate) fn trunk_columns(&self, trunk: &[Node]) -> Result<Vec<(String, Vec<f64>)>, Invalid> {
-        // If a chunk has an error, the calculation on the table gives the
-        // error with the row of the table.
-        if let Some(columns) = self.chunk_trunk_columns(trunk) {
-            return Ok(columns
-                .into_iter()
-                .enumerate()
-                .map(|(i, column)| (trunk_name(i), column))
+        if let Some(parts) = self.for_each_chunk(|chunk| chunk.trunk_columns(trunk)) {
+            let parts = parts?;
+            return Ok((0..trunk.len())
+                .map(|i| {
+                    let column = parts.iter().flat_map(|part| &part[i].1).copied().collect();
+                    (trunk_name(i), column)
+                })
                 .collect());
         }
         let values = self.trunk_values(trunk).ok_or(Invalid::TrunkUse)?;
@@ -743,36 +808,35 @@ impl Evaluation {
     }
 
     /// Returns the residuals of each output of the candidate from the
-    /// chunks, or `None` if the table has no chunks or a chunk has an
-    /// error.
+    /// chunks, or `None` if the table has no chunks.
     ///
     /// Each chunk gives the residuals of its rows on its own thread. The
     /// residual of a row does not depend on the other rows, so the result
     /// is the same as for the table.
-    fn chunk_residuals(&self, candidate: &Candidate) -> Option<Vec<Vec<f64>>> {
-        if self.chunks.is_empty() {
-            return None;
-        }
-        let parts: Vec<Vec<Vec<f64>>> = self
-            .chunks
-            .par_iter()
-            .map(|chunk| {
-                let evaluation = &chunk.evaluation;
-                let batches = evaluation.batches(candidate).ok()?;
-                candidate
-                    .outputs()
-                    .iter()
-                    .zip(batches.iter())
-                    .enumerate()
-                    .map(|(i, (node, batch))| evaluation.output_residuals(i, node, batch).ok())
-                    .collect()
-            })
-            .collect::<Option<_>>()?;
-        Some(
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`Invalid`] reason if a trunk expression or an output
+    /// has no real value for a row. See [`Evaluation::for_each_chunk`].
+    fn chunk_residuals(&self, candidate: &Candidate) -> Option<Result<Vec<Vec<f64>>, Invalid>> {
+        let parts = self.for_each_chunk(|chunk| {
+            // Each output of each row has a value before the residuals
+            // are returned, so an error is the error of the first output
+            // that has no value.
+            let batches = chunk.batches(candidate)?;
+            candidate
+                .outputs()
+                .iter()
+                .zip(batches.iter())
+                .enumerate()
+                .map(|(i, (node, batch))| chunk.output_residuals(i, node, batch))
+                .collect::<Result<Vec<Vec<f64>>, Invalid>>()
+        })?;
+        Some(parts.map(|parts| {
             (0..candidate.outputs().len())
                 .map(|i| parts.iter().flat_map(|part| &part[i]).copied().collect())
-                .collect(),
-        )
+                .collect()
+        }))
     }
 
     /// Returns the loss of one output from its residuals, with the
@@ -800,13 +864,13 @@ impl Evaluation {
     /// # Errors
     ///
     /// Returns an [`Invalid`] reason if a trunk expression or an output
-    /// has no real value for a row, or if a loss is not finite.
+    /// has no real value for a row, or if a loss is not finite. For a
+    /// table with chunks, an output with no value for a row is the error
+    /// also if the loss of an earlier output is not finite.
     pub fn evaluate(&self, candidate: &Candidate) -> Result<Evaluated, Invalid> {
-        // If a chunk has an error, the calculation on the table gives the
-        // error with the row of the table.
         let (outputs, residuals): (Vec<f64>, Vec<Vec<f64>>) = match self.chunk_residuals(candidate)
         {
-            Some(residuals) => residuals
+            Some(residuals) => residuals?
                 .into_iter()
                 .enumerate()
                 .map(|(i, residuals)| self.output_loss(i, residuals))
@@ -1128,6 +1192,31 @@ mod tests {
             chunked.loss(&trunk),
             Err(Invalid::TrunkNoValue { trunk: 0, row: 4 })
         );
+    }
+
+    #[test]
+    fn an_error_with_chunks_is_the_error_of_the_table() {
+        // Output `a` has no value for row 5, in the last chunk. Output `b`
+        // has no value for row 1, in the first chunk. The trunk expression
+        // has no value for row 4.
+        let table = table("x,a,b\n0,1,1\n2,3,2\n1,5,3\n3,1,4\n4,2,5\n", &["a", "b"]);
+        let whole = Evaluation::new(&table);
+        let chunked = Evaluation::with_chunk_rows(&table, 2);
+        let outputs = Candidate::parse("a = 1 / (x - 4)\nb = 1 / x", &table).unwrap();
+        let trunk = Candidate::parse("t0 = 1 / (x - 3)\na = t0\nb = 1 / x", &table).unwrap();
+        assert_eq!(
+            chunked.loss(&outputs),
+            Err(Invalid::NoValue {
+                output: "a".to_string(),
+                row: 5
+            })
+        );
+        assert_eq!(
+            chunked.loss(&trunk),
+            Err(Invalid::TrunkNoValue { trunk: 0, row: 4 })
+        );
+        assert_eq!(chunked.loss(&outputs), whole.loss(&outputs));
+        assert_eq!(chunked.loss(&trunk), whole.loss(&trunk));
     }
 
     #[test]

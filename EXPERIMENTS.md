@@ -2224,6 +2224,51 @@ loss is the loss on the test frames, so 1 is the loss of the mean.
     one group for each variant of the category of the row. So a dense
     matrix with some thousand constants is not expected, and the fit of
     the first order has no use now.
+- **The memory of a search on the full `md_all_k16` table on a computer
+  with 200 threads (2026-12-31).** A run of the user had a peak of
+  644 GB during the initial population of a new search (seed 9, 250
+  candidates at the same time), and the 8-hour run before it stopped 10
+  times at a limit of 480 GB during the rounds. The measurements here
+  are on `md_all_k16.small.train.csv` (118 635 rows, a tenth of the full
+  table), with a temporary allocator that counts the bytes of each
+  thread. The memory after the start of the search is 4.3 GB.
+  - The initial population does not fit on all rows: each fit is on a
+    subsample. `fit`, `-n 500`, seed 9, 8 threads, no round. For one
+    candidate on its thread, the fit has at most 0.015 GB and the tuning
+    of the thresholds 0.1 GB (a candidate with a comparison). The
+    evaluation on all rows has at most 0.23 GB. The cause: if a chunk
+    has a row with no value, the evaluation calculated all rows of the
+    table again in one batch, to get the row of the error. That holds
+    one value for each node and each row. Many random edits of the seeds
+    have a value for each row of the subsamples and no value for some
+    row of the table. The full table has 10 times the rows, so about
+    2.3 GB for each such candidate on each thread.
+  - The change: the error of a chunk gets the row of the table, and the
+    evaluation does not calculate the table again
+    (`Evaluation::for_each_chunk`). The evaluation of one candidate has
+    at most 0.04 GB. The population after the fill and after one round
+    is the same (best loss 2.733451). The peak of the fill is 5.2 GB
+    (0.9 GB above the start, mostly the residuals of the members). The
+    initial population takes 44 s before, and 47 s after with the
+    allocator that counts.
+  - Not changed: the scan of the shapes after the fill has a peak of
+    7.9 GB (3.6 GB above the start) on 8 threads. It uses 16 384 rows of
+    each table, so this does not increase with the rows.
+  - Not changed, and the probable cause of the peaks in the rounds: a
+    job of a strategy that uses the statistics of an expression (`Snap`,
+    `Dependence`, `Redundancy`, `Ratio`, `Pieces`) uses all rows.
+    `refine` from a model with 12 slot sums and 3744 constants, one
+    strategy, `-n 2`, 1 thread: each of these strategies has a peak of
+    0.7 GB above the start for one job. For a candidate with a trunk,
+    `Evaluation::batches` copies each column of the table for each
+    output (a minicas `Batch` owns its columns), and the trace has one
+    value for each node and each row. That is about 7 GB for one job on
+    the full table, on each thread. See `PLAN.md` for the options.
+  - Not changed: a fit holds about 3 copies of `J^T J` (0.17 GB for 3744
+    constants, on a subsample or on all rows), and a fit on all rows
+    holds one more copy for each chunk of a group. These are in
+    proportion to the square of the number of constants and do not
+    depend on the rows.
 - **`SlotProducts`: the product of two slot sums, for a term with the
   angle between two slots.** `md_all_k16.small.train.csv`, the three
   outputs, the weight column.
