@@ -96,6 +96,7 @@ crates/core/src/
   evaluate.rs     Evaluation: per-output batches, samples, loss, validity
   expr.rs         functions on expressions that several modules use
   analysis.rs     the residuals and node statistics that a Scored keeps
+  represent.rs    the rows of a table with many rows that the strategies use
   objective.rs    Objective trait, NodeCountPenalty
   identity.rs     CandidateKey, CandidateSignature
   population.rs   Population and the insertion rules
@@ -679,15 +680,28 @@ proposes only the first 3 expressions.
    larger table, so the mean cost of these fits in a round does not
    increase with the table. The loss of a member always uses all rows. A
    table that is not large gets no random number for these choices.
-   Each strategy makes its candidates from at most 16 384 rows. For a
-   table with more rows, `Evaluation::statistics` is the evaluation of
-   16 384 rows at equal distances, with the variances of all rows, and
+   Each strategy makes its candidates from a part of the rows of a table
+   with many rows (`represent.rs`). The rows are a number of rows at
+   equal distances, plus rows for the categories. The first number is
+   512 for each variable, where the slot columns of a stem are one
+   variable. The number becomes two times larger until the rows
+   represent the table, and it is at most 65 536. The rows represent the
+   table if the mean, the standard deviation and the correlations of the
+   real variables and the outputs are within 0.05 of the values of all
+   rows, and the values with 1% of the samples below and above are
+   within 0.25 standard deviations. Each category of a category variable
+   gets at least 64 samples, or all its samples: rows at equal distances
+   have few rows of a category that is not frequent, and no practical
+   number of them is sufficient, so rows with that category are added.
+   A table with at most the first number of rows gives all rows. The
+   statistics do not use the weights. `Evaluation::statistics` is the
+   evaluation of these rows, with the variances of all rows, and
    it is the evaluation of the `Context` of the strategies. A member of
    the population keeps the residuals of these rows only
    (`Evaluation::for_statistics`). A job of a strategy holds a copy of
    each column and one value for each node and each row, so the time and
-   the memory of a job do not increase with a table above this number of
-   rows (`EXPERIMENTS.md`). This step then fits and scores each
+   the memory of a job do not increase in proportion to the rows of the
+   table (`EXPERIMENTS.md`). This step then fits and scores each
    candidate as above, and the loss of a member always uses all rows.
    The `Fit` strategy does not use these rows: its fits are the fits of
    this step.

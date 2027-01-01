@@ -28,6 +28,7 @@ mod linalg;
 mod mutate;
 mod objective;
 mod population;
+mod represent;
 mod rng;
 mod search;
 mod strategy;

@@ -597,7 +597,7 @@ impl Table {
     }
 
     /// Returns the table with the rows at the indices, in that order.
-    fn select(&self, rows: &[usize]) -> Self {
+    pub(crate) fn select(&self, rows: &[usize]) -> Self {
         Self {
             inputs: self
                 .inputs

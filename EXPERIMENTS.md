@@ -2319,6 +2319,51 @@ loss is the loss on the test frames, so 1 is the loss of the mean.
     is the reason for the limit.
   - Result: both changes stay. The default of 32 GiB is not from a
     measurement of a large run.
+- **The number of rows of the strategies comes from a check of the rows
+  against the table (2026-12-31).** The 16 384 rows of the entry above
+  were the number of the scan of the shapes, not a measurement.
+  - The check (`represent.rs`). The rows at equal distances start at 512
+    for each variable (the slot columns of a stem are one variable) and
+    become two times larger until the rows represent the table, up to
+    65 536. The statistics are the mean, the standard deviation and the
+    correlations of the real variables and the outputs (tolerance 0.05),
+    and the values with 1% of the samples below and above (tolerance
+    0.25 standard deviations).
+  - The differences on the two `md_all_k16` tables, first with each
+    category as a quantity with the values 0 and 1. The real quantities
+    (`r`, `ux`, `uy`, `uz`, the outputs) agree from a few thousand
+    rows. The categories do not: 4 elements of `el0` each have about 1
+    row in 8000, so 16 384 rows at equal distances had about 2 rows of
+    each. Their standard deviation was wrong by 0.4 at 12 288 and at
+    24 576 rows, and by 0.08 at 196 608 rows of the full table. No
+    practical number of rows at equal distances is sufficient.
+  - The change for the categories: each category gets at least 64
+    samples in the rows, or all its samples, from added rows with that
+    category. On the two tables these are 650 to 900 rows.
+  - The largest differences of the real quantities with these rows, on
+    the full table (mean, standard deviation, correlation, tail value):
+    3961 rows 0.050, 0.083, 0.045, 0.67; 6968 rows 0.023, 0.052,
+    0.033, 0.15; 13 041 rows 0.017, 0.029, 0.019, 0.14; 25 016 rows
+    0.005, 0.013, 0.018, 0.07. The small table is similar. Values with
+    0.1% of the samples below and above had differences up to 0.5 for
+    the outputs at 12 288 rows, from the sampling error of about 12
+    rows, so the check uses 1%. Both tables get 12 288 rows at equal
+    distances: 12 795 rows for the small table and 13 041 for the full
+    table.
+  - The cost of the check at the start on the full table: 1.5% more
+    instructions for the start and 2 candidates (1.317e12 against
+    1.298e12), and the same peak memory.
+  - The search on `md_all_k16.small.train.csv`, `-n 50`, 12 rounds, 8
+    threads, against the 16 384 rows. Seed 0: best loss 2.519528 with
+    31 nodes, against 2.483585 with 40 nodes; 1.618e13 instructions
+    against 1.942e13. Seed 1: best loss 2.843410 for both; 1.463e13
+    instructions against 1.741e13. Peak memory 7.4 GB and 7.8 GB for
+    both. The loss of seed 0 is 1.4% higher, which is small against the
+    difference between the seeds, and the search uses 16% fewer
+    instructions.
+  - Result: the check stays. Not measured: the search on the full
+    table, and a table where the check selects more than the first
+    numbers of rows.
 - **`SlotProducts`: the product of two slot sums, for a term with the
   angle between two slots.** `md_all_k16.small.train.csv`, the three
   outputs, the weight column.

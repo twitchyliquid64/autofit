@@ -375,11 +375,6 @@ struct Statistics {
     evaluation: Evaluation,
 }
 
-/// The largest number of rows that the strategies use. A table with more
-/// rows gives them this number of rows at equal distances. See
-/// [`Evaluation::statistics`].
-const STATISTICS_ROWS: usize = 16_384;
-
 /// The number of rows of a chunk. The last chunk can have fewer rows.
 const CHUNK_ROWS: usize = 8192;
 
@@ -467,15 +462,15 @@ impl Evaluation {
             Vec::new()
         };
         let whole = Self::without_fit_sample(table);
-        let statistics = (table.rows() > STATISTICS_ROWS).then(|| {
+        let statistics = crate::represent::statistics_rows(table).map(|rows| {
             Box::new(Statistics {
-                rows: table.subsample_rows(STATISTICS_ROWS),
                 evaluation: Self {
                     // With the variances of the table, a loss on these
                     // rows is an estimate of the loss on all rows.
                     variances: whole.variances.clone(),
-                    ..Self::without_fit_sample(&table.subsample(STATISTICS_ROWS))
+                    ..Self::without_fit_sample(&table.select(&rows))
                 },
+                rows,
             })
         });
         Self {
@@ -583,13 +578,13 @@ impl Evaluation {
     }
 
     /// Returns the evaluation of the rows that the strategies use to make
-    /// new candidates: this evaluation, or for a table with more than
-    /// [`STATISTICS_ROWS`] rows the evaluation of that number of rows at
-    /// equal distances. Its variances are the variances of all rows.
+    /// new candidates: this evaluation, or for a table with many rows the
+    /// evaluation of the rows of [`crate::represent::statistics_rows`].
+    /// Its variances are the variances of all rows.
     ///
     /// A job of a strategy holds a copy of each column and one value for
     /// each node and each row. The time and the memory of a job thus do
-    /// not increase with a table above this number of rows. The
+    /// not increase in proportion to the rows of the table. The
     /// post-processing of a new candidate does not use this evaluation,
     /// and the loss of a candidate always uses all rows.
     pub(crate) fn statistics(&self) -> &Evaluation {
@@ -1286,19 +1281,18 @@ mod tests {
     }
 
     #[test]
-    fn a_table_with_many_rows_gives_the_strategies_rows_at_equal_distances() {
-        let table = crate::table::slot_table(2 * STATISTICS_ROWS);
+    fn a_table_with_many_rows_gives_the_strategies_a_part_of_the_rows() {
+        let table = crate::table::slot_table(32_768);
         let evaluation = Evaluation::new(&table);
         let statistics = evaluation.statistics();
-        assert_eq!(statistics.table().rows(), STATISTICS_ROWS);
+        assert!(statistics.table().rows() < table.rows());
         assert_eq!(statistics.variances(), evaluation.variances());
-        // The strategies get each second row, so each second residual.
+        // A member keeps the residuals of the rows of the strategies.
         let candidate = Candidate::parse("y = x", &table).unwrap();
         let all = evaluation.evaluate(&candidate).unwrap();
         let kept = evaluation.for_statistics(all.clone());
         assert_eq!(kept.loss, all.loss);
-        let expected: Vec<f64> = all.residuals[0].iter().step_by(2).copied().collect();
-        assert_eq!(kept.residuals, vec![expected]);
+        assert_eq!(kept.residuals[0].len(), statistics.table().rows());
         assert_eq!(
             statistics.evaluate(&candidate).unwrap().residuals,
             kept.residuals
