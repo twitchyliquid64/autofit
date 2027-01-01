@@ -2364,6 +2364,52 @@ loss is the loss on the test frames, so 1 is the loss of the mean.
   - Result: the check stays. Not measured: the search on the full
     table, and a table where the check selects more than the first
     numbers of rows.
+- **The first number of rows of the strategies: 2048 for each variable,
+  not 512 (2026-12-31).** The check of the entry above against the
+  version before it (`d0c849f`), on the problems.
+  - All problems, 8 seeds, 40 rounds. The default tables have at most
+    400 rows, so both versions use all rows: 1464/1616 for both, the
+    same for each problem. With `rows=4000`: 1483/1616 before and
+    1477/1616 with the check and 512 rows for each variable, with 15%
+    fewer instructions. 23 problems changed, 12 up and 11 down.
+  - The problems with the largest changes, again with 16 new seeds
+    (`first-seed=9`), 24 seeds together, before and with the check.
+    `product_of_two_waves` 18 and 8. `nesting_of_depth_5` 11 and 4.
+    `nesting_of_depth_4` 13 and 10. `polynomial_of_degree_6` 20 and 16.
+    `polynomial_of_degree_7` 16 and 15. `soft_pair_potential` 9 and 11.
+    `different_shape_in_each_branch` 21 and 19. `nesting_of_depth_3`
+    (16 seeds) 9 and 16. The waves and the deep nesting are worse. The
+    other changes are noise.
+  - The first number of rows for each variable, `rows=4000`, 24 seeds.
+    `nesting_of_depth_5` (5 variables): 4 with 512, 11 with 1024, 2048
+    and all rows. `nesting_of_depth_4`: 10, then 13.
+    `noisy_nesting_of_depth_4`: 18, then 21. `product_of_two_waves` (2
+    variables): 8 with 512 and 1024, 18 with 2048 and all rows. Each
+    good result is a run where the strategies have all 4000 rows. All
+    rows through the code of the subsample give the results of the
+    version before, so the code is correct and the number of rows is
+    the cause. These problems also gain from rows before the change:
+    `nesting_of_depth_5` 0/8 with 100 rows and 4/8 with 4000,
+    `product_of_two_waves` 2/8 with 200 and 6/8 with 4000.
+  - The same with `rows=16000`, 16 seeds, by the rows of the
+    strategies. `product_of_two_waves`: 7 with 2048 rows, 10 with 4096,
+    13 with 8192, 10 with all rows. `nesting_of_depth_5`: 0 with 2560
+    and with 5120 rows, 7 with 10 240, 2 with all rows. The results
+    have much noise and no clear number above which more rows do not
+    help. The smallest numbers are the worst in each test.
+  - Conclusion. The mean, the standard deviation, the correlations and
+    the tail values agree with the table at a number of rows that is
+    too small for the strategies to find a threshold or the shape of a
+    wave. The check does not measure that. The first number is now 2048
+    for each variable: the 4000 rows of the tests above then give all
+    rows, as before the check, and the tables of 16 000 rows give 4096
+    and 10 240 rows, which were not worse than all rows. The two
+    `md_all_k16` tables keep their rows (6 variables, 12 288 rows at
+    equal distances), so the search results of the entry above do not
+    change.
+  - Not measured: a test that can select the first number for a table
+    with many variables, and a check that measures if the rows are
+    sufficient for the strategies.
 - **`SlotProducts`: the product of two slot sums, for a term with the
   angle between two slots.** `md_all_k16.small.train.csv`, the three
   outputs, the weight column.

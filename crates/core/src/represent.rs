@@ -8,8 +8,10 @@ use rayon::prelude::*;
 use crate::table::{Table, Values};
 
 /// The smallest number of rows that the strategies use, for each variable
-/// of the table. See [`variables`].
-const ROWS_PER_VARIABLE: usize = 512;
+/// of the table. See [`variables`]. With fewer rows the search finds fewer
+/// of the problems with nested operations or with waves, also if the
+/// statistics of the rows agree with the table (`EXPERIMENTS.md`).
+const ROWS_PER_VARIABLE: usize = 2048;
 
 /// The largest number of rows that the strategies use, if the table has
 /// more rows. The time and the memory of a job of a strategy increase in
@@ -408,10 +410,10 @@ mod tests {
 
     #[test]
     fn a_table_with_a_few_large_values_gives_more_rows() {
-        // One row in 700 has a large value. The first number of rows has
+        // One row in 7000 has a large value. The first number of rows has
         // too few of these rows for the standard deviation of the table.
         let x = (0..100_000).map(|index| {
-            let scale = if index % 700 == 0 { 100.0 } else { 1.0 };
+            let scale = if index % 7000 == 1 { 100.0 } else { 1.0 };
             scale * noise(index)
         });
         let rows = statistics_rows(&table(x.collect())).unwrap();
@@ -432,9 +434,10 @@ mod tests {
 
     #[test]
     fn a_category_with_few_rows_has_more_rows() {
-        let count = 100_000;
+        let count = 400_000;
         let ty = EnumTy::new(["common", "rare"]).unwrap();
-        // The rows at equal distances do not have the rows of `rare`.
+        // The rows at equal distances have only a few of the 400 rows of
+        // `rare`.
         let is_rare = |index: usize| index % 1000 == 1;
         let variants = (0..count)
             .map(|index| if is_rare(index) { "rare" } else { "common" })
@@ -446,7 +449,7 @@ mod tests {
         let table = Table::new(vec![kind, x], vec![y]).unwrap();
         let rows = statistics_rows(&table).unwrap();
         let rare = rows.iter().filter(|row| is_rare(**row)).count();
-        assert_eq!(rare, MIN_CATEGORY_SAMPLES);
+        assert!((MIN_CATEGORY_SAMPLES..400).contains(&rare));
         assert!(rows.windows(2).all(|pair| pair[0] < pair[1]));
     }
 }

@@ -683,8 +683,11 @@ proposes only the first 3 expressions.
    Each strategy makes its candidates from a part of the rows of a table
    with many rows (`represent.rs`). The rows are a number of rows at
    equal distances, plus rows for the categories. The first number is
-   512 for each variable, where the slot columns of a stem are one
-   variable. The number becomes two times larger until the rows
+   2048 for each variable, where the slot columns of a stem are one
+   variable. The statistics below do not show if the rows are
+   sufficient for a strategy to find a threshold or the shape of a
+   wave, so the first number is from the recovery of the problems
+   (`EXPERIMENTS.md`). The number becomes two times larger until the rows
    represent the table, and it is at most 65 536. The rows represent the
    table if the mean, the standard deviation and the correlations of the
    real variables and the outputs are within 0.05 of the values of all
